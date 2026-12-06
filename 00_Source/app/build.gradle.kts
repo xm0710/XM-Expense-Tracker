@@ -19,6 +19,8 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Robolectric 要读到 merged manifest 与资源，才能模拟真实的 Application / DB 打开流程。
+        unitTests.isIncludeAndroidResources = true
     }
 
     buildTypes {
@@ -64,5 +66,9 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
+    // 在 JVM 上跑真实的 Android 运行时（真 SQLite、真 SQLiteOpenHelper 迁移、真 SharedPreferences）。
+    // 目的：不需要任何真机/模拟器，就能验证「装上之后能不能启动」这条路径。
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
