@@ -91,6 +91,37 @@ data class Category(
 
 enum class IntentStatus { PENDING, CONVERTED, DROPPED }
 
+/** 通知捕获到的收支方向。 */
+enum class CaptureKind { EXPENSE, INCOME, REFUND }
+
+enum class CaptureStatus { PENDING, ACCEPTED, IGNORED }
+
+/**
+ * 从支付通知里捕获到的一条「待确认」消费。
+ *
+ * 关键设计：**捕获不等于记账**。
+ * 三池模型要求每笔都明确「刚需 / 弹性」，而通知里只有金额和商户，判不出来。
+ * 所以通知只落这张待确认表，由用户点确认、选分类和刚需/弹性之后才真正入账。
+ *
+ * 隐私：只存金额、商户、时间、来源和通知标题，**不存通知全文**，也不联网。
+ */
+data class Capture(
+    val id: String,
+    /** 去重指纹：来源包名 + 金额 + 方向 + 商户 */
+    val fingerprint: String,
+    /** 来源中文名：微信支付 / 支付宝 / 云闪付 */
+    val source: String,
+    val packageName: String,
+    val amountCents: Long,
+    val merchant: String = "",
+    /** 消费发生日 yyyy-MM-dd（取通知时间） */
+    val date: String,
+    val capturedAt: Long,
+    val kind: CaptureKind = CaptureKind.EXPENSE,
+    val title: String = "",
+    val status: CaptureStatus = CaptureStatus.PENDING
+)
+
 /**
  * 延迟支付缓冲：想买的东西先标记意向，延后到下一个账期扣款。
  *
@@ -146,4 +177,11 @@ object Dates {
     fun plusDays(date: String, days: Int): String = format(parse(date).plusDays(days.toLong()))
 
     fun isBefore(a: String, b: String): Boolean = a < b
+
+    /** 毫秒时间戳 → 本地时区的 yyyy-MM-dd。通知捕获按通知时间归因。 */
+    fun fromEpochMillis(ms: Long): String =
+        java.time.Instant.ofEpochMilli(ms)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toLocalDate()
+            .format(FORMAT)
 }

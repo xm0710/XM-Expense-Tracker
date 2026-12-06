@@ -7,14 +7,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.xm.expense.domain.Money
 import com.xm.expense.domain.UpdateChecker
 import com.xm.expense.util.UpdateDownloader
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +45,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    /** 每次回到前台 +1：驱动界面刷新权限状态和捕获列表。 */
+    private val resumeTick = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,7 +57,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = Palette.Paper
                 ) {
-                    AppRoot()
+                    AppRoot(resumeTick)
                 }
             }
         }
@@ -54,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         UpdateDownloader.appInForeground = true
+        resumeTick.value++
     }
 
     override fun onPause() {
@@ -66,18 +79,23 @@ class MainActivity : ComponentActivity() {
 private const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
 
 @Composable
-fun AppRoot() {
+fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { mutableStateOf(0) }) {
     val context = LocalContext.current
     val state = remember { AppState(context) }
     val scope = rememberCoroutineScope()
+    val tick by resumeTick
 
     var tab by remember { mutableStateOf(0) }
     var showAddBill by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf<BillDraft?>(null) }
     var showNewPeriod by remember { mutableStateOf(false) }
     var showAddIntent by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var updatePrompt by remember { mutableStateOf<UpdateChecker.Release?>(null) }
     var toast by remember { mutableStateOf("") }
+
+    // 回到前台：从系统设置授权回来、后台捕获到新通知，都要能看到最新状态
+    LaunchedEffect(tick) { state.refresh() }
 
     val localVersion = remember {
         runCatching {
@@ -126,12 +144,33 @@ fun AppRoot() {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        TabBar(listOf("首页", "账单", "汇总", "设置"), tab) { tab = it }
+    val navItems = listOf(
+        NavItem("首页", Icons.Outlined.Home, badge = state.pendingCaptures.size),
+        NavItem("账单", Icons.Outlined.ReceiptLong),
+        NavItem("汇总", Icons.Outlined.BarChart),
+        NavItem("设置", Icons.Outlined.Settings)
+    )
 
-        Column(modifier = Modifier.weight(1f)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
             when (tab) {
-                0 -> HomeScreen(state, onAddBill = { showAddBill = true }, onNewPeriod = { showNewPeriod = true })
+                0 -> HomeScreen(
+                    state = state,
+                    onAddBill = { showAddBill = true },
+                    onNewPeriod = { showNewPeriod = true },
+                    onConfirmCapture = { c ->
+                        draft = BillDraft(
+                            amountYuan = Money.toPlain(c.amountCents),
+                            note = listOf(c.source, c.merchant).filter { it.isNotBlank() }.joinToString(" · "),
+                            date = c.date,
+                            captureId = c.id
+                        )
+                    }
+                )
                 1 -> BillsScreen(state)
                 2 -> SummaryScreen(state, onAddIntent = { showAddIntent = true })
                 else -> SettingsScreen(
@@ -146,6 +185,9 @@ fun AppRoot() {
                     },
                     onNewPeriod = { showNewPeriod = true },
                     onClearAll = { showClearConfirm = true },
+                    capturePanel = {
+                        CapturePanel(state = state, onMessage = { toast = it })
+                    },
                     updatePanel = {
                         UpdatePanel(
                             context = context,
@@ -159,9 +201,19 @@ fun AppRoot() {
                 )
             }
         }
+
+        BottomNav(
+            items = navItems,
+            selected = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.navigationBarsPadding()
+        )
     }
 
-    if (showAddBill) AddBillDialog(state) { showAddBill = false }
+    if (showAddBill) AddBillDialog(state = state, onDismiss = { showAddBill = false })
+    draft?.let { d ->
+        AddBillDialog(state = state, onDismiss = { draft = null }, draft = d)
+    }
     if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
     if (showAddIntent) AddIntentDialog(state) { showAddIntent = false }
     if (showClearConfirm) {

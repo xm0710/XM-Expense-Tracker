@@ -63,18 +63,46 @@ fun DialogShell(title: String, onDismiss: () -> Unit, content: @Composable () ->
     }
 }
 
+/**
+ * 记账弹窗的预填数据。
+ *
+ * 通知捕获的确认走同一个弹窗：金额、商户、日期已经填好，
+ * 用户只需要选分类和刚需/弹性——也就是决定这笔从哪个池扣。
+ */
+data class BillDraft(
+    val amountYuan: String,
+    val note: String = "",
+    val date: String = "",
+    /** 非空 = 这笔来自通知捕获，确认后要把捕获记录标记为已接受 */
+    val captureId: String = ""
+)
+
 /** 记一笔。 */
 @Composable
 fun AddBillDialog(
     state: AppState,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    draft: BillDraft? = null
 ) {
     val period = state.period ?: return
-    var amount by remember { mutableStateOf("") }
-    var categoryId by remember { mutableStateOf(state.categories.firstOrNull()?.id ?: "c_meal") }
-    var needType by remember { mutableStateOf(NeedType.NEED) }
-    var date by remember { mutableStateOf(state.today.coerceIn(period.startDate, period.endDate)) }
-    var note by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf(draft?.amountYuan ?: "") }
+    var categoryId by remember {
+        mutableStateOf(
+            // 捕获来的消费不知道是什么，默认落到「其他」而不是「三餐」：
+            // 默认三餐会让它悄悄从基础生存池扣。
+            if (draft != null) "c_other" else state.categories.firstOrNull()?.id ?: "c_meal"
+        )
+    }
+    var needType by remember {
+        mutableStateOf(if (draft != null) NeedType.FLEX else NeedType.NEED)
+    }
+    var date by remember {
+        mutableStateOf(
+            (draft?.date?.takeIf { it.isNotBlank() } ?: state.today)
+                .coerceIn(period.startDate, period.endDate)
+        )
+    }
+    var note by remember { mutableStateOf(draft?.note ?: "") }
     var error by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<Alerts.Alert?>(null) }
     var needFallbackConfirm by remember { mutableStateOf(false) }
@@ -85,7 +113,32 @@ fun AddBillDialog(
         needType = c.defaultNeed
     }
 
-    DialogShell("记一笔", onDismiss) {
+    /** 提交：捕获来的走 acceptCapture（成功后标记已接受），手动记的走 addBill。 */
+    fun submit(cents: Long, forceFromBase: Boolean): String? {
+        val captureId = draft?.captureId.orEmpty()
+        return if (captureId.isBlank()) {
+            state.addBill(
+                amountCents = cents,
+                categoryId = categoryId,
+                needType = needType,
+                date = date,
+                note = note,
+                forceFromBase = forceFromBase
+            )
+        } else {
+            state.acceptCapture(
+                captureId = captureId,
+                amountCents = cents,
+                categoryId = categoryId,
+                needType = needType,
+                date = date,
+                note = note,
+                forceFromBase = forceFromBase
+            )
+        }
+    }
+
+    DialogShell(if (draft != null) "确认这笔捕获" else "记一笔", onDismiss) {
         Column(
             modifier = Modifier
                 .heightIn(max = 520.dp)
@@ -157,14 +210,7 @@ fun AddBillDialog(
                         needFallbackConfirm = true
                         return@PrimaryButton
                     }
-                    val err = state.addBill(
-                        amountCents = cents,
-                        categoryId = categoryId,
-                        needType = needType,
-                        date = date,
-                        note = note,
-                        forceFromBase = state.needsBaseFallback(cents, needType)
-                    )
+                    val err = submit(cents, state.needsBaseFallback(cents, needType))
                     if (err != null) error = err else onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -187,14 +233,7 @@ fun AddBillDialog(
                 GhostButton("算了，不买", { confirm = null }, modifier = Modifier.weight(1f))
                 PrimaryButton("我确认", {
                     val cents = Money.parseYuan(amount) ?: 0L
-                    val err = state.addBill(
-                        amountCents = cents,
-                        categoryId = categoryId,
-                        needType = needType,
-                        date = date,
-                        note = note,
-                        forceFromBase = true
-                    )
+                    val err = submit(cents, true)
                     confirm = null
                     if (err != null) error = err else onDismiss()
                 }, modifier = Modifier.weight(1f))
@@ -223,14 +262,7 @@ fun AddBillDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("算了", { needFallbackConfirm = false }, modifier = Modifier.weight(1f))
                 PrimaryButton("继续，从基础池扣", {
-                    val err = state.addBill(
-                        amountCents = cents,
-                        categoryId = categoryId,
-                        needType = needType,
-                        date = date,
-                        note = note,
-                        forceFromBase = true
-                    )
+                    val err = submit(cents, true)
                     needFallbackConfirm = false
                     if (err != null) error = err else onDismiss()
                 }, modifier = Modifier.weight(1f))

@@ -6,10 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.xm.expense.data.Export
 import com.xm.expense.data.Prefs
-import com.xm.expense.data.Repository
+import com.xm.expense.data.Repo
 import com.xm.expense.domain.Alerts
 import com.xm.expense.domain.Bill
 import com.xm.expense.domain.Budget
+import com.xm.expense.domain.Capture
+import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.IntentItem
@@ -18,6 +20,7 @@ import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Pool
+import com.xm.expense.util.NotificationAccess
 
 /**
  * 界面状态持有者。
@@ -28,7 +31,7 @@ import com.xm.expense.domain.Pool
 class AppState(context: Context) {
 
     private val appContext = context.applicationContext
-    val repo = Repository(appContext)
+    val repo = Repo.get(appContext)
     val prefs = Prefs(appContext)
 
     var periods by mutableStateOf<List<Period>>(emptyList())
@@ -41,12 +44,21 @@ class AppState(context: Context) {
         private set
     var categories by mutableStateOf<List<Category>>(emptyList())
         private set
+    var captures by mutableStateOf<List<Capture>>(emptyList())
+        private set
+    /** 通知使用权是否已授予；回到前台时刷新。 */
+    var captureGranted by mutableStateOf(false)
+        private set
     var snapshot by mutableStateOf<Budget.Snapshot?>(null)
         private set
     var overrunDays by mutableStateOf(0)
         private set
     var today by mutableStateOf(Dates.today())
         private set
+
+    /** 待确认的捕获记录：首页角标和列表都用它。 */
+    val pendingCaptures: List<Capture>
+        get() = captures.filter { it.status == CaptureStatus.PENDING }
 
     val alert: Alerts.Alert?
         get() = snapshot?.let { Alerts.evaluate(it, overrunDays) }
@@ -64,6 +76,8 @@ class AppState(context: Context) {
         period = cur
         bills = cur?.let { repo.bills(it.id) } ?: emptyList()
         intents = repo.intents()
+        captures = repo.captures()
+        captureGranted = NotificationAccess.isGranted(appContext)
         snapshot = cur?.let { Budget.snapshot(it, bills, today) }
         overrunDays = cur?.let { Budget.consecutiveOverrunDays(it, bills, today) } ?: 0
     }
@@ -185,6 +199,50 @@ class AppState(context: Context) {
 
     fun deleteBill(id: String) {
         repo.deleteBill(id)
+        refresh()
+    }
+
+    // ---------------- 通知捕获 ----------------
+
+    fun setCaptureEnabled(enabled: Boolean) {
+        prefs.captureEnabled = enabled
+        refresh()
+    }
+
+    /**
+     * 确认一条捕获记录 → 转成账单。
+     *
+     * 走的是和手动记账完全相同的路径（红色拦截、弹性池不足、破防打标一个不少），
+     * 捕获只是替用户省了「抄金额」这一步。
+     */
+    fun acceptCapture(
+        captureId: String,
+        amountCents: Long,
+        categoryId: String,
+        needType: NeedType,
+        date: String,
+        note: String,
+        forceFromBase: Boolean
+    ): String? {
+        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase)
+        if (err != null) return err
+        repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)
+        refresh()
+        return null
+    }
+
+    fun ignoreCapture(id: String) {
+        repo.updateCaptureStatus(id, CaptureStatus.IGNORED)
+        refresh()
+    }
+
+    fun deleteCapture(id: String) {
+        repo.deleteCapture(id)
+        refresh()
+    }
+
+    fun clearCaptures() {
+        repo.clearCaptures()
         refresh()
     }
 

@@ -12,9 +12,9 @@ android {
         applicationId = "com.xm.expense"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
+        versionCode = 2
         // 用户拍板：首版 0.1
-        versionName = "0.1"
+        versionName = "0.2"
     }
 
     testOptions {
@@ -60,6 +60,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    // 可选能力：用 Shizuku 免手动授予通知使用权。未安装 Shizuku 时不产生任何行为。
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

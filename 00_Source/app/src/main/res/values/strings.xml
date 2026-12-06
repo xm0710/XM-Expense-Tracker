@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">XM记账</string>
+    <string name="capture_service_label">XM记账 · 支付通知捕获</string>
 
     <!-- 更新系统 -->
     <string name="update_notify_channel">更新提醒</string>

@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
+import com.xm.expense.domain.Capture
+import com.xm.expense.domain.CaptureKind
+import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
@@ -300,6 +303,81 @@ class Repository(context: Context) {
         put("updated_at", i.updatedAt)
     }
 
+    // ---------------- 通知捕获（待确认） ----------------
+
+    /**
+     * 落一条捕获记录。同一指纹在去重时间窗内已存在则跳过。
+     *
+     * @return true = 新增成功；false = 判定为重复通知
+     */
+    fun insertCaptureIfNew(c: Capture, dedupeWindowMs: Long = DEDUPE_WINDOW_MS): Boolean {
+        val db = helper.writableDatabase
+        db.rawQuery(
+            "SELECT id FROM captures WHERE fingerprint = ? AND captured_at BETWEEN ? AND ? LIMIT 1",
+            arrayOf(c.fingerprint, (c.capturedAt - dedupeWindowMs).toString(), (c.capturedAt + dedupeWindowMs).toString())
+        ).use { cur -> if (cur.moveToFirst()) return false }
+        db.insertOrThrow("captures", null, captureValues(c.copy(id = newId("cap"))))
+        return true
+    }
+
+    fun captures(status: CaptureStatus? = null): List<Capture> {
+        val out = mutableListOf<Capture>()
+        val sql = if (status == null) {
+            "SELECT * FROM captures ORDER BY captured_at DESC"
+        } else {
+            "SELECT * FROM captures WHERE status = ? ORDER BY captured_at DESC"
+        }
+        val args = status?.let { arrayOf(it.name) }
+        helper.readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out += readCapture(c)
+        }
+        return out
+    }
+
+    fun updateCaptureStatus(id: String, status: CaptureStatus) {
+        helper.writableDatabase.update(
+            "captures",
+            ContentValues().apply { put("status", status.name) },
+            "id = ?", arrayOf(id)
+        )
+    }
+
+    fun deleteCapture(id: String) {
+        helper.writableDatabase.delete("captures", "id = ?", arrayOf(id))
+    }
+
+    private fun captureValues(c: Capture) = ContentValues().apply {
+        put("id", c.id)
+        put("fingerprint", c.fingerprint)
+        put("source", c.source)
+        put("package_name", c.packageName)
+        put("amount_cents", c.amountCents)
+        put("merchant", c.merchant)
+        put("date", c.date)
+        put("captured_at", c.capturedAt)
+        put("kind", c.kind.name)
+        put("title", c.title)
+        put("status", c.status.name)
+    }
+
+    private fun readCapture(c: android.database.Cursor) = Capture(
+        id = c.getString(c.getColumnIndexOrThrow("id")),
+        fingerprint = c.getString(c.getColumnIndexOrThrow("fingerprint")),
+        source = c.getString(c.getColumnIndexOrThrow("source")),
+        packageName = c.getString(c.getColumnIndexOrThrow("package_name")),
+        amountCents = c.getLong(c.getColumnIndexOrThrow("amount_cents")),
+        merchant = c.getString(c.getColumnIndexOrThrow("merchant")) ?: "",
+        date = c.getString(c.getColumnIndexOrThrow("date")),
+        capturedAt = c.getLong(c.getColumnIndexOrThrow("captured_at")),
+        kind = runCatching {
+            CaptureKind.valueOf(c.getString(c.getColumnIndexOrThrow("kind")))
+        }.getOrDefault(CaptureKind.EXPENSE),
+        title = c.getString(c.getColumnIndexOrThrow("title")) ?: "",
+        status = runCatching {
+            CaptureStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status")))
+        }.getOrDefault(CaptureStatus.PENDING)
+    )
+
     // ---------------- 导出 / 清空 ----------------
 
     fun clearAll() {
@@ -308,6 +386,7 @@ class Repository(context: Context) {
         try {
             db.delete("bills", null, null)
             db.delete("intents", null, null)
+            db.delete("captures", null, null)
             db.delete("periods", null, null)
             db.setTransactionSuccessful()
         } finally {
@@ -315,5 +394,30 @@ class Repository(context: Context) {
         }
     }
 
+    fun clearCaptures() {
+        helper.writableDatabase.delete("captures", null, null)
+    }
+
     fun close() = helper.close()
+
+    companion object {
+        /** 同一条支付通知的重复推送间隔：3 分钟内同指纹视为同一笔。 */
+        const val DEDUPE_WINDOW_MS = 3 * 60 * 1000L
+    }
+}
+
+/**
+ * 进程内共享的 Repository。
+ *
+ * 通知监听服务每条通知都会写库，如果每次都 new 一个 SQLiteOpenHelper，
+ * 连接数会跟着通知量涨。界面和后台服务统一走这里。
+ */
+object Repo {
+    @Volatile
+    private var instance: Repository? = null
+
+    fun get(context: Context): Repository =
+        instance ?: synchronized(this) {
+            instance ?: Repository(context.applicationContext).also { instance = it }
+        }
 }

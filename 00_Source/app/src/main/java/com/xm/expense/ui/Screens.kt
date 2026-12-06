@@ -11,20 +11,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.Alerts
 import com.xm.expense.domain.Bill
+import com.xm.expense.domain.Capture
+import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.DefaultCategories
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.Money
@@ -34,7 +46,12 @@ import com.xm.expense.domain.Pool
 // ======================= 首页 =======================
 
 @Composable
-fun HomeScreen(state: AppState, onAddBill: () -> Unit, onNewPeriod: () -> Unit) {
+fun HomeScreen(
+    state: AppState,
+    onAddBill: () -> Unit,
+    onNewPeriod: () -> Unit,
+    onConfirmCapture: (Capture) -> Unit
+) {
     val period = state.period
     val snap = state.snapshot
     if (period == null || snap == null) {
@@ -73,6 +90,37 @@ fun HomeScreen(state: AppState, onAddBill: () -> Unit, onNewPeriod: () -> Unit) 
                 )
             }
             Tag("剩 ${snap.daysRemaining} 天")
+        }
+
+        // 通知捕获的待确认记录：捕获 ≠ 记账，必须用户点头
+        val pending = state.pendingCaptures
+        if (pending.isNotEmpty()) {
+            BrutalCard(borderColor = Palette.Flex) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "通知捕获 · 待确认",
+                        style = LabelStyle,
+                        color = Palette.Flex,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Tag("${pending.size} 笔", Palette.Flex)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "捕获到的消费不会自动入账。确认时要选分类和刚需/弹性——" +
+                        "这一步决定了它从哪个池扣，只有你自己知道。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted
+                )
+                Spacer(Modifier.height(8.dp))
+                pending.forEach { c ->
+                    CaptureRow(
+                        c = c,
+                        onConfirm = { onConfirmCapture(c) },
+                        onIgnore = { state.ignoreCapture(c.id) }
+                    )
+                }
+            }
         }
 
         // 今日可用：整个应用最该被先看到的东西
@@ -420,6 +468,7 @@ fun SettingsScreen(
     onExportCsv: () -> Unit,
     onNewPeriod: () -> Unit,
     onClearAll: () -> Unit,
+    capturePanel: @Composable () -> Unit,
     updatePanel: @Composable () -> Unit
 ) {
     Column(
@@ -489,6 +538,9 @@ fun SettingsScreen(
             }
         }
 
+        // 通知记账
+        capturePanel()
+
         // 导出
         BrutalCard {
             Text("离线导出", style = LabelStyle, color = Palette.Muted)
@@ -524,30 +576,148 @@ fun SettingsScreen(
     }
 }
 
-/** 顶部标签栏。 */
+/** 底部导航项。 */
+data class NavItem(
+    val label: String,
+    val icon: ImageVector,
+    val badge: Int = 0
+)
+
+/**
+ * 底部导航栏。
+ *
+ * 记账应用单手操作居多：四个页面都是拇指够得到的位置，
+ * 所以导航放底部，并且自己处理系统导航栏的安全区。
+ */
 @Composable
-fun TabBar(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+fun BottomNav(
+    items: List<NavItem>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Palette.Paper)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(Palette.Line)
+        )
+        Row(modifier = Modifier.fillMaxWidth()) {
+            items.forEachIndexed { i, item ->
+                val active = i == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(if (active) Palette.Ink else Palette.Paper)
+                        .clickable { onSelect(i) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = if (active) Palette.Paper else Palette.Ink,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            if (item.badge > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 10.dp, y = (-7).dp)
+                                        .background(Palette.Red, RoundedCornerShape(2.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        if (item.badge > 99) "99+" else "${item.badge}",
+                                        color = Palette.Paper,
+                                        style = LabelStyle
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            item.label,
+                            color = if (active) Palette.Paper else Palette.Ink,
+                            style = LabelStyle,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 捕获方向的中文标签与颜色。 */
+fun captureKindLabel(kind: CaptureKind): String = when (kind) {
+    CaptureKind.EXPENSE -> "支出"
+    CaptureKind.INCOME -> "收入"
+    CaptureKind.REFUND -> "退款"
+}
+
+fun captureKindColor(kind: CaptureKind): Color = when (kind) {
+    CaptureKind.EXPENSE -> Palette.Ink
+    CaptureKind.INCOME -> Palette.Base
+    CaptureKind.REFUND -> Palette.Muted
+}
+
+private fun hhmm(millis: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(java.util.Date(millis))
+
+/** 一条待确认的捕获记录。 */
+@Composable
+fun CaptureRow(c: Capture, onConfirm: () -> Unit, onIgnore: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Palette.Paper)
-            .border(2.dp, Palette.Line)
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        tabs.forEachIndexed { i, label ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .background(if (i == selected) Palette.Ink else Palette.Paper)
-                    .clickable { onSelect(i) }
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label,
-                    color = if (i == selected) Palette.Paper else Palette.Ink,
-                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal
-                )
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(c.source, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(6.dp))
+                Tag(captureKindLabel(c.kind), captureKindColor(c.kind))
             }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                listOf(
+                    c.merchant.ifBlank { "未识别商户" },
+                    c.date,
+                    hhmm(c.capturedAt)
+                ).joinToString(" · "),
+                style = LabelStyle,
+                color = Palette.Muted
+            )
         }
+        Text(Money.formatYuan(c.amountCents), style = MoneySmall)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "确认",
+            style = LabelStyle,
+            color = Palette.Paper,
+            modifier = Modifier
+                .background(Palette.Ink, RoundedCornerShape(2.dp))
+                .clickable { onConfirm() }
+                .padding(horizontal = 9.dp, vertical = 5.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "忽略",
+            style = LabelStyle,
+            color = Palette.Muted,
+            modifier = Modifier
+                .border(1.dp, Palette.Muted, RoundedCornerShape(2.dp))
+                .clickable { onIgnore() }
+                .padding(horizontal = 9.dp, vertical = 5.dp)
+        )
     }
 }

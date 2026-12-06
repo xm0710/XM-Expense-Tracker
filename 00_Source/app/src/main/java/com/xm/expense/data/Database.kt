@@ -18,7 +18,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     companion object {
         const val DB_NAME = "xmexpense.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
     }
 
     /**
@@ -90,11 +90,33 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
             )"""
         )
         seedCategories(db)
+        createCaptures(db)
+    }
+
+    /** 通知捕获的待确认记录：捕获 ≠ 记账，用户确认后才转成账单。 */
+    private fun createCaptures(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS captures (
+                id text PRIMARY KEY NOT NULL,
+                fingerprint text NOT NULL,
+                source text NOT NULL,
+                package_name text NOT NULL,
+                amount_cents integer NOT NULL,
+                merchant text DEFAULT '' NOT NULL,
+                date text NOT NULL,
+                captured_at integer NOT NULL,
+                kind text NOT NULL,
+                title text DEFAULT '' NOT NULL,
+                status text DEFAULT 'PENDING' NOT NULL
+            )"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS captures_status_idx ON captures(status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS captures_fp_idx ON captures(fingerprint, captured_at)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v0.1 首版，暂无迁移路径。后续加字段时在这里按版本号逐级 ALTER，
-        // 不要用「删表重建」——那会清空用户的账本。
+        // 逐级 ALTER，绝不删表重建——那会清空用户的账本。
+        if (oldVersion < 2) createCaptures(db)
     }
 
     private fun seedCategories(db: SQLiteDatabase) {

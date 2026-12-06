@@ -1,0 +1,72 @@
+package com.xm.expense.service
+
+import android.app.Notification
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import com.xm.expense.data.Prefs
+import com.xm.expense.data.Repo
+import com.xm.expense.domain.Capture
+import com.xm.expense.domain.Dates
+import com.xm.expense.domain.NotificationParser
+import java.util.concurrent.Executors
+
+/**
+ * 支付通知监听：把微信支付 / 支付宝 / 云闪付的消费通知捕获成「待确认」记录。
+ *
+ * 边界（都是刻意的）：
+ *  - 只解析白名单包名，其它应用的通知看都不看；
+ *  - 只保存金额、商户、时间、来源和标题，不保存通知全文；
+ *  - 捕获不直接入账——三池模型要求每笔明确刚需/弹性，必须由用户确认；
+ *  - 开关由用户在设置里打开，默认关闭。
+ */
+class PaymentNotificationListener : NotificationListenerService() {
+
+    private val io = Executors.newSingleThreadExecutor()
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val target = sbn ?: return
+        val prefs = Prefs(this)
+        if (!prefs.captureEnabled) return
+
+        val notification = target.notification ?: return
+        // 分组摘要通知没有正文，且会跟着子通知重复到达
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        // 持续型通知（进度条、正在播放之类）不是交易
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+
+        val extras = notification.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val parsed = NotificationParser.parse(target.packageName, title, text) ?: return
+
+        val capturedAt = target.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val capture = Capture(
+            id = "",
+            fingerprint = NotificationParser.fingerprint(
+                parsed.packageName, parsed.amountCents, parsed.kind, parsed.merchant
+            ),
+            source = parsed.source,
+            packageName = parsed.packageName,
+            amountCents = parsed.amountCents,
+            merchant = parsed.merchant,
+            date = Dates.fromEpochMillis(capturedAt),
+            capturedAt = capturedAt,
+            kind = parsed.kind,
+            title = parsed.title
+        )
+
+        // 写库不阻塞通知回调线程
+        io.execute {
+            runCatching {
+                if (Repo.get(applicationContext).insertCaptureIfNew(capture)) {
+                    prefs.captureLastAt = capturedAt
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
+    }
+}

@@ -52,6 +52,21 @@ class Prefs(context: Context) {
         get() = sp.getString("dev_channel", "beta") ?: "beta"
         set(value) = sp.edit().putString("dev_channel", value).apply()
 
+    // ---- 通知记账 ----
+
+    /**
+     * 是否开启通知捕获。默认关闭：通知使用权能看到全机通知，
+     * 必须由用户自己明确打开，而不是装完就偷偷开始读。
+     */
+    var captureEnabled: Boolean
+        get() = sp.getBoolean("capture_enabled", false)
+        set(value) = sp.edit().putBoolean("capture_enabled", value).apply()
+
+    /** 最近一次成功捕获的时间，仅用于设置页展示。 */
+    var captureLastAt: Long
+        get() = sp.getLong("capture_last_at", 0L)
+        set(value) = sp.edit().putLong("capture_last_at", value).apply()
+
     // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
 
     var pendingTag: String
