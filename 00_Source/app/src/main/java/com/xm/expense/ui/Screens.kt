@@ -201,6 +201,43 @@ fun HomeScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 坏数据提示：v0.3 及更早版本可能写进了非法日期的账期，
+                // 那种账期会让 App 启动即崩。这里给一个删掉它的出口。
+                if (state.brokenPeriods.isNotEmpty()) {
+                    BrutalCard(borderColor = Palette.Red) {
+                        Text("发现 ${state.brokenPeriods.size} 个坏掉的账期", style = LabelStyle, color = Palette.Red)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "这些账期的日期不是 yyyy-MM-dd 格式（旧版本没拦住），" +
+                                "会算不出日均。删掉后重新建一个即可，账单会一起删除。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.Muted
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        state.brokenPeriods.forEach { p ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${p.name}（${p.startDate} ~ ${p.endDate}）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "删除",
+                                    style = LabelStyle,
+                                    color = Palette.Paper,
+                                    modifier = Modifier
+                                        .background(Palette.Red, RoundedCornerShape(2.dp))
+                                        .clickable { state.deleteBrokenPeriod(p.id) }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 月收支大字
                 BrutalCard {
                     Text(
@@ -834,6 +871,28 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = Palette.Muted
                     )
+                    // 必扣池的条目明细：让「为什么预留了这么多」看得见
+                    if (p == Pool.FIXED && state.fixedItems.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        state.fixedItems.forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "· ${item.name}",
+                                    style = LabelStyle,
+                                    color = Palette.Muted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    Money.formatYuan(item.amountCents),
+                                    style = LabelStyle,
+                                    color = Palette.Fixed
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

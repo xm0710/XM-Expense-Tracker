@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,10 +31,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.xm.expense.domain.Alerts
+import com.xm.expense.data.BillImporter
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Category
 import com.xm.expense.domain.Dates
+import com.xm.expense.domain.DefaultCategories
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
@@ -371,30 +374,52 @@ fun ChoiceChip(label: String, selected: Boolean, color: Color, onClick: () -> Un
     }
 }
 
-/** 新建账期：到账即分流。 */
+/** 必扣池里的一条草稿：名称 + 金额文本。 */
+private data class FixedDraft(val name: String, val amount: String)
+
+/**
+ * 新建账期：到账即分流。
+ *
+ * 两个池子的填法和 v0.3 不同，都是按用户实际的心算方式来的：
+ *  - **固定必扣池按项叠加**：话费 55 + 电费 200 + 开卡 199……
+ *    用户脑子里就是一条条列出来的，让他填一个总数反而要自己先加一遍。
+ *  - **基础生存池是「每天多少 × 多少天」**：天数默认取上面起止日算出的账期天数，
+ *    回填在输入框里，用户可以改（比如只算在校日）。
+ */
 @Composable
 fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var start by remember { mutableStateOf(Dates.today()) }
     var end by remember { mutableStateOf(Dates.plusDays(Dates.today(), 29)) }
     var income by remember { mutableStateOf("") }
-    var fixed by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf("") }
+    var fixedItems by remember { mutableStateOf(listOf(FixedDraft("", ""))) }
+    var baseDaily by remember { mutableStateOf("") }
+    var baseDays by remember { mutableStateOf("") }
+    /** 用户手动改过天数之后，就不再跟着起止日自动覆盖。 */
+    var baseDaysTouched by remember { mutableStateOf(false) }
     var flex by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
 
+    val totalDays = Dates.daysInclusiveOrNull(start, end)?.takeIf { it > 0 } ?: 0
+
+    // 天数默认跟着账期走；用户一旦自己改过就不再覆盖
+    LaunchedEffect(totalDays) {
+        if (!baseDaysTouched && totalDays > 0) baseDays = totalDays.toString()
+    }
+
     val incomeCents = Money.parseYuan(income) ?: 0L
-    val fixedCents = Money.parseYuan(fixed) ?: 0L
-    val baseCents = Money.parseYuan(base) ?: 0L
+    val fixedCents = fixedItems.sumOf { Money.parseYuan(it.amount) ?: 0L }
+    val dailyCents = Money.parseYuan(baseDaily) ?: 0L
+    val days = baseDays.trim().toIntOrNull() ?: 0
+    val baseCents = dailyCents * days.coerceAtLeast(0)
     val flexCents = Money.parseYuan(flex) ?: 0L
     val left = incomeCents - fixedCents - baseCents - flexCents
-    val totalDays = runCatching { Dates.daysInclusive(start, end) }.getOrDefault(0)
     val daily = if (totalDays > 0) Budget.baseDaily(baseCents, totalDays) else 0L
 
     DialogShell("建立账期 · 到账分流", onDismiss) {
         Column(
             modifier = Modifier
-                .heightIn(max = 520.dp)
+                .heightIn(max = 560.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -411,42 +436,141 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = start, onValueChange = { start = it },
-                    label = { Text("起始日") }, singleLine = true,
+                    value = start, onValueChange = { start = it; error = "" },
+                    label = { Text("起始日 yyyy-MM-dd") }, singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
-                    value = end, onValueChange = { end = it },
-                    label = { Text("结束日") }, singleLine = true,
+                    value = end, onValueChange = { end = it; error = "" },
+                    label = { Text("结束日 yyyy-MM-dd") }, singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
             }
+            Text(
+                if (totalDays > 0) "这个账期共 $totalDays 天"
+                else "日期格式应为 yyyy-MM-dd，例如 2026-12-06",
+                style = LabelStyle,
+                color = if (totalDays > 0) Palette.Muted else Palette.Red
+            )
+
             OutlinedTextField(
                 value = income, onValueChange = { income = it; error = "" },
                 label = { Text("到账总额（元）") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value = fixed, onValueChange = { fixed = it; error = "" },
-                label = { Text("① 固定必扣池（元）") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+
+            // ---------- ① 固定必扣池：按项叠加 ----------
+            Text("① 固定必扣池 · 逐项加起来", style = LabelStyle, color = Palette.Fixed)
+            Text(
+                "确定要花的钱：话费、电费、开卡费、还款。到账先扣出去，不进日均。",
+                style = LabelStyle, color = Palette.Muted
             )
-            Text("确定要花的钱：房租、话费、还款。到账先扣出去，不进日均。",
-                style = LabelStyle, color = Palette.Fixed)
-            OutlinedTextField(
-                value = base, onValueChange = { base = it; error = "" },
-                label = { Text("② 基础生存池（元）") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            fixedItems.forEachIndexed { i, item ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = item.name,
+                        onValueChange = { v ->
+                            fixedItems = fixedItems.toMutableList().also { it[i] = item.copy(name = v) }
+                        },
+                        label = { Text("项目") }, singleLine = true,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                    OutlinedTextField(
+                        value = item.amount,
+                        onValueChange = { v ->
+                            fixedItems = fixedItems.toMutableList().also { it[i] = item.copy(amount = v) }
+                            error = ""
+                        },
+                        label = { Text("金额") }, singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "删",
+                        style = LabelStyle,
+                        color = Palette.Muted,
+                        modifier = Modifier
+                            .border(1.dp, Palette.Muted, RoundedCornerShape(2.dp))
+                            .clickable {
+                                fixedItems = fixedItems.toMutableList().also { it.removeAt(i) }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton("+ 加一项", {
+                    fixedItems = fixedItems + FixedDraft("", "")
+                }, modifier = Modifier.weight(1f))
+                BrutalCard(modifier = Modifier.weight(1f), borderColor = Palette.Fixed) {
+                    Text("合计 ${Money.formatYuan(fixedCents)}", style = MoneySmall, color = Palette.Fixed)
+                }
+            }
+
+            // ---------- ② 基础生存池：每天 × 天数 ----------
+            Text("② 基础生存池 · 每天 × 天数", style = LabelStyle, color = Palette.Base)
+            Text(
+                "吃饭、通勤。只有这一块算日均，是红线。",
+                style = LabelStyle, color = Palette.Muted
             )
-            Text("吃饭、通勤。只有这一块算日均，是红线。",
-                style = LabelStyle, color = Palette.Base)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = baseDaily, onValueChange = { baseDaily = it; error = "" },
+                    label = { Text("每天（元）") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("×", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.CenterVertically))
+                OutlinedTextField(
+                    value = baseDays,
+                    onValueChange = { baseDays = it; baseDaysTouched = true; error = "" },
+                    label = { Text("天数") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("= ${Money.formatYuan(baseCents)}", style = MoneySmall, color = Palette.Base)
+                if (totalDays > 0 && days != totalDays) {
+                    Text(
+                        "改回 $totalDays 天",
+                        style = LabelStyle,
+                        color = Palette.Muted,
+                        modifier = Modifier
+                            .border(1.dp, Palette.Muted, RoundedCornerShape(2.dp))
+                            .clickable { baseDays = totalDays.toString(); baseDaysTouched = false }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // ---------- ③ 弹性快乐池 ----------
+            Text("③ 弹性快乐池", style = LabelStyle, color = Palette.Flex)
+            Text(
+                "网购、聚餐、加餐。独立总额、不摊进日均，花光即停。",
+                style = LabelStyle, color = Palette.Muted
+            )
             OutlinedTextField(
                 value = flex, onValueChange = { flex = it; error = "" },
-                label = { Text("③ 弹性快乐池（元）") }, singleLine = true,
+                label = { Text("弹性快乐池（元）") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text("网购、聚餐、加餐。独立总额、不摊进日均，花光即停。",
-                style = LabelStyle, color = Palette.Flex)
+            if (left > 0L) {
+                Text(
+                    "把剩下的 ${Money.formatYuan(left)} 放进弹性池",
+                    style = LabelStyle,
+                    color = Palette.Flex,
+                    modifier = Modifier
+                        .border(1.dp, Palette.Flex, RoundedCornerShape(2.dp))
+                        .clickable { flex = Money.toPlain(left) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
 
             // 实时预览：拆分结果一眼可见
             BrutalCard(borderColor = if (left < 0) Palette.Red else Palette.Line) {
@@ -464,10 +588,15 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
             PrimaryButton(
                 "建立账期",
                 onClick = {
+                    val items = fixedItems
+                        .map { it.name.trim() to (Money.parseYuan(it.amount) ?: 0L) }
+                        .filter { it.second > 0L }
+                        .map { (n, c) -> (n.ifBlank { "必扣项" }) to c }
                     val err = state.createPeriod(
                         name = name, startDate = start, endDate = end,
                         incomeCents = incomeCents, fixedCents = fixedCents,
-                        baseCents = baseCents, flexCents = flexCents
+                        baseCents = baseCents, flexCents = flexCents,
+                        fixedItems = items
                     )
                     if (err != null) error = err else onDismiss()
                 },
@@ -524,10 +653,165 @@ fun AddIntentDialog(state: AppState, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * 导入账单：解析 → 预览 → 确认。
+ *
+ * 密码框默认折叠：只有解析时抛出「压缩包有密码」才展开，
+ * 免得用户每次导入都要面对一个用不上的输入框。
+ */
+@Composable
+fun ImportDialog(
+    state: AppState,
+    fileName: String,
+    bytes: ByteArray,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var needPassword by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<BillImporter.Result?>(null) }
+    var error by remember { mutableStateOf("") }
+    var countInBudget by remember { mutableStateOf(false) }
+
+    fun run() {
+        error = ""
+        try {
+            result = state.parseImport(fileName, bytes, password)
+            needPassword = false
+        } catch (e: BillImporter.ImportException) {
+            result = null
+            error = e.message ?: "解析失败"
+            if (error.contains("密码")) needPassword = true
+        } catch (e: Exception) {
+            result = null
+            error = "解析失败：${e.message}"
+        }
+    }
+
+    LaunchedEffect(Unit) { run() }
+
+    DialogShell("导入账单", onDismiss) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(fileName, style = LabelStyle, color = Palette.Muted)
+
+            if (needPassword || password.isNotBlank()) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it; error = "" },
+                    label = { Text("压缩包密码") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "微信 / 支付宝导出的账单压缩包一般用身份证或手机号后 6 位。",
+                    style = LabelStyle, color = Palette.Muted
+                )
+                PrimaryButton("解密并解析", { run() }, modifier = Modifier.fillMaxWidth())
+            }
+
+            if (error.isNotBlank()) {
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
+            }
+
+            result?.let { r ->
+                BrutalCard(borderColor = Palette.Base) {
+                    Text("识别为：${r.source}", style = LabelStyle, color = Palette.Muted)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${r.rows.size} 笔 · 支出 ${Money.formatYuan(r.expenseCents)} · " +
+                            "收入 ${Money.formatYuan(r.incomeCents)}",
+                        style = MoneySmall
+                    )
+                    if (r.skipped > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "跳过 ${r.skipped} 行（金额为 0 或日期认不出）",
+                            style = LabelStyle, color = Palette.Muted
+                        )
+                    }
+                }
+
+                Text("分类映射预览", style = LabelStyle, color = Palette.Muted)
+                r.rows.groupBy { it.categoryId to it.needType }
+                    .entries.sortedByDescending { it.value.sumOf { row -> row.amountCents } }
+                    .take(12)
+                    .forEach { (key, list) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                DefaultCategories.name(key.first),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Tag(if (key.second == NeedType.NEED) "刚需" else "弹性", Palette.Muted)
+                            Spacer(Modifier.width(6.dp))
+                            Text("${list.size} 笔", style = LabelStyle, color = Palette.Muted)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                Money.formatYuan(list.sumOf { it.amountCents }),
+                                style = MoneySmall
+                            )
+                        }
+                    }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                            .background(
+                                if (countInBudget) Palette.Ink else Palette.Card,
+                                RoundedCornerShape(2.dp)
+                            )
+                            .clickable { countInBudget = !countInBudget }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            if (countInBudget) "☑" else "☐",
+                            color = if (countInBudget) Palette.Paper else Palette.Ink
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "让这些账单参与三池预算（会占用本期额度）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    "默认不参与：导入的是历史事实，不该把本期吃饭的钱瞬间吃掉。" +
+                        "它们照样出现在流水、报表和日历里。",
+                    style = LabelStyle, color = Palette.Muted
+                )
+
+                if (r.warnings.isNotEmpty()) {
+                    r.warnings.forEach {
+                        Text("· $it", style = LabelStyle, color = Palette.Orange)
+                    }
+                }
+
+                PrimaryButton(
+                    "导入 ${r.rows.size} 笔",
+                    onClick = {
+                        val err = state.importBills(r.rows, countInBudget)
+                        if (err != null) error = err else onDone("已导入 ${r.rows.size} 笔")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
 /** 通用二次确认。 */
 @Composable
-fun ConfirmDialog(
-    title: String,
+fun ConfirmDialog(    title: String,
     body: String,
     confirmLabel: String,
     onConfirm: () -> Unit,

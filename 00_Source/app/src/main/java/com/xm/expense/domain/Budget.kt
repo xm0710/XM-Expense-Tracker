@@ -105,13 +105,19 @@ object Budget {
      *
      * @param bills 该账期内的全部账单（调用方保证已按 periodId 过滤）
      * @param today 今天（yyyy-MM-dd）
+     *
+     * ⚠️ 绝不抛异常。账期日期一旦是坏数据（历史版本写进去的），
+     * 这里抛一次就等于 App 启动即崩。宁可返回一个「降级快照」，
+     * 让界面显示异常并引导用户修掉，也不要让整个应用起不来。
      */
     fun snapshot(period: Period, bills: List<Bill>, today: String): Snapshot {
-        val totalDays = Dates.daysInclusive(period.startDate, period.endDate).coerceAtLeast(1)
+        val totalDays = Dates.daysInclusiveOrNull(period.startDate, period.endDate)
+            ?.coerceAtLeast(1) ?: return degraded(period)
+
         val daysElapsed = when {
             today < period.startDate -> 0
             today > period.endDate -> totalDays
-            else -> Dates.daysInclusive(period.startDate, today)
+            else -> Dates.daysInclusiveOrNull(period.startDate, today)?.coerceIn(1, totalDays) ?: 0
         }
         val daysRemaining = (totalDays - daysElapsed + 1).coerceAtLeast(0)
 
@@ -119,6 +125,7 @@ object Budget {
         val spentByPool = mutableMapOf<Pool, Long>()
         for (b in bills) {
             if (b.type != BillType.EXPENSE) continue
+            if (b.imported) continue
             if (b.date > today) continue
             spentByPool[b.pool] = (spentByPool[b.pool] ?: 0L) + b.amountCents
         }
@@ -151,31 +158,60 @@ object Budget {
     }
 
     /**
+     * 降级快照：账期日期不可用时返回。
+     *
+     * 池子金额照常给（那是库里真实的钱），但天数类指标全部归零——
+     * 「剩 0 天」「日均 ¥0.00」本身就是最直白的异常信号，
+     * 界面上会配合 [Period.hasUsableDates] 显示「账期日期异常，请重建」。
+     */
+    private fun degraded(period: Period): Snapshot {
+        val pools = mapOf(
+            Pool.FIXED to PoolState(Pool.FIXED, period.fixedCents, 0L),
+            Pool.BASE to PoolState(Pool.BASE, period.baseCents, 0L),
+            Pool.FLEX to PoolState(Pool.FLEX, period.flexCents, 0L)
+        )
+        return Snapshot(
+            period = period,
+            totalDays = 0,
+            daysElapsed = 0,
+            daysRemaining = 0,
+            baseDaily = 0L,
+            cumulativeAllowance = 0L,
+            cumulativeSpent = 0L,
+            todayAvailable = 0L,
+            remainingDaily = 0L,
+            pools = pools
+        )
+    }
+
+    /**
      * 逐日累计超支天数（以今天结尾的连续天数）。
      *
      * 口径说明：看的是**累计已花 vs 累计应得**，不是「单日是否超过日均」。
      * 滚动预算本来就允许某天多花（花的是之前省下来的），按单日判会天天误报；
      * 按累计判，只有真的把后面的额度吃掉了才算超支。
      *
-     * @return 连续超支天数；0 = 当前没有超支
+     * @return 连续超支天数；0 = 当前没有超支；日期坏掉时同样返回 0（不抛异常）
      */
     fun consecutiveOverrunDays(period: Period, bills: List<Bill>, today: String): Int {
         if (today < period.startDate) return 0
-        val totalDays = Dates.daysInclusive(period.startDate, period.endDate).coerceAtLeast(1)
+        val totalDays = Dates.daysInclusiveOrNull(period.startDate, period.endDate)
+            ?.coerceAtLeast(1) ?: return 0
         val lastDay = if (today > period.endDate) period.endDate else today
+        val days = Dates.daysInclusiveOrNull(period.startDate, lastDay) ?: return 0
 
         val spentByDate = mutableMapOf<String, Long>()
         for (b in bills) {
             if (b.type != BillType.EXPENSE || b.pool != Pool.BASE) continue
+            if (b.imported) continue
             if (b.date < period.startDate || b.date > lastDay) continue
             spentByDate[b.date] = (spentByDate[b.date] ?: 0L) + b.amountCents
         }
 
         var cumulative = 0L
         var streak = 0
-        val days = Dates.daysInclusive(period.startDate, lastDay)
         for (i in 0 until days) {
-            val date = Dates.plusDays(period.startDate, i)
+            val date = Dates.plusDaysOrNull(period.startDate, i) ?: break
             cumulative += spentByDate[date] ?: 0L
             val allowance = cumulativeAllowance(period.baseCents, totalDays, i + 1)
             streak = if (cumulative > allowance) streak + 1 else 0

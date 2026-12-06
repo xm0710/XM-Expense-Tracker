@@ -46,10 +46,19 @@ import com.xm.expense.domain.BillType
 import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.UpdateChecker
+import com.xm.expense.util.BugReport
 import com.xm.expense.util.UpdateDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** 从 SAF uri 里取显示文件名。 */
+private fun queryName(context: Context, uri: android.net.Uri): String? = runCatching {
+    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+    }
+}.getOrNull()
 
 class MainActivity : ComponentActivity() {
 
@@ -121,13 +130,35 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
         pendingExport = null
         if (uri == null || kind == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            val text = if (kind == "json") state.exportJson() else state.exportCsv()
+            val text = when (kind) {
+                "json" -> state.exportJson()
+                "csv" -> state.exportCsv()
+                else -> BugReport.build(context, state.prefs, state.healthStats())
+            }
             val ok = runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
                 true
             }.getOrDefault(false)
             withContext(Dispatchers.Main) {
                 toast = if (ok) "已导出" else "导出失败"
+            }
+        }
+    }
+
+    // 导入：SAF 选文件，同样不需要存储权限
+    var importFile by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val loaded = runCatching {
+                val name = queryName(context, uri) ?: "导入文件"
+                val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (data == null) null else name to data
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (loaded == null) toast = "读取文件失败" else importFile = loaded
             }
         }
     }
@@ -182,6 +213,22 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
                     },
                     onNewPeriod = { showNewPeriod = true },
                     onClearAll = { showClearConfirm = true },
+                    onImport = {
+                        importLauncher.launch(
+                            arrayOf(
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/zip",
+                                "application/octet-stream",
+                                "*/*"
+                            )
+                        )
+                    },
+                    onExportBugReport = {
+                        pendingExport = "bug"
+                        exportLauncher.launch("xm-expense-bugreport.txt")
+                    },
                     onOpenPeriodSummary = {
                         showPeriodSummary = true
                         drawerScope.launch { drawerState.close() }
@@ -255,6 +302,18 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
     }
     if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
     if (showAddIntent) AddIntentDialog(state) { showAddIntent = false }
+    importFile?.let { (name, data) ->
+        ImportDialog(
+            state = state,
+            fileName = name,
+            bytes = data,
+            onDismiss = { importFile = null },
+            onDone = { msg ->
+                importFile = null
+                toast = msg
+            }
+        )
+    }
     if (showClearConfirm) {
         ConfirmDialog(
             title = "清空全部数据",

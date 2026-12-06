@@ -55,10 +55,40 @@ data class Period(
     /** 未分配余额（到账 - 三池）。允许 > 0（留作机动），不允许 < 0。 */
     val unallocated: Long get() = incomeCents - allocated
 
+    /**
+     * 这个账期的数据是否自洽、能否参与计算。
+     *
+     * ⚠️ 日期格式必须一并校验。v0.3 的血泪教训：当时只比字符串大小，
+     * 用户填 `2026-1-5` 也能写进库，随后 `Dates.parse` 在每次启动的
+     * `refresh()` 里抛 DateTimeParseException —— App 直接启动即崩、永远打不开。
+     * 坏数据一旦落库就是永久性的，所以**写入前必须挡住，读取时必须容错**。
+     */
     fun isValid(): Boolean =
         incomeCents > 0 && fixedCents >= 0 && baseCents >= 0 && flexCents >= 0 &&
-            allocated <= incomeCents && floorDailyCents > 0 && endDate > startDate
+            allocated <= incomeCents && floorDailyCents > 0 &&
+            Dates.isValid(startDate) && Dates.isValid(endDate) &&
+            endDate > startDate
+
+    /** 只看日期是否可用：读取路径用它决定「能不能算」，不涉及金额。 */
+    fun hasUsableDates(): Boolean =
+        Dates.isValid(startDate) && Dates.isValid(endDate) && endDate > startDate
 }
+
+/**
+ * 固定必扣池里的一条明细：话费 55、电费 200、开卡 199……
+ *
+ * 必扣池原本只有一个总额，用户看不出「为什么预留了这么多」，
+ * 也无法在账单里逐项勾掉。拆成条目后：合计自动汇总、每一项都能单独看到。
+ * 金额单位同样是整数分。
+ */
+data class FixedItem(
+    val id: String,
+    val periodId: String,
+    val name: String,
+    val amountCents: Long,
+    val sortOrder: Int = 0,
+    val createdAt: Long = 0L
+)
 
 /** 一笔账单。 */
 data class Bill(
@@ -77,6 +107,14 @@ data class Bill(
     /** 是否为「打破预算事件」：非刚需击穿预算时自动打标 */
     val isBreach: Boolean = false,
     val breachReason: String = "",
+    /**
+     * 是否由「导入账单」写入。
+     *
+     * 导入的是**历史事实**，不是本账期的预算决策：把它算进三池会瞬间把
+     * 基础池吃穿，日均直接变负数，用户会以为 App 算错了。
+     * 所以导入的账单默认只出现在流水/报表/日历，不参与三池与提醒。
+     */
+    val imported: Boolean = false,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 )
@@ -187,17 +225,52 @@ object DefaultCategories {
 object Dates {
     private val FORMAT = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
+    /**
+     * 解析用的严格格式器。
+     *
+     * 默认的 SMART 解析会把 `2026-02-30` 悄悄修正成 `2026-02-28`，
+     * 于是「非法日期」被当成合法日期写进库——这正是 v0.3 闪退的源头之一。
+     * 必须用 STRICT + `uuuu`，让非法日期直接失败。
+     */
+    private val STRICT = java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd")
+        .withResolverStyle(java.time.format.ResolverStyle.STRICT)
+
     fun today(): String = java.time.LocalDate.now().format(FORMAT)
 
-    fun parse(date: String): java.time.LocalDate = java.time.LocalDate.parse(date, FORMAT)
+    fun parse(date: String): java.time.LocalDate = java.time.LocalDate.parse(date, STRICT)
+
+    /**
+     * 安全解析：格式不对返回 null，绝不抛异常。
+     *
+     * 读取路径（读库、算快照、聚合报表）**一律走这里**。
+     * v0.3 的闪退就是坏日期在 `refresh()` 里抛异常导致的——
+     * 界面层崩一次只是白屏，启动路径崩一次就是「再也打不开」。
+     */
+    fun parseOrNull(date: String): java.time.LocalDate? =
+        if (date.length != 10) null
+        else runCatching { java.time.LocalDate.parse(date, STRICT) }.getOrNull()
+
+    /** 是否是严格的 yyyy-MM-dd（且是真实存在的日期，如 2026-02-30 会被判否）。 */
+    fun isValid(date: String): Boolean = parseOrNull(date) != null
 
     fun format(date: java.time.LocalDate): String = date.format(FORMAT)
 
-    /** 含首尾的天数。 */
+    /** 含首尾的天数；日期不可用时返回 null，交给调用方决定降级策略。 */
+    fun daysInclusiveOrNull(start: String, end: String): Int? {
+        val s = parseOrNull(start) ?: return null
+        val e = parseOrNull(end) ?: return null
+        return (java.time.temporal.ChronoUnit.DAYS.between(s, e) + 1).toInt()
+    }
+
+    /** 含首尾的天数。日期非法时抛异常——仅供已校验过的调用方使用。 */
     fun daysInclusive(start: String, end: String): Int =
         (java.time.temporal.ChronoUnit.DAYS.between(parse(start), parse(end)) + 1).toInt()
 
     fun plusDays(date: String, days: Int): String = format(parse(date).plusDays(days.toLong()))
+
+    /** 安全的加天数：日期非法时原样返回。 */
+    fun plusDaysOrNull(date: String, days: Int): String? =
+        parseOrNull(date)?.let { format(it.plusDays(days.toLong())) }
 
     fun isBefore(a: String, b: String): Boolean = a < b
 

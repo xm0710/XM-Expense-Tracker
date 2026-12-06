@@ -18,7 +18,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     companion object {
         const val DB_NAME = "xmexpense.db"
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
     }
 
     /**
@@ -61,6 +61,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 note text DEFAULT '' NOT NULL,
                 is_breach integer DEFAULT 0 NOT NULL,
                 breach_reason text DEFAULT '' NOT NULL,
+                imported integer DEFAULT 0 NOT NULL,
                 created_at integer NOT NULL,
                 updated_at integer NOT NULL,
                 FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
@@ -92,6 +93,23 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         )
         seedCategories(db)
         createCaptures(db)
+        createFixedItems(db)
+    }
+
+    /** 固定必扣池的条目明细：话费、电费、开卡费……合计就是必扣池总额。 */
+    private fun createFixedItems(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS fixed_items (
+                id text PRIMARY KEY NOT NULL,
+                period_id text NOT NULL,
+                name text NOT NULL,
+                amount_cents integer NOT NULL,
+                sort_order integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL,
+                FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
+            )"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS fixed_items_period_idx ON fixed_items(period_id)")
     }
 
     /** 通知捕获的待确认记录：捕获 ≠ 记账，用户确认后才转成账单。 */
@@ -119,6 +137,31 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 逐级 ALTER，绝不删表重建——那会清空用户的账本。
         if (oldVersion < 2) createCaptures(db)
         if (oldVersion < 3) addIncomeCategories(db)
+        if (oldVersion < 4) addV4Columns(db)
+    }
+
+    /**
+     * v4：必扣池条目表 + bills.imported 标记。
+     *
+     * imported 用来区分「导入的历史账单」和「本账期的预算决策」：
+     * 导入的账单只作为流水事实存在，不参与三池与提醒，
+     * 否则导一个月历史账单会瞬间把基础池吃穿。
+     */
+    private fun addV4Columns(db: SQLiteDatabase) {
+        createFixedItems(db)
+        if (!hasColumn(db, "bills", "imported")) {
+            db.execSQL("ALTER TABLE bills ADD COLUMN imported integer DEFAULT 0 NOT NULL")
+        }
+    }
+
+    /** 列是否存在。ALTER TABLE ADD COLUMN 重复执行会抛异常，升级路径必须先问一句。 */
+    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
+        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(c.getColumnIndexOrThrow("name")) == column) return true
+            }
+        }
+        return false
     }
 
     /**
@@ -128,7 +171,9 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
      * 这里用 `DEFAULT 0 NOT NULL` —— 与建表语句保持一致，存量行自动拿到 0（支出）。
      */
     private fun addIncomeCategories(db: SQLiteDatabase) {
-        db.execSQL("ALTER TABLE categories ADD COLUMN is_income integer DEFAULT 0 NOT NULL")
+        if (!hasColumn(db, "categories", "is_income")) {
+            db.execSQL("ALTER TABLE categories ADD COLUMN is_income integer DEFAULT 0 NOT NULL")
+        }
         seedCategories(db)
     }
 

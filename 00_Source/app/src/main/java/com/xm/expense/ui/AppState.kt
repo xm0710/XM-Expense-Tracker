@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.xm.expense.data.BillImporter
 import com.xm.expense.data.Export
 import com.xm.expense.data.Prefs
 import com.xm.expense.data.Repo
@@ -15,6 +16,7 @@ import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
 import com.xm.expense.domain.Dates
+import com.xm.expense.domain.FixedItem
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.Money
@@ -38,6 +40,18 @@ class AppState(context: Context) {
 
     var periods by mutableStateOf<List<Period>>(emptyList())
         private set
+
+    /**
+     * 日期坏掉、无法参与计算的账期。
+     *
+     * v0.3 允许把 `2026-1-5` 这类非法日期写进库，之后每次启动都在
+     * `Budget.snapshot` 里抛异常——App 直接起不来。这里把它单独隔离出来：
+     * 正常账期照常显示，坏账期列在首页的提示卡里让用户删掉或重建。
+     * 「能打开」永远优先于「数据完整」。
+     */
+    var brokenPeriods by mutableStateOf<List<Period>>(emptyList())
+        private set
+
     var period by mutableStateOf<Period?>(null)
         private set
     var bills by mutableStateOf<List<Bill>>(emptyList())
@@ -48,6 +62,9 @@ class AppState(context: Context) {
     var intents by mutableStateOf<List<IntentItem>>(emptyList())
         private set
     var categories by mutableStateOf<List<Category>>(emptyList())
+        private set
+    /** 当前账期的必扣池条目明细。 */
+    var fixedItems by mutableStateOf<List<FixedItem>>(emptyList())
         private set
     var captures by mutableStateOf<List<Capture>>(emptyList())
         private set
@@ -98,23 +115,36 @@ class AppState(context: Context) {
     }
 
     init {
-        categories = repo.categories()
+        categories = runCatching { repo.categories() }.getOrDefault(emptyList())
         refresh()
     }
 
+    /**
+     * 全量重读。
+     *
+     * 每一段都单独兜底：任何一处读库失败都退化成空列表，而不是让整个 App 崩掉。
+     * 启动路径上的异常是「再也打不开」级别的，必须按零容忍处理。
+     */
     fun refresh() {
         today = Dates.today()
-        periods = repo.periods()
-        val cur = repo.period(prefs.currentPeriodId) ?: periods.firstOrNull()
+        val all = runCatching { repo.periods() }.getOrDefault(emptyList())
+        periods = all.filter { it.hasUsableDates() }
+        brokenPeriods = all.filter { !it.hasUsableDates() }
+
+        val cur = periods.firstOrNull { it.id == prefs.currentPeriodId } ?: periods.firstOrNull()
         if (cur != null && prefs.currentPeriodId != cur.id) prefs.currentPeriodId = cur.id
         period = cur
-        bills = cur?.let { repo.bills(it.id) } ?: emptyList()
-        allBills = repo.allBills()
-        intents = repo.intents()
-        captures = repo.captures()
+        bills = cur?.let { runCatching { repo.bills(it.id) }.getOrDefault(emptyList()) } ?: emptyList()
+        allBills = runCatching { repo.allBills() }.getOrDefault(emptyList())
+        intents = runCatching { repo.intents() }.getOrDefault(emptyList())
+        captures = runCatching { repo.captures() }.getOrDefault(emptyList())
+        fixedItems = cur?.let { runCatching { repo.fixedItems(it.id) }.getOrDefault(emptyList()) }
+            ?: emptyList()
         captureGranted = NotificationAccess.isGranted(appContext)
-        snapshot = cur?.let { Budget.snapshot(it, bills, today) }
-        overrunDays = cur?.let { Budget.consecutiveOverrunDays(it, bills, today) } ?: 0
+        snapshot = cur?.let { runCatching { Budget.snapshot(it, bills, today) }.getOrNull() }
+        overrunDays = cur?.let {
+            runCatching { Budget.consecutiveOverrunDays(it, bills, today) }.getOrDefault(0)
+        } ?: 0
     }
 
     fun selectPeriod(id: String) {
@@ -124,7 +154,12 @@ class AppState(context: Context) {
 
     // ---------------- 账期 ----------------
 
-    /** @return 失败原因；null = 成功 */
+    /**
+     * 新建账期。
+     *
+     * @param fixedItems 必扣池的条目明细（名称 → 金额分）；合计必须等于 fixedCents
+     * @return 失败原因；null = 成功
+     */
     fun createPeriod(
         name: String,
         startDate: String,
@@ -132,10 +167,17 @@ class AppState(context: Context) {
         incomeCents: Long,
         fixedCents: Long,
         baseCents: Long,
-        flexCents: Long
+        flexCents: Long,
+        fixedItems: List<Pair<String, Long>> = emptyList()
     ): String? {
-        Budget.validateSplit(incomeCents, fixedCents, baseCents, flexCents)?.let { return it }
+        // ⚠️ 日期格式必须先校验。v0.3 只比字符串大小，坏日期能写进库，
+        // 随后每次启动都崩——这是「创建完账期就打不开」的直接原因。
+        if (!Dates.isValid(startDate)) return "起始日格式不对，应为 yyyy-MM-dd（例如 2026-12-06）"
+        if (!Dates.isValid(endDate)) return "结束日格式不对，应为 yyyy-MM-dd（例如 2027-01-05）"
         if (endDate <= startDate) return "结束日必须晚于起始日"
+
+        Budget.validateSplit(incomeCents, fixedCents, baseCents, flexCents)?.let { return it }
+
         val p = repo.insertPeriod(
             name = name.ifBlank { "$startDate 账期" },
             startDate = startDate,
@@ -146,9 +188,17 @@ class AppState(context: Context) {
             flexCents = flexCents,
             floorDailyCents = prefs.floorDailyCents
         )
+        if (fixedItems.isNotEmpty()) repo.replaceFixedItems(p.id, fixedItems)
         prefs.currentPeriodId = p.id
         refresh()
         return null
+    }
+
+    /** 删掉一个日期坏掉的账期（连同它的账单）。修数据的兜底出口。 */
+    fun deleteBrokenPeriod(id: String) {
+        repo.deletePeriod(id)
+        if (prefs.currentPeriodId == id) prefs.currentPeriodId = ""
+        refresh()
     }
 
     fun deletePeriod(id: String) {
@@ -354,4 +404,63 @@ class AppState(context: Context) {
         categories.firstOrNull { it.id == id }?.name ?: "未分类"
 
     fun money(cents: Long): String = Money.formatYuan(cents)
+
+    // ---------------- 导入账单 ----------------
+
+    /**
+     * 解析导入文件。纯函数，不写库；失败抛 [BillImporter.ImportException]。
+     * 密码为空时遇到加密包会抛异常，UI 据此提示用户填密码。
+     */
+    fun parseImport(fileName: String, bytes: ByteArray, password: String): BillImporter.Result =
+        BillImporter.parse(fileName, bytes, password)
+
+    /**
+     * 把解析好的账单写进账本。
+     *
+     * @param countInBudget 是否让这些账单参与三池预算。默认 false：
+     *   导入的是历史事实，不该把本期基础池瞬间吃穿。
+     * @return 失败原因；null = 成功
+     */
+    fun importBills(rows: List<BillImporter.Row>, countInBudget: Boolean): String? {
+        if (rows.isEmpty()) return "没有可导入的账单"
+        val cur = period ?: return "先创建一个账期，导入的账单需要挂在一个账期上"
+
+        val bills = rows.map { r ->
+            // 优先挂到覆盖该日期的账期；没有就挂当前账期（bills 表有外键，不能悬空）
+            val host = periodCovering(r.date) ?: cur
+            Bill(
+                id = "b-${java.util.UUID.randomUUID()}",
+                periodId = host.id,
+                date = r.date,
+                amountCents = r.amountCents,
+                categoryId = r.categoryId,
+                type = r.type,
+                needType = r.needType,
+                pool = if (r.type == BillType.INCOME) Pool.BASE
+                else if (r.needType == NeedType.NEED) Pool.BASE else Pool.FLEX,
+                note = r.note,
+                isBreach = false,
+                breachReason = "",
+                imported = !countInBudget
+            )
+        }
+        runCatching { repo.insertBills(bills) }
+            .onFailure { return "写入失败：${it.message}" }
+        refresh()
+        return null
+    }
+
+    // ---------------- 故障报告 ----------------
+
+    /** 结构健康度：只给数量，不给金额与明细。 */
+    fun healthStats(): Map<String, String> = linkedMapOf(
+        "账期数" to "${periods.size}",
+        "异常账期数" to "${brokenPeriods.size}",
+        "账单总数" to "${allBills.size}",
+        "导入账单数" to "${allBills.count { it.imported }}",
+        "意向数" to "${intents.size}",
+        "待确认捕获" to "${pendingCaptures.size}",
+        "必扣条目数" to "${fixedItems.size}",
+        "当前账期" to (period?.let { "${it.startDate} ~ ${it.endDate}" } ?: "无")
+    )
 }

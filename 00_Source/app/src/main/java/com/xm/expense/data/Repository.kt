@@ -8,6 +8,8 @@ import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
+import com.xm.expense.domain.Dates
+import com.xm.expense.domain.FixedItem
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.NeedType
@@ -95,19 +97,31 @@ class Repository(context: Context) {
         put("updated_at", p.updatedAt)
     }
 
+    /**
+     * 读一行账期。
+     *
+     * 每一列都单独兜底：任何一列读不到都退化成安全默认值，
+     * 绝不让一条脏数据把整个 App 拖崩——v0.3 的闪退就是从这里开始的。
+     */
     private fun readPeriod(c: android.database.Cursor) = Period(
-        id = c.getString(c.getColumnIndexOrThrow("id")),
-        name = c.getString(c.getColumnIndexOrThrow("name")),
-        startDate = c.getString(c.getColumnIndexOrThrow("start_date")),
-        endDate = c.getString(c.getColumnIndexOrThrow("end_date")),
-        incomeCents = c.getLong(c.getColumnIndexOrThrow("income_cents")),
-        fixedCents = c.getLong(c.getColumnIndexOrThrow("fixed_cents")),
-        baseCents = c.getLong(c.getColumnIndexOrThrow("base_cents")),
-        flexCents = c.getLong(c.getColumnIndexOrThrow("flex_cents")),
-        floorDailyCents = c.getLong(c.getColumnIndexOrThrow("floor_daily_cents")),
-        createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
-        updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+        id = c.str("id"),
+        name = c.str("name"),
+        startDate = c.str("start_date"),
+        endDate = c.str("end_date"),
+        incomeCents = c.long("income_cents"),
+        fixedCents = c.long("fixed_cents"),
+        baseCents = c.long("base_cents"),
+        flexCents = c.long("flex_cents"),
+        floorDailyCents = c.long("floor_daily_cents", 2500L).coerceAtLeast(1L),
+        createdAt = c.long("created_at"),
+        updatedAt = c.long("updated_at")
     )
+
+    private fun android.database.Cursor.str(col: String): String =
+        runCatching { getString(getColumnIndexOrThrow(col)) ?: "" }.getOrDefault("")
+
+    private fun android.database.Cursor.long(col: String, fallback: Long = 0L): Long =
+        runCatching { getLong(getColumnIndexOrThrow(col)) }.getOrDefault(fallback)
 
     // ---------------- 账单 ----------------
 
@@ -121,7 +135,8 @@ class Repository(context: Context) {
         note: String = "",
         isBreach: Boolean = false,
         breachReason: String = "",
-        type: BillType = BillType.EXPENSE
+        type: BillType = BillType.EXPENSE,
+        imported: Boolean = false
     ): Bill {
         val b = Bill(
             id = newId("b"),
@@ -135,11 +150,30 @@ class Repository(context: Context) {
             note = note,
             isBreach = isBreach,
             breachReason = breachReason,
+            imported = imported,
             createdAt = now(),
             updatedAt = now()
         )
         helper.writableDatabase.insertOrThrow("bills", null, billValues(b))
         return b
+    }
+
+    /** 批量写入导入的账单：一次事务，要么全进要么全不进。 */
+    fun insertBills(bills: List<Bill>) {
+        if (bills.isEmpty()) return
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (b in bills) {
+                db.insertOrThrow(
+                    "bills", null,
+                    billValues(b.copy(createdAt = now(), updatedAt = now()))
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun updateBill(b: Bill) {
@@ -186,6 +220,7 @@ class Repository(context: Context) {
         put("note", b.note)
         put("is_breach", if (b.isBreach) 1 else 0)
         put("breach_reason", b.breachReason)
+        put("imported", if (b.imported) 1 else 0)
         put("created_at", b.createdAt)
         put("updated_at", b.updatedAt)
     }
@@ -208,9 +243,58 @@ class Repository(context: Context) {
         note = c.getString(c.getColumnIndexOrThrow("note")) ?: "",
         isBreach = c.getInt(c.getColumnIndexOrThrow("is_breach")) == 1,
         breachReason = c.getString(c.getColumnIndexOrThrow("breach_reason")) ?: "",
+        // 老库升级失败时这一列可能不存在，读不到就按「非导入」处理，绝不崩
+        imported = runCatching {
+            c.getInt(c.getColumnIndexOrThrow("imported")) == 1
+        }.getOrDefault(false),
         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
     )
+
+    // ---------------- 固定必扣池条目 ----------------
+
+    /** 覆盖式写入某个账期的必扣条目：新建账期时一次性落库。 */
+    fun replaceFixedItems(periodId: String, items: List<Pair<String, Long>>) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("fixed_items", "period_id = ?", arrayOf(periodId))
+            items.forEachIndexed { i, (name, cents) ->
+                db.insertOrThrow("fixed_items", null, ContentValues().apply {
+                    put("id", newId("f"))
+                    put("period_id", periodId)
+                    put("name", name)
+                    put("amount_cents", cents)
+                    put("sort_order", i.toLong())
+                    put("created_at", now())
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun fixedItems(periodId: String): List<FixedItem> {
+        val out = mutableListOf<FixedItem>()
+        if (periodId.isBlank()) return out
+        helper.readableDatabase.rawQuery(
+            "SELECT * FROM fixed_items WHERE period_id = ? ORDER BY sort_order ASC",
+            arrayOf(periodId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += FixedItem(
+                    id = c.getString(c.getColumnIndexOrThrow("id")),
+                    periodId = c.getString(c.getColumnIndexOrThrow("period_id")),
+                    name = c.getString(c.getColumnIndexOrThrow("name")),
+                    amountCents = c.getLong(c.getColumnIndexOrThrow("amount_cents")),
+                    sortOrder = c.getInt(c.getColumnIndexOrThrow("sort_order")),
+                    createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"))
+                )
+            }
+        }
+        return out
+    }
 
     // ---------------- 分类 ----------------
 

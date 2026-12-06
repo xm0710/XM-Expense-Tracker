@@ -38,6 +38,8 @@ fun SettingsDrawer(
     onNewPeriod: () -> Unit,
     onClearAll: () -> Unit,
     onOpenPeriodSummary: () -> Unit,
+    onImport: () -> Unit,
+    onExportBugReport: () -> Unit,
     capturePanel: @Composable () -> Unit,
     updatePanel: @Composable () -> Unit
 ) {
@@ -123,9 +125,9 @@ fun SettingsDrawer(
         // 通知记账
         capturePanel()
 
-        // 导出
+        // 导出 / 导入
         BrutalCard {
-            Text("离线导出", style = LabelStyle, color = Palette.Muted)
+            Text("离线导出 / 导入", style = LabelStyle, color = Palette.Muted)
             Spacer(Modifier.height(6.dp))
             Text(
                 "本应用没有云同步，导出是唯一的数据携带方式。JSON 可用于备份，CSV 方便用表格看。",
@@ -137,6 +139,27 @@ fun SettingsDrawer(
                 GhostButton("导出 JSON", onExportJson, modifier = Modifier.weight(1f))
                 GhostButton("导出 CSV", onExportCsv, modifier = Modifier.weight(1f))
             }
+            Spacer(Modifier.height(8.dp))
+            GhostButton("导入账单（xlsx / csv / 压缩包）", onImport, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "支持钱迹、微信支付、支付宝导出的账单。带密码的压缩包可以在导入时填密码。",
+                style = LabelStyle, color = Palette.Muted
+            )
+        }
+
+        // 故障报告
+        BrutalCard {
+            Text("故障报告", style = LabelStyle, color = Palette.Muted)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "App 打不开或者数据不对时，导出这份报告发给我，能直接定位问题。" +
+                    "报告只含崩溃堆栈和设备信息，不含任何账本金额。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton("导出故障报告", onExportBugReport, modifier = Modifier.fillMaxWidth())
         }
 
         // 更新
