@@ -35,6 +35,12 @@ object Palette {
     val Yellow = Color(0xFFC8891B)
     val Orange = Color(0xFFD9722B)
     val Red = Color(0xFFB3261E)
+
+    /** 主操作蓝：只给悬浮「+」和「今」用。全应用唯一的饱和色按钮。 */
+    val Accent = Color(0xFF2B6FE0)
+
+    /** 收入绿：与支出（墨色）区分，只在收支对照时出现。 */
+    val Income = Color(0xFF2F7D5B)
 }
 
 private val Scheme = lightColorScheme(

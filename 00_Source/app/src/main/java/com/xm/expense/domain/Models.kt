@@ -86,7 +86,9 @@ data class Category(
     val id: String,
     val name: String,
     val defaultNeed: NeedType,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    /** 收入分类：只在记收入时可选，不参与三池与日均计算。 */
+    val isIncome: Boolean = false
 )
 
 enum class IntentStatus { PENDING, CONVERTED, DROPPED }
@@ -157,7 +159,28 @@ object DefaultCategories {
         Category("c_other", "其他", NeedType.FLEX, 10)
     )
 
-    fun name(id: String): String = SEED.firstOrNull { it.id == id }?.name ?: "未分类"
+    /**
+     * 收入分类。
+     *
+     * 收入不进三池：生活费到账已经在「账期」里拆分过了，
+     * 再记一笔收入会让同一笔钱被算两次。收入只在流水/报表/日历里出现，
+     * 用来回答「这个月到底进账多少、花了多少」。
+     */
+    val INCOME_SEED: List<Category> = listOf(
+        Category("i_allowance", "生活费", NeedType.NEED, 100, isIncome = true),
+        Category("i_parttime", "兼职", NeedType.NEED, 101, isIncome = true),
+        Category("i_scholarship", "奖学金", NeedType.NEED, 102, isIncome = true),
+        Category("i_refund", "退款", NeedType.NEED, 103, isIncome = true),
+        Category("i_gift", "礼金", NeedType.NEED, 104, isIncome = true),
+        Category("i_other", "其他收入", NeedType.NEED, 105, isIncome = true)
+    )
+
+    /** 建库时一次性写入的全部种子。 */
+    val ALL: List<Category> = SEED + INCOME_SEED
+
+    fun name(id: String): String = ALL.firstOrNull { it.id == id }?.name ?: "未分类"
+
+    fun isIncome(id: String): Boolean = ALL.firstOrNull { it.id == id }?.isIncome ?: false
 }
 
 /** 日期工具：全部基于 yyyy-MM-dd 字符串，零时区风险。 */
@@ -184,4 +207,40 @@ object Dates {
             .atZone(java.time.ZoneId.systemDefault())
             .toLocalDate()
             .format(FORMAT)
+
+    // ---------------- 年月维度 ----------------
+
+    private val YM_FORMAT = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM")
+
+    /** 今天所在的年月，yyyy-MM。 */
+    fun currentYearMonth(): String = java.time.LocalDate.now().format(YM_FORMAT)
+
+    /** 从 yyyy-MM-dd 取 yyyy-MM。 */
+    fun yearMonthOf(date: String): String = date.take(7)
+
+    /** 从 yyyy-MM-dd 取年份。 */
+    fun yearOf(date: String): String = date.take(4)
+
+    /** 年月偏移：2026-12 往前 1 个月 → 2026-11。 */
+    fun shiftYearMonth(ym: String, deltaMonths: Long): String =
+        java.time.YearMonth.parse(ym, YM_FORMAT).plusMonths(deltaMonths).format(YM_FORMAT)
+
+    /** 该年月的第一天与最后一天。 */
+    fun monthRange(ym: String): Pair<String, String> {
+        val m = java.time.YearMonth.parse(ym, YM_FORMAT)
+        return format(m.atDay(1)) to format(m.atEndOfMonth())
+    }
+
+    /** 该年月共多少天。 */
+    fun daysInMonth(ym: String): Int = java.time.YearMonth.parse(ym, YM_FORMAT).lengthOfMonth()
+
+    /** 该年月的 1 号是星期几（周一 = 0 … 周日 = 6），用于排日历格子。 */
+    fun firstWeekdayOffset(ym: String): Int =
+        java.time.YearMonth.parse(ym, YM_FORMAT).atDay(1).dayOfWeek.value - 1
+
+    /** 拼出某年月的某一天：2026-12 + 5 → 2026-12-05。 */
+    fun dayOf(ym: String, day: Int): String {
+        val m = java.time.YearMonth.parse(ym, YM_FORMAT)
+        return format(m.atDay(day.coerceIn(1, m.lengthOfMonth())))
+    }
 }

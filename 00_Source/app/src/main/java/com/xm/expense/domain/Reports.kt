@@ -1,0 +1,163 @@
+package com.xm.expense.domain
+
+/**
+ * 报表与日历的聚合层。
+ *
+ * ⚠️ 口径铁律：**列表、日历、报表必须共用这里的过滤函数**。
+ * 三个页面各写一套过滤，条数和金额必然对不上——这是记账应用最常见也最伤信任的 bug。
+ *
+ * 与三池预算的关系：这里只看「自然月 / 年」的收支事实，不碰三池；
+ * 三池与日均在 [Budget] 里按账期算。两套维度并存是有意的：
+ * 「这个月花了多少」是事实问题，「今天还能花多少」是预算问题。
+ */
+object Reports {
+
+    /** 收支合计。结余 = 收入 − 支出。 */
+    data class Totals(val income: Long, val expense: Long) {
+        val balance: Long get() = income - expense
+    }
+
+    /** 序列上的一个点：日维度是 yyyy-MM-dd，月维度是 yyyy-MM。 */
+    data class Point(val label: String, val income: Long, val expense: Long)
+
+    /** 分类占比。 */
+    data class CategoryStat(
+        val categoryId: String,
+        val amount: Long,
+        val count: Int
+    ) {
+        val name: String get() = DefaultCategories.name(categoryId)
+    }
+
+    /** 日历格子里的一天。 */
+    data class DayCell(
+        val date: String,
+        val day: Int,
+        /** 是否属于当前月；补齐的上下月空格为 false */
+        val inMonth: Boolean,
+        val totals: Totals
+    )
+
+    // ---------------- 过滤 ----------------
+
+    fun inMonth(bills: List<Bill>, ym: String): List<Bill> =
+        bills.filter { Dates.yearMonthOf(it.date) == ym }
+
+    fun inYear(bills: List<Bill>, year: String): List<Bill> =
+        bills.filter { Dates.yearOf(it.date) == year }
+
+    fun onDate(bills: List<Bill>, date: String): List<Bill> =
+        bills.filter { it.date == date }
+
+    // ---------------- 合计 ----------------
+
+    fun totals(bills: List<Bill>): Totals {
+        var income = 0L
+        var expense = 0L
+        for (b in bills) {
+            if (b.type == BillType.INCOME) income += b.amountCents else expense += b.amountCents
+        }
+        return Totals(income, expense)
+    }
+
+    // ---------------- 序列 ----------------
+
+    /**
+     * 某年月的逐日序列，**缺失的日期补 0**。
+     *
+     * 补 0 是为了画折线图：只画有账单的那几天，折线会在没记账的日子断开，
+     * 看起来像「那几天没花钱」，实际是「那几天没记账」。
+     */
+    fun dailySeries(bills: List<Bill>, ym: String): List<Point> {
+        val byDate = inMonth(bills, ym).groupBy { it.date }
+        return (1..Dates.daysInMonth(ym)).map { day ->
+            val date = Dates.dayOf(ym, day)
+            val t = totals(byDate[date].orEmpty())
+            Point(label = date, income = t.income, expense = t.expense)
+        }
+    }
+
+    /** 某年的逐月序列，12 个月补齐。 */
+    fun monthlySeries(bills: List<Bill>, year: String): List<Point> {
+        val byMonth = inYear(bills, year).groupBy { Dates.yearMonthOf(it.date) }
+        return (1..12).map { m ->
+            val ym = "%s-%02d".format(year, m)
+            val t = totals(byMonth[ym].orEmpty())
+            Point(label = ym, income = t.income, expense = t.expense)
+        }
+    }
+
+    // ---------------- 分类 ----------------
+
+    /** 按分类聚合，只统计指定方向（支出 / 收入）。金额大的排前面。 */
+    fun byCategory(bills: List<Bill>, type: BillType): List<CategoryStat> =
+        bills.filter { it.type == type }
+            .groupBy { it.categoryId }
+            .map { (id, list) ->
+                CategoryStat(id, list.sumOf { it.amountCents }, list.size)
+            }
+            .sortedByDescending { it.amount }
+
+    // ---------------- 日历 ----------------
+
+    /**
+     * 某年月的日历格子（6 行 × 7 列 = 42 格，恒定长度）。
+     *
+     * 恒定 42 格是刻意的：行数会变的日历翻页时整页跳动，
+     * 手指点「下一月」的时候目标位置会漂。
+     */
+    fun monthGrid(bills: List<Bill>, ym: String): List<DayCell> {
+        val offset = Dates.firstWeekdayOffset(ym)
+        val days = Dates.daysInMonth(ym)
+        val byDate = inMonth(bills, ym).groupBy { it.date }
+        val prevYm = Dates.shiftYearMonth(ym, -1)
+        val prevDays = Dates.daysInMonth(prevYm)
+
+        val cells = mutableListOf<DayCell>()
+
+        // 前置补齐：上个月的尾巴
+        for (i in 0 until offset) {
+            val day = prevDays - offset + 1 + i
+            val date = Dates.dayOf(prevYm, day)
+            cells += DayCell(date, day, inMonth = false, totals = Totals(0L, 0L))
+        }
+        // 本月
+        for (day in 1..days) {
+            val date = Dates.dayOf(ym, day)
+            cells += DayCell(date, day, inMonth = true, totals = totals(byDate[date].orEmpty()))
+        }
+        // 后置补齐到 42 格
+        val nextYm = Dates.shiftYearMonth(ym, 1)
+        var nextDay = 1
+        while (cells.size < 42) {
+            val date = Dates.dayOf(nextYm, nextDay)
+            cells += DayCell(date, nextDay, inMonth = false, totals = Totals(0L, 0L))
+            nextDay++
+        }
+        return cells
+    }
+
+    // ---------------- 筛选 ----------------
+
+    /** 报表页的筛选条件。空集合 = 不筛。 */
+    data class Filter(
+        val types: Set<BillType> = emptySet(),
+        val needTypes: Set<NeedType> = emptySet(),
+        val categoryIds: Set<String> = emptySet()
+    ) {
+        val isEmpty: Boolean
+            get() = types.isEmpty() && needTypes.isEmpty() && categoryIds.isEmpty()
+
+        /** 当前有多少条筛选在生效，用于漏斗图标上的角标。 */
+        val activeCount: Int get() = types.size + needTypes.size + categoryIds.size
+    }
+
+    fun apply(bills: List<Bill>, filter: Filter): List<Bill> {
+        if (filter.isEmpty) return bills
+        return bills.filter { b ->
+            (filter.types.isEmpty() || b.type in filter.types) &&
+                (filter.needTypes.isEmpty() || b.needType in filter.needTypes) &&
+                (filter.categoryIds.isEmpty() || b.categoryId in filter.categoryIds)
+        }
+    }
+}

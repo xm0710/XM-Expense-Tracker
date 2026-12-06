@@ -18,14 +18,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.xm.expense.domain.BillType
+import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.UpdateChecker
 import com.xm.expense.util.UpdateDownloader
@@ -91,6 +98,7 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
     var showNewPeriod by remember { mutableStateOf(false) }
     var showAddIntent by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showPeriodSummary by remember { mutableStateOf(false) }
     var updatePrompt by remember { mutableStateOf<UpdateChecker.Release?>(null) }
     var toast by remember { mutableStateOf("") }
 
@@ -146,34 +154,23 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
 
     val navItems = listOf(
         NavItem("首页", Icons.Outlined.Home, badge = state.pendingCaptures.size),
-        NavItem("账单", Icons.Outlined.ReceiptLong),
-        NavItem("汇总", Icons.Outlined.BarChart),
-        NavItem("设置", Icons.Outlined.Settings)
+        NavItem("流水", Icons.Outlined.ReceiptLong),
+        NavItem("报表", Icons.Outlined.BarChart),
+        NavItem("日历", Icons.Outlined.CalendarMonth)
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            when (tab) {
-                0 -> HomeScreen(
-                    state = state,
-                    onAddBill = { showAddBill = true },
-                    onNewPeriod = { showNewPeriod = true },
-                    onConfirmCapture = { c ->
-                        draft = BillDraft(
-                            amountYuan = Money.toPlain(c.amountCents),
-                            note = listOf(c.source, c.merchant).filter { it.isNotBlank() }.joinToString(" · "),
-                            date = c.date,
-                            captureId = c.id
-                        )
-                    }
-                )
-                1 -> BillsScreen(state)
-                2 -> SummaryScreen(state, onAddIntent = { showAddIntent = true })
-                else -> SettingsScreen(
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = Palette.Paper,
+                drawerShape = RoundedCornerShape(0.dp),
+                modifier = Modifier.width(300.dp)
+            ) {
+                SettingsDrawer(
                     state = state,
                     onExportJson = {
                         pendingExport = "json"
@@ -185,6 +182,10 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
                     },
                     onNewPeriod = { showNewPeriod = true },
                     onClearAll = { showClearConfirm = true },
+                    onOpenPeriodSummary = {
+                        showPeriodSummary = true
+                        drawerScope.launch { drawerState.close() }
+                    },
                     capturePanel = {
                         CapturePanel(state = state, onMessage = { toast = it })
                     },
@@ -201,13 +202,51 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
                 )
             }
         }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (showPeriodSummary) {
+                    PeriodSummaryScreen(state, onAddIntent = { showAddIntent = true })
+                } else {
+                    when (tab) {
+                        0 -> HomeScreen(
+                            state = state,
+                            onAddBill = { showAddBill = true },
+                            onNewPeriod = { showNewPeriod = true },
+                            onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                            onOpenCalendar = { tab = 3 },
+                            onOpenReport = { tab = 2 },
+                            onConfirmCapture = { c ->
+                                draft = BillDraft(
+                                    amountYuan = Money.toPlain(c.amountCents),
+                                    note = listOf(c.source, c.merchant).filter { it.isNotBlank() }.joinToString(" · "),
+                                    date = c.date,
+                                    captureId = c.id,
+                                    type = if (c.kind == CaptureKind.INCOME) BillType.INCOME else BillType.EXPENSE
+                                )
+                            }
+                        )
+                        1 -> FlowScreen(state, onBack = { tab = 0 })
+                        2 -> ReportScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
+                        else -> CalendarScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
+                    }
+                }
+            }
 
-        BottomNav(
-            items = navItems,
-            selected = tab,
-            onSelect = { tab = it },
-            modifier = Modifier.navigationBarsPadding()
-        )
+            BottomNav(
+                items = navItems,
+                selected = tab,
+                onSelect = {
+                    showPeriodSummary = false
+                    tab = it
+                },
+                modifier = Modifier.navigationBarsPadding()
+            )
+        }
     }
 
     if (showAddBill) AddBillDialog(state = state, onDismiss = { showAddBill = false })

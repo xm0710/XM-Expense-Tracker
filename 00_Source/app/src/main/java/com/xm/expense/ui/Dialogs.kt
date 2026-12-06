@@ -30,12 +30,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.xm.expense.domain.Alerts
+import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Category
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
+import com.xm.expense.domain.Reports
 
 /** 弹窗外壳：统一粗边框 + 纸底。 */
 @Composable
@@ -74,7 +76,9 @@ data class BillDraft(
     val note: String = "",
     val date: String = "",
     /** 非空 = 这笔来自通知捕获，确认后要把捕获记录标记为已接受 */
-    val captureId: String = ""
+    val captureId: String = "",
+    /** 捕获方向是收入/退款时，弹窗直接预选「收入」 */
+    val type: BillType = BillType.EXPENSE
 )
 
 /** 记一笔。 */
@@ -85,12 +89,19 @@ fun AddBillDialog(
     draft: BillDraft? = null
 ) {
     val period = state.period ?: return
+    var type by remember { mutableStateOf(draft?.type ?: BillType.EXPENSE) }
+    val isIncome = type == BillType.INCOME
+
     var amount by remember { mutableStateOf(draft?.amountYuan ?: "") }
     var categoryId by remember {
         mutableStateOf(
             // 捕获来的消费不知道是什么，默认落到「其他」而不是「三餐」：
             // 默认三餐会让它悄悄从基础生存池扣。
-            if (draft != null) "c_other" else state.categories.firstOrNull()?.id ?: "c_meal"
+            when {
+                draft?.type == BillType.INCOME -> state.incomeCategories.firstOrNull()?.id ?: "i_other"
+                draft != null -> "c_other"
+                else -> state.expenseCategories.firstOrNull()?.id ?: "c_meal"
+            }
         )
     }
     var needType by remember {
@@ -99,7 +110,7 @@ fun AddBillDialog(
     var date by remember {
         mutableStateOf(
             (draft?.date?.takeIf { it.isNotBlank() } ?: state.today)
-                .coerceIn(period.startDate, period.endDate)
+                .let { if (isIncome) it else it.coerceIn(period.startDate, period.endDate) }
         )
     }
     var note by remember { mutableStateOf(draft?.note ?: "") }
@@ -107,10 +118,25 @@ fun AddBillDialog(
     var confirm by remember { mutableStateOf<Alerts.Alert?>(null) }
     var needFallbackConfirm by remember { mutableStateOf(false) }
 
+    val categoryList = if (isIncome) state.incomeCategories else state.expenseCategories
+
     fun pickCategory(c: Category) {
         categoryId = c.id
         // 分类只给默认值，用户可以逐笔改
         needType = c.defaultNeed
+    }
+
+    /** 切方向：收入和支出的分类集合不同，必须重选分类。 */
+    fun switchType(next: BillType) {
+        type = next
+        categoryId = if (next == BillType.INCOME) {
+            state.incomeCategories.firstOrNull()?.id ?: "i_other"
+        } else {
+            state.expenseCategories.firstOrNull()?.id ?: "c_meal"
+        }
+        error = ""
+        confirm = null
+        needFallbackConfirm = false
     }
 
     /** 提交：捕获来的走 acceptCapture（成功后标记已接受），手动记的走 addBill。 */
@@ -123,7 +149,8 @@ fun AddBillDialog(
                 needType = needType,
                 date = date,
                 note = note,
-                forceFromBase = forceFromBase
+                forceFromBase = forceFromBase,
+                type = type
             )
         } else {
             state.acceptCapture(
@@ -133,7 +160,8 @@ fun AddBillDialog(
                 needType = needType,
                 date = date,
                 note = note,
-                forceFromBase = forceFromBase
+                forceFromBase = forceFromBase,
+                type = type
             )
         }
     }
@@ -145,6 +173,12 @@ fun AddBillDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 支出 / 收入
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip("支出", !isIncome, Palette.Ink) { switchType(BillType.EXPENSE) }
+                ChoiceChip("收入", isIncome, Palette.Income) { switchType(BillType.INCOME) }
+            }
+
             OutlinedTextField(
                 value = amount,
                 onValueChange = { amount = it; error = "" },
@@ -154,23 +188,32 @@ fun AddBillDialog(
             )
 
             Text("分类", style = LabelStyle, color = Palette.Muted)
-            CategoryGrid(state.categories, categoryId, ::pickCategory)
+            CategoryGrid(categoryList, categoryId, ::pickCategory)
 
-            Text("刚需 / 弹性", style = LabelStyle, color = Palette.Muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceChip("刚需 · 吃饭通勤", needType == NeedType.NEED, Palette.Base) {
-                    needType = NeedType.NEED
+            if (!isIncome) {
+                Text("刚需 / 弹性", style = LabelStyle, color = Palette.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip("刚需 · 吃饭通勤", needType == NeedType.NEED, Palette.Base) {
+                        needType = NeedType.NEED
+                    }
+                    ChoiceChip("弹性 · 网购聚餐", needType == NeedType.FLEX, Palette.Flex) {
+                        needType = NeedType.FLEX
+                    }
                 }
-                ChoiceChip("弹性 · 网购聚餐", needType == NeedType.FLEX, Palette.Flex) {
-                    needType = NeedType.FLEX
-                }
+                Text(
+                    if (needType == NeedType.NEED) "从基础生存池扣，计入日均。"
+                    else "从弹性快乐池扣，不动吃饭的钱。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted
+                )
+            } else {
+                Text(
+                    "收入不进三池、不影响日均，只出现在流水、报表和日历里。" +
+                        "生活费到账已经在账期里拆分过，别重复记。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Income
+                )
             }
-            Text(
-                if (needType == NeedType.NEED) "从基础生存池扣，计入日均。"
-                else "从弹性快乐池扣，不动吃饭的钱。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
-            )
 
             OutlinedTextField(
                 value = date,
@@ -192,25 +235,26 @@ fun AddBillDialog(
             }
 
             PrimaryButton(
-                "记下",
+                if (isIncome) "记下这笔收入" else "记下",
                 onClick = {
                     val cents = Money.parseYuan(amount)
                     if (cents == null || cents <= 0L) {
                         error = "金额格式不对，最多两位小数"
                         return@PrimaryButton
                     }
-                    // 先看是不是需要红色拦截
-                    val red = state.previewBill(cents, needType)
+                    // 先看是不是需要红色拦截（收入不会触发）
+                    val red = state.previewBill(cents, needType, type)
                     if (red != null && confirm == null) {
                         confirm = red
                         return@PrimaryButton
                     }
                     // 弹性池不够：必须显式确认从基础池扣
-                    if (state.needsBaseFallback(cents, needType) && !needFallbackConfirm && confirm == null) {
+                    val fallback = state.needsBaseFallback(cents, needType, type)
+                    if (fallback && !needFallbackConfirm && confirm == null) {
                         needFallbackConfirm = true
                         return@PrimaryButton
                     }
-                    val err = submit(cents, state.needsBaseFallback(cents, needType))
+                    val err = submit(cents, fallback)
                     if (err != null) error = err else onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -224,7 +268,7 @@ fun AddBillDialog(
             AlertBanner(alert)
             Spacer(Modifier.height(12.dp))
             Text(
-                "确认后这笔会从基础生存池扣，并被记为一次「破防」，月底汇总里能看到。",
+                "确认后这笔会从基础生存池扣，并被记为一次「破防」，账期汇总里能看到。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Muted
             )
@@ -246,14 +290,14 @@ fun AddBillDialog(
         DialogShell("弹性池不够了", { needFallbackConfirm = false }) {
             val snap = state.snapshot
             val cents = Money.parseYuan(amount) ?: 0L
+            val flexLeft = snap?.flex?.remaining?.coerceAtLeast(0L) ?: 0L
             Text(
-                "弹性池只剩 ${Money.formatYuan(snap?.flex?.remaining?.coerceAtLeast(0L) ?: 0L)}，" +
-                    "不够 ${Money.formatYuan(cents)}。",
+                "弹性池只剩 ${Money.formatYuan(flexLeft)}，不够 ${Money.formatYuan(cents)}。",
                 style = MaterialTheme.typography.bodyLarge
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "继续的话会从基础生存池扣 ${Money.formatYuan(cents - (snap?.flex?.remaining?.coerceAtLeast(0L) ?: 0L))}，" +
+                "继续的话会从基础生存池扣 ${Money.formatYuan(cents - flexLeft)}，" +
                     "并记为一次破防。弹性池是独立开关，花光后不该挪吃饭的钱。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Muted
@@ -535,3 +579,213 @@ fun UpdatePromptDialog(
 /** 账期选择器里用到的辅助：把 today 夹到账期内。 */
 fun clampDate(date: String, period: Period): String =
     date.coerceIn(period.startDate, period.endDate)
+
+// ======================= 年月 / 年 选择器 =======================
+
+/**
+ * 年月选择：左右切年 + 12 宫格选月。
+ *
+ * 没有做成滚轮：滚轮在小屏上要滑很久才能跨年，而生活费按月到账，
+ * 「翻到上个月看看」是高频动作，12 宫格一次点击到位。
+ */
+@Composable
+fun YearMonthPickerDialog(ym: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    var year by remember { mutableStateOf(ym.take(4).toInt()) }
+    val currentMonth = ym.takeLast(2).toInt()
+
+    DialogShell("选择年月", onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GhostButton("‹", { year -= 1 }, modifier = Modifier.width(52.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "$year 年",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.width(10.dp))
+                GhostButton("›", { year += 1 }, modifier = Modifier.width(52.dp))
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                (1..12).chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { m ->
+                            val selected = year == ym.take(4).toInt() && m == currentMonth
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        if (selected) Palette.Ink else Palette.Card,
+                                        RoundedCornerShape(2.dp)
+                                    )
+                                    .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                                    .clickable { onPick("%04d-%02d".format(year, m)) }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "$m 月",
+                                    color = if (selected) Palette.Paper else Palette.Ink,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            GhostButton("回到本月", {
+                onPick(Dates.currentYearMonth())
+            }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** 年选择（报表的「年」视图用）。 */
+@Composable
+fun YearPickerDialog(year: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val base = year.toInt()
+    val years = (base - 4..base + 2).toList()
+
+    DialogShell("选择年份", onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            years.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { y ->
+                        val selected = y.toString() == year
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(
+                                    if (selected) Palette.Ink else Palette.Card,
+                                    RoundedCornerShape(2.dp)
+                                )
+                                .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                                .clickable { onPick(y.toString()) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "$y",
+                                color = if (selected) Palette.Paper else Palette.Ink,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+// ======================= 报表筛选 =======================
+
+/**
+ * 报表筛选面板。
+ *
+ * 筛选是**多选并集**：选了「刚需」和「弹性」就是全部支出，不会互相抵消成空集。
+ * 空集合表示「不筛」，所以清除就是把三个集合都清空。
+ */
+@Composable
+fun ReportFilterDialog(
+    categories: List<Category>,
+    filter: Reports.Filter,
+    onDismiss: () -> Unit,
+    onApply: (Reports.Filter) -> Unit
+) {
+    var types by remember { mutableStateOf(filter.types) }
+    var needTypes by remember { mutableStateOf(filter.needTypes) }
+    var categoryIds by remember { mutableStateOf(filter.categoryIds) }
+
+    fun <T> toggle(set: Set<T>, value: T): Set<T> =
+        if (set.contains(value)) set - value else set + value
+
+    DialogShell("筛选", onDismiss) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("收支方向", style = LabelStyle, color = Palette.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip("支出", types.contains(BillType.EXPENSE), Palette.Ink) {
+                    types = toggle(types, BillType.EXPENSE)
+                }
+                ChoiceChip("收入", types.contains(BillType.INCOME), Palette.Income) {
+                    types = toggle(types, BillType.INCOME)
+                }
+            }
+
+            Text("刚需 / 弹性", style = LabelStyle, color = Palette.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip("刚需", needTypes.contains(NeedType.NEED), Palette.Base) {
+                    needTypes = toggle(needTypes, NeedType.NEED)
+                }
+                ChoiceChip("弹性", needTypes.contains(NeedType.FLEX), Palette.Flex) {
+                    needTypes = toggle(needTypes, NeedType.FLEX)
+                }
+            }
+
+            Text("分类", style = LabelStyle, color = Palette.Muted)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                categories.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { c ->
+                            val selected = categoryIds.contains(c.id)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        if (selected) Palette.Ink else Palette.Card,
+                                        RoundedCornerShape(2.dp)
+                                    )
+                                    .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                                    .clickable { categoryIds = toggle(categoryIds, c.id) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    c.name,
+                                    color = if (selected) Palette.Paper else Palette.Ink,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton("清除全部", {
+                    types = emptySet()
+                    needTypes = emptySet()
+                    categoryIds = emptySet()
+                }, modifier = Modifier.weight(1f))
+                PrimaryButton("应用", {
+                    onApply(Reports.Filter(types, needTypes, categoryIds))
+                }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+// ======================= 日历「更多」菜单 =======================
+
+@Composable
+fun CalendarMoreDialog(
+    onDismiss: () -> Unit,
+    onJumpToday: () -> Unit,
+    onJumpHome: () -> Unit
+) {
+    DialogShell("更多", onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("回到今天", onJumpToday, modifier = Modifier.fillMaxWidth())
+            GhostButton("回到首页", onJumpHome, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}

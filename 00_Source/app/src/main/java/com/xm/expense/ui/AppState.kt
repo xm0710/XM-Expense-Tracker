@@ -9,6 +9,7 @@ import com.xm.expense.data.Prefs
 import com.xm.expense.data.Repo
 import com.xm.expense.domain.Alerts
 import com.xm.expense.domain.Bill
+import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
@@ -20,6 +21,7 @@ import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Pool
+import com.xm.expense.domain.Reports
 import com.xm.expense.util.NotificationAccess
 
 /**
@@ -40,6 +42,9 @@ class AppState(context: Context) {
         private set
     var bills by mutableStateOf<List<Bill>>(emptyList())
         private set
+    /** 跨账期的全部账单：流水/报表/日历按自然月看，必须用它而不是当前账期的账单。 */
+    var allBills by mutableStateOf<List<Bill>>(emptyList())
+        private set
     var intents by mutableStateOf<List<IntentItem>>(emptyList())
         private set
     var categories by mutableStateOf<List<Category>>(emptyList())
@@ -56,12 +61,41 @@ class AppState(context: Context) {
     var today by mutableStateOf(Dates.today())
         private set
 
+    /**
+     * 流水/报表/日历共用的「所选年月」。
+     *
+     * 与账期是两套维度：账期管预算（到下次发钱前），年月管事实（这个月花了多少）。
+     * 三个页面共用同一个值，切换一次全部跟着变。
+     */
+    var selectedMonth by mutableStateOf(Dates.currentYearMonth())
+        private set
+
     /** 待确认的捕获记录：首页角标和列表都用它。 */
     val pendingCaptures: List<Capture>
         get() = captures.filter { it.status == CaptureStatus.PENDING }
 
+    /** 支出分类：记支出时可选。 */
+    val expenseCategories: List<Category>
+        get() = categories.filter { !it.isIncome }
+
+    /** 收入分类：记收入时可选，不参与三池。 */
+    val incomeCategories: List<Category>
+        get() = categories.filter { it.isIncome }
+
     val alert: Alerts.Alert?
         get() = snapshot?.let { Alerts.evaluate(it, overrunDays) }
+
+    /** 所选年月的账单。 */
+    fun billsOfMonth(ym: String = selectedMonth): List<Bill> = Reports.inMonth(allBills, ym)
+
+    fun selectMonth(ym: String) {
+        selectedMonth = ym
+    }
+
+    /** 回到今天所在的年月（首页/日历的「今」按钮）。 */
+    fun jumpToCurrentMonth() {
+        selectedMonth = Dates.currentYearMonth()
+    }
 
     init {
         categories = repo.categories()
@@ -75,6 +109,7 @@ class AppState(context: Context) {
         if (cur != null && prefs.currentPeriodId != cur.id) prefs.currentPeriodId = cur.id
         period = cur
         bills = cur?.let { repo.bills(it.id) } ?: emptyList()
+        allBills = repo.allBills()
         intents = repo.intents()
         captures = repo.captures()
         captureGranted = NotificationAccess.isGranted(appContext)
@@ -133,9 +168,12 @@ class AppState(context: Context) {
     /**
      * 提交一笔账单前的评估：返回需要用户二次确认的提醒。
      *
+     * 收入不参与预算，所以永远不需要确认。
+     *
      * @return null = 可以直接记；非 null = 需要弹窗确认
      */
-    fun previewBill(amountCents: Long, needType: NeedType): Alerts.Alert? {
+    fun previewBill(amountCents: Long, needType: NeedType, type: BillType = BillType.EXPENSE): Alerts.Alert? {
+        if (type == BillType.INCOME) return null
         val snap = snapshot ?: return null
         return Alerts.redIntercept(snap, amountCents, needType)
     }
@@ -144,14 +182,23 @@ class AppState(context: Context) {
      * 这笔弹性消费是否必须从基础池扣（弹性池不够）。
      * 弹性池不够时不允许「让弹性池变负数」——那等于悄悄借了基础池的钱。
      */
-    fun needsBaseFallback(amountCents: Long, needType: NeedType): Boolean {
+    fun needsBaseFallback(amountCents: Long, needType: NeedType, type: BillType = BillType.EXPENSE): Boolean {
+        if (type == BillType.INCOME) return false
         val snap = snapshot ?: return false
         if (needType != NeedType.FLEX) return false
         return snap.flex.remaining < amountCents
     }
 
+    /** 覆盖该日期的账期；没有则返回 null。 */
+    private fun periodCovering(date: String): Period? =
+        periods.firstOrNull { date >= it.startDate && date <= it.endDate }
+
     /**
      * 记一笔。
+     *
+     * 支出走三池规则（池归属、破防判定、红色拦截）；
+     * 收入只是事实记录：不进任何池、不影响日均、不触发提醒，
+     * 归属到覆盖该日期的账期（没有就挂到当前账期，因为 bills 表有外键）。
      *
      * @param forceFromBase 用户已确认「从基础池扣」；仅在弹性池不足时有效
      * @return 失败原因；null = 成功
@@ -162,10 +209,31 @@ class AppState(context: Context) {
         needType: NeedType,
         date: String,
         note: String,
-        forceFromBase: Boolean
+        forceFromBase: Boolean,
+        type: BillType = BillType.EXPENSE
     ): String? {
-        val p = period ?: return "先创建一个账期"
         if (amountCents <= 0L) return "金额必须大于 0"
+        if (!runCatching { Dates.parse(date) }.isSuccess) return "日期格式不对，应为 yyyy-MM-dd"
+
+        if (type == BillType.INCOME) {
+            val host = periodCovering(date) ?: period ?: return "先创建一个账期"
+            repo.insertBill(
+                periodId = host.id,
+                date = date,
+                amountCents = amountCents,
+                categoryId = categoryId,
+                needType = NeedType.NEED,
+                pool = Pool.BASE,
+                note = note,
+                isBreach = false,
+                breachReason = "",
+                type = BillType.INCOME
+            )
+            refresh()
+            return null
+        }
+
+        val p = period ?: return "先创建一个账期"
         if (date < p.startDate || date > p.endDate) {
             return "日期必须落在账期内（${p.startDate} ~ ${p.endDate}）"
         }
@@ -222,9 +290,10 @@ class AppState(context: Context) {
         needType: NeedType,
         date: String,
         note: String,
-        forceFromBase: Boolean
+        forceFromBase: Boolean,
+        type: BillType = BillType.EXPENSE
     ): String? {
-        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase)
+        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase, type)
         if (err != null) return err
         repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)
         refresh()

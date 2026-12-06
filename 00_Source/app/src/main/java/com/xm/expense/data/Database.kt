@@ -18,7 +18,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     companion object {
         const val DB_NAME = "xmexpense.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
     }
 
     /**
@@ -73,7 +73,8 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 id text PRIMARY KEY NOT NULL,
                 name text NOT NULL,
                 default_need text NOT NULL,
-                sort_order integer DEFAULT 0 NOT NULL
+                sort_order integer DEFAULT 0 NOT NULL,
+                is_income integer DEFAULT 0 NOT NULL
             )"""
         )
         db.execSQL(
@@ -117,18 +118,31 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // 逐级 ALTER，绝不删表重建——那会清空用户的账本。
         if (oldVersion < 2) createCaptures(db)
+        if (oldVersion < 3) addIncomeCategories(db)
+    }
+
+    /**
+     * v3：分类表加 is_income 列，并补种收入分类。
+     *
+     * SQLite 的 ALTER TABLE ADD COLUMN 不能带非空约束的默认值写法差异，
+     * 这里用 `DEFAULT 0 NOT NULL` —— 与建表语句保持一致，存量行自动拿到 0（支出）。
+     */
+    private fun addIncomeCategories(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE categories ADD COLUMN is_income integer DEFAULT 0 NOT NULL")
+        seedCategories(db)
     }
 
     private fun seedCategories(db: SQLiteDatabase) {
         val stmt = db.compileStatement(
-            "INSERT OR IGNORE INTO categories(id, name, default_need, sort_order) VALUES (?,?,?,?)"
+            "INSERT OR IGNORE INTO categories(id, name, default_need, sort_order, is_income) VALUES (?,?,?,?,?)"
         )
-        for (c in DefaultCategories.SEED) {
+        for (c in DefaultCategories.ALL) {
             stmt.clearBindings()
             stmt.bindString(1, c.id)
             stmt.bindString(2, c.name)
             stmt.bindString(3, c.defaultNeed.name)
             stmt.bindLong(4, c.sortOrder.toLong())
+            stmt.bindLong(5, if (c.isIncome) 1L else 0L)
             stmt.executeInsert()
         }
     }

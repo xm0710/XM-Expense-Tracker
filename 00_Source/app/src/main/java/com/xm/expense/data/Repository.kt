@@ -226,7 +226,10 @@ class Repository(context: Context) {
                     defaultNeed = runCatching {
                         NeedType.valueOf(c.getString(c.getColumnIndexOrThrow("default_need")))
                     }.getOrDefault(NeedType.NEED),
-                    sortOrder = c.getInt(c.getColumnIndexOrThrow("sort_order"))
+                    sortOrder = c.getInt(c.getColumnIndexOrThrow("sort_order")),
+                    isIncome = runCatching {
+                        c.getInt(c.getColumnIndexOrThrow("is_income")) == 1
+                    }.getOrDefault(false)
                 )
             }
         }
