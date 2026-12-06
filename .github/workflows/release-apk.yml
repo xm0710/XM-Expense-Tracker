@@ -1,0 +1,93 @@
+name: 发布 APK 到 Releases
+
+# 打 tag（v*）时自动创建 Release，并把 02_Output 下同名的 APK 作为附件上传。
+# 版本命名约定：tag = v0.1 → 附件 = 02_Output/app-release-v0.1.apk
+#
+# ⚠️ 推送 tag 等同于「发布」。推送前必须先与项目所有者确认版本号。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: 定位与 tag 匹配的 APK
+        id: find
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          FILE="02_Output/app-release-${TAG}.apk"
+          if [ ! -f "$FILE" ]; then
+            echo "::error::找不到 $FILE —— tag 与 APK 文件名必须一致（tag=v0.1 → app-release-v0.1.apk）"
+            echo "当前已提交的 APK："
+            ls -1 02_Output/*.apk || true
+            exit 1
+          fi
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+          echo "✅ 找到 $FILE（$(du -h "$FILE" | cut -f1)）"
+
+      - name: 生成发布说明（公告 + 隐藏校验行）
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          NOTES="/tmp/release-notes.md"
+          CHANGES="02_Output/${TAG}-changes.md"
+          {
+            if [ -f "$CHANGES" ]; then
+              cat "$CHANGES"
+            else
+              echo "_本版没有独立的改动说明文件。_"
+            fi
+          } > "$NOTES"
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+
+      - name: 创建或更新 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          FILE: ${{ steps.find.outputs.file }}
+          NOTES: ${{ steps.notes.outputs.notes }}
+        run: |
+          set -euo pipefail
+          # beta / alpha / rc 一律标记为预发布，正式版保持 latest。
+          # 漏判 alpha 会让自测包被顶到 Release 页面最上面，等于绕过通道。
+          PRE=""
+          TAG_LC="$(printf '%s' "$TAG" | tr '[:upper:]' '[:lower:]')"
+          case "$TAG_LC" in
+            *beta*|*alpha*|*rc[0-9]*) PRE="--prerelease" ;;
+          esac
+
+          # 把 APK 的 SHA-256 以 HTML 注释写进正文：GitHub 渲染时不可见，
+          # App 端解析 sha 读的是原始 body → 下载校验能力不减。
+          # ⚠️ 必须单行，拆行会把 <!-- / --> 露在公告里。
+          SHA="$(sha256sum "$FILE" | awk '{print $1}')"
+          printf '\n<!-- APK SHA-256: %s -->\n' "$SHA" >> "$NOTES"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖附件并刷新说明"
+            gh release upload "$TAG" "$FILE" --clobber
+            gh release edit "$TAG" --notes-file "$NOTES"
+          else
+            # shellcheck disable=SC2086
+            gh release create "$TAG" "$FILE" \
+              --title "$TAG" \
+              --notes-file "$NOTES" \
+              $PRE
+          fi
+
+          echo "### 发布完成：$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 附件：\`$FILE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 预发布：\`${PRE:-false}\`" >> "$GITHUB_STEP_SUMMARY"

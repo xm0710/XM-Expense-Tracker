@@ -1,0 +1,29 @@
+# ===== 敏感凭据（绝不入库）=====
+**/keystore.properties
+**/*.jks
+**/*.keystore
+**/*.p12
+**/local.properties
+**/secrets.properties
+
+# ===== IDE / 构建缓存 =====
+.kotlin/
+.gradle/
+**/build/
+**/.gradle/
+**/.idea/
+*.iml
+.cxx/
+local.properties
+.DS_Store
+Thumbs.db
+
+# ===== WorkBuddy 会话与内部数据 =====
+.workbuddy/
+
+# ===== 分析中间件（非交付物）=====
+03_Recycle/
+
+# ===== 说明 =====
+# 02_Output 下的 APK 产物按用户要求保留在仓库中（更新系统靠 GitHub Releases 分发）。
+# 00_Source 源码、01_Analysis 分析文档、根目录手册/计划文档均入库。

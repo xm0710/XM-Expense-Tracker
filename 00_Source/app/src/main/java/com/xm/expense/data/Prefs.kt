@@ -1,0 +1,91 @@
+package com.xm.expense.data
+
+import android.content.Context
+
+/**
+ * 轻量偏好存储：设置项 + 更新状态机。
+ * 账本数据在 SQLite（[Repository]），这里只放不需要查询的键值。
+ */
+class Prefs(context: Context) {
+    private val sp = context.applicationContext
+        .getSharedPreferences("xmexpense_prefs", Context.MODE_PRIVATE)
+
+    /** 保底吃饭线（分/天）。新建账期时的默认值。 */
+    var floorDailyCents: Long
+        get() = sp.getLong("floor_daily_cents", 2500L)
+        set(value) = sp.edit().putLong("floor_daily_cents", value.coerceAtLeast(1L)).apply()
+
+    /** 当前账期 id；空 = 还没有账期。 */
+    var currentPeriodId: String
+        get() = sp.getString("current_period_id", "") ?: ""
+        set(value) = sp.edit().putString("current_period_id", value).apply()
+
+    /** 启动时自动检查新版本（节流到至少 6 小时一次）。 */
+    var autoCheckUpdate: Boolean
+        get() = sp.getBoolean("auto_check_update", true)
+        set(value) = sp.edit().putBoolean("auto_check_update", value).apply()
+
+    /** 最近一次弹窗提醒过的版本 tag：防止每次启动重复弹同一个版本。 */
+    var notifiedVersion: String
+        get() = sp.getString("notified_version", "") ?: ""
+        set(value) = sp.edit().putString("notified_version", value).apply()
+
+    var lastAutoUpdateCheckAt: Long
+        get() = sp.getLong("last_auto_update_check_at", 0L)
+        set(value) = sp.edit().putLong("last_auto_update_check_at", value).apply()
+
+    /**
+     * 更新下载源（用户主动选择，切换只影响下一次下载）：
+     * github = GitHub 直链 / mirror = gh-proxy 镜像 / browser = 跳系统浏览器。
+     */
+    var updateSource: String
+        get() = sp.getString("update_source", "github") ?: "github"
+        set(value) = sp.edit().putString("update_source", value).apply()
+
+    /** 开发者通道：验证过密码才看得见开关。 */
+    var devVerified: Boolean
+        get() = sp.getBoolean("dev_verified", false)
+        set(value) = sp.edit().putBoolean("dev_verified", value).apply()
+
+    /** `alpha` = 接收自测包（开），`beta` = 只收正式版与 beta（关）。 */
+    var devChannel: String
+        get() = sp.getString("dev_channel", "beta") ?: "beta"
+        set(value) = sp.edit().putString("dev_channel", value).apply()
+
+    // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
+
+    var pendingTag: String
+        get() = sp.getString("pending_tag", "") ?: ""
+        set(value) = sp.edit().putString("pending_tag", value).apply()
+
+    var pendingSha: String
+        get() = sp.getString("pending_sha", "") ?: ""
+        set(value) = sp.edit().putString("pending_sha", value).apply()
+
+    var pendingSize: Long
+        get() = sp.getLong("pending_size", 0L)
+        set(value) = sp.edit().putLong("pending_size", value).apply()
+
+    var pendingPath: String
+        get() = sp.getString("pending_path", "") ?: ""
+        set(value) = sp.edit().putString("pending_path", value).apply()
+
+    fun clearPending() {
+        pendingTag = ""; pendingSha = ""; pendingSize = 0L; pendingPath = ""
+    }
+
+    // ---- 「更新公告」缓存：离线也能看最新一版说明 ----
+
+    var updateNotesTag: String
+        get() = sp.getString("update_notes_tag", "") ?: ""
+        set(value) = sp.edit().putString("update_notes_tag", value).apply()
+
+    var updateNotes: String
+        get() = sp.getString("update_notes", "") ?: ""
+        set(value) = sp.edit().putString("update_notes", value).apply()
+
+    fun saveUpdateNotes(tag: String, notes: String) {
+        updateNotesTag = tag
+        updateNotes = notes
+    }
+}

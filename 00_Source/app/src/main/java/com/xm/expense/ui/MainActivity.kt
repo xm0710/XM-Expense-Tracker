@@ -1,0 +1,311 @@
+package com.xm.expense.ui
+
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.xm.expense.domain.UpdateChecker
+import com.xm.expense.util.UpdateDownloader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            XMExpenseTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Palette.Paper
+                ) {
+                    AppRoot()
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateDownloader.appInForeground = true
+    }
+
+    override fun onPause() {
+        UpdateDownloader.appInForeground = false
+        super.onPause()
+    }
+}
+
+/** 自动检查的最小间隔：6 小时。冷启动每次都查会把用户逼疯。 */
+private const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
+
+@Composable
+fun AppRoot() {
+    val context = LocalContext.current
+    val state = remember { AppState(context) }
+    val scope = rememberCoroutineScope()
+
+    var tab by remember { mutableStateOf(0) }
+    var showAddBill by remember { mutableStateOf(false) }
+    var showNewPeriod by remember { mutableStateOf(false) }
+    var showAddIntent by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var updatePrompt by remember { mutableStateOf<UpdateChecker.Release?>(null) }
+    var toast by remember { mutableStateOf("") }
+
+    val localVersion = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+        }.getOrDefault("")
+    }
+    val localCode = remember(localVersion) { UpdateChecker.parseVersionCode(localVersion) }
+
+    // 导出：SAF 选位置，不申请任何存储权限
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val kind = pendingExport
+        pendingExport = null
+        if (uri == null || kind == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val text = if (kind == "json") state.exportJson() else state.exportCsv()
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                toast = if (ok) "已导出" else "导出失败"
+            }
+        }
+    }
+
+    // 启动自动检查（节流）
+    LaunchedEffect(Unit) {
+        UpdateDownloader.refreshPending(context, state.prefs)
+        if (!state.prefs.autoCheckUpdate) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (now - state.prefs.lastAutoUpdateCheckAt < AUTO_CHECK_INTERVAL_MS) return@LaunchedEffect
+        state.prefs.lastAutoUpdateCheckAt = now
+        val r = UpdateDownloader.check(
+            repo = UpdateChecker.REPO,
+            localCode = localCode,
+            prefs = state.prefs,
+            allowAlpha = state.prefs.devVerified && state.prefs.devChannel == "alpha",
+            localTag = localVersion
+        )
+        if (r != null && state.prefs.notifiedVersion != r.tagName) {
+            state.prefs.notifiedVersion = r.tagName
+            updatePrompt = r
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TabBar(listOf("首页", "账单", "汇总", "设置"), tab) { tab = it }
+
+        Column(modifier = Modifier.weight(1f)) {
+            when (tab) {
+                0 -> HomeScreen(state, onAddBill = { showAddBill = true }, onNewPeriod = { showNewPeriod = true })
+                1 -> BillsScreen(state)
+                2 -> SummaryScreen(state, onAddIntent = { showAddIntent = true })
+                else -> SettingsScreen(
+                    state = state,
+                    onExportJson = {
+                        pendingExport = "json"
+                        exportLauncher.launch("xm-expense-backup.json")
+                    },
+                    onExportCsv = {
+                        pendingExport = "csv"
+                        exportLauncher.launch("xm-expense-bills.csv")
+                    },
+                    onNewPeriod = { showNewPeriod = true },
+                    onClearAll = { showClearConfirm = true },
+                    updatePanel = {
+                        UpdatePanel(
+                            context = context,
+                            localVersion = localVersion,
+                            localCode = localCode,
+                            prefs = state.prefs,
+                            onPrompt = { updatePrompt = it },
+                            onMessage = { toast = it }
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    if (showAddBill) AddBillDialog(state) { showAddBill = false }
+    if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
+    if (showAddIntent) AddIntentDialog(state) { showAddIntent = false }
+    if (showClearConfirm) {
+        ConfirmDialog(
+            title = "清空全部数据",
+            body = "所有账期、账单、意向都会被删除，且无法恢复。确定已经导出备份了吗？",
+            confirmLabel = "确认清空",
+            onConfirm = { state.clearAll(); toast = "已清空" },
+            onDismiss = { showClearConfirm = false }
+        )
+    }
+    updatePrompt?.let { r ->
+        UpdatePromptDialog(
+            tag = r.tagName,
+            notes = UpdateChecker.dialogNotes(r.notes),
+            onDownload = { UpdateDownloader.download(context, r, state.prefs.updateSource) },
+            onDismiss = { updatePrompt = null }
+        )
+    }
+    if (toast.isNotBlank()) {
+        LaunchedEffect(toast) {
+            kotlinx.coroutines.delay(1800)
+            toast = ""
+        }
+        ToastBar(toast)
+    }
+}
+
+/** 底部轻提示条。 */
+@Composable
+fun ToastBar(message: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.Bottom
+    ) {
+        BrutalCard(borderColor = Palette.Ink, background = Palette.Ink) {
+            Text(message, color = Palette.Paper, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+/** 更新面板：检查 / 选源 / 下载 / 安装 / 公告。 */
+@Composable
+fun UpdatePanel(
+    context: Context,
+    localVersion: String,
+    localCode: Int,
+    prefs: com.xm.expense.data.Prefs,
+    onPrompt: (UpdateChecker.Release) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val dlState by UpdateDownloader.state.collectAsState()
+    var checking by remember { mutableStateOf(false) }
+    var source by remember { mutableStateOf(prefs.updateSource) }
+    var lastRelease by remember { mutableStateOf<UpdateChecker.Release?>(null) }
+
+    BrutalCard {
+        Text("更新", style = LabelStyle, color = Palette.Muted)
+        Spacer(Modifier.height(6.dp))
+        Text("当前版本 $localVersion", style = MoneySmall)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "记账本身不联网，只在检查更新时访问 GitHub。账本数据不会上传。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.Muted
+        )
+
+        Spacer(Modifier.height(10.dp))
+        Text("下载源", style = LabelStyle, color = Palette.Muted)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("github" to "GitHub", "mirror" to "镜像", "browser" to "浏览器").forEach { (key, label) ->
+                ChoiceChip(label, source == key, Palette.Ink) {
+                    source = key
+                    prefs.updateSource = key
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        when (val s = dlState) {
+            is UpdateDownloader.DownloadState.Progress -> {
+                Text(
+                    if (s.total > 0) "下载中 ${s.percent}%" else "正在连接…",
+                    style = MoneySmall
+                )
+                Spacer(Modifier.height(6.dp))
+                Bar(if (s.total > 0) s.percent / 100.0 else 0.0, Palette.Ink)
+                Spacer(Modifier.height(10.dp))
+                GhostButton("取消下载", { UpdateDownloader.cancel() }, modifier = Modifier.fillMaxWidth())
+            }
+            is UpdateDownloader.DownloadState.Ready -> {
+                Text("${s.tag} 已下载并校验通过", style = MoneySmall, color = Palette.Base)
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton("立即安装", { UpdateDownloader.install(context, s.file) }, modifier = Modifier.fillMaxWidth())
+            }
+            is UpdateDownloader.DownloadState.Failed -> {
+                Text(s.message, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
+                Spacer(Modifier.height(10.dp))
+                GhostButton("重试", {
+                    lastRelease?.let { UpdateDownloader.download(context, it, source) }
+                }, modifier = Modifier.fillMaxWidth())
+            }
+            UpdateDownloader.DownloadState.Idle -> {
+                PrimaryButton(
+                    if (checking) "检查中…" else "检查更新",
+                    onClick = {
+                        if (checking) return@PrimaryButton
+                        checking = true
+                        scope.launch {
+                            val r = UpdateDownloader.check(
+                                repo = UpdateChecker.REPO,
+                                localCode = localCode,
+                                prefs = prefs,
+                                allowAlpha = prefs.devVerified && prefs.devChannel == "alpha",
+                                localTag = localVersion
+                            )
+                            checking = false
+                            lastRelease = r
+                            if (r == null) {
+                                onMessage("已是最新版本")
+                            } else {
+                                onPrompt(r)
+                            }
+                        }
+                    },
+                    enabled = !checking,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        if (prefs.updateNotes.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text("最新公告 · ${prefs.updateNotesTag}", style = LabelStyle, color = Palette.Muted)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                UpdateChecker.dialogNotes(prefs.updateNotes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+        }
+    }
+}

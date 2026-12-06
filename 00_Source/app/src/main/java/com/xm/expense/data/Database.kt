@@ -1,0 +1,113 @@
+package com.xm.expense.data
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.xm.expense.domain.DefaultCategories
+
+/**
+ * 本地 SQLite：纯离线账本的唯一数据源。
+ *
+ * 设计取舍（与钱迹那套云端模型的差别）：
+ *  - 金额一律整数分（integer），不用 real；
+ *  - 没有 synced / updatedAt 冲突判定 / member / 账号字段——没有服务端就不需要；
+ *  - 仍然保留 created_at / updated_at，但只用于排序与导出，不参与同步；
+ *  - 软删除不需要：单机没有「删除要传播给其他端」的问题，直接物理删除。
+ */
+class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    companion object {
+        const val DB_NAME = "xmexpense.db"
+        const val DB_VERSION = 1
+    }
+
+    /**
+     * SQLite 默认 foreign_keys = OFF，光在 CREATE TABLE 里写 ON DELETE CASCADE 不生效。
+     * 开启后删账期会级联删掉它的账单——这正是我们要的（账期删了，留着孤儿账单没意义）。
+     */
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        // DEFAULT 用 1/0 而不是 true/false：SQLite 3.23 才支持 TRUE/FALSE 字面量，
+        // minSdk 24 的 SQLite 3.9 会把 true 当标识符，CREATE TABLE 直接失败。
+        db.execSQL(
+            """CREATE TABLE periods (
+                id text PRIMARY KEY NOT NULL,
+                name text NOT NULL,
+                start_date text NOT NULL,
+                end_date text NOT NULL,
+                income_cents integer NOT NULL,
+                fixed_cents integer NOT NULL,
+                base_cents integer NOT NULL,
+                flex_cents integer NOT NULL,
+                floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE bills (
+                id text PRIMARY KEY NOT NULL,
+                period_id text NOT NULL,
+                date text NOT NULL,
+                amount_cents integer NOT NULL,
+                category_id text NOT NULL,
+                type text DEFAULT 'EXPENSE' NOT NULL,
+                need_type text NOT NULL,
+                pool text NOT NULL,
+                note text DEFAULT '' NOT NULL,
+                is_breach integer DEFAULT 0 NOT NULL,
+                breach_reason text DEFAULT '' NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL,
+                FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
+            )"""
+        )
+        db.execSQL("CREATE INDEX bills_period_idx ON bills(period_id)")
+        db.execSQL("CREATE INDEX bills_date_idx ON bills(date)")
+        db.execSQL(
+            """CREATE TABLE categories (
+                id text PRIMARY KEY NOT NULL,
+                name text NOT NULL,
+                default_need text NOT NULL,
+                sort_order integer DEFAULT 0 NOT NULL
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE intents (
+                id text PRIMARY KEY NOT NULL,
+                title text NOT NULL,
+                amount_cents integer NOT NULL,
+                category_id text DEFAULT '' NOT NULL,
+                created_period_id text NOT NULL,
+                target_period_id text DEFAULT '' NOT NULL,
+                status text DEFAULT 'PENDING' NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+        seedCategories(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v0.1 首版，暂无迁移路径。后续加字段时在这里按版本号逐级 ALTER，
+        // 不要用「删表重建」——那会清空用户的账本。
+    }
+
+    private fun seedCategories(db: SQLiteDatabase) {
+        val stmt = db.compileStatement(
+            "INSERT OR IGNORE INTO categories(id, name, default_need, sort_order) VALUES (?,?,?,?)"
+        )
+        for (c in DefaultCategories.SEED) {
+            stmt.clearBindings()
+            stmt.bindString(1, c.id)
+            stmt.bindString(2, c.name)
+            stmt.bindString(3, c.defaultNeed.name)
+            stmt.bindLong(4, c.sortOrder.toLong())
+            stmt.executeInsert()
+        }
+    }
+}

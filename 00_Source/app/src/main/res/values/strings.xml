@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">XM记账</string>
+
+    <!-- 更新系统 -->
+    <string name="update_notify_channel">更新提醒</string>
+    <string name="update_notify_title">新版本已下载完成</string>
+    <string name="update_notify_text">%1$s 已准备好，回 XM记账 完成安装</string>
+    <string name="update_notify_download_title">正在下载更新</string>
+    <string name="update_downloading_state">已下载 %1$d%%</string>
+    <string name="update_download_prepare">正在连接…</string>
+    <string name="update_installing_state">校验通过，正在拉起安装</string>
+    <string name="update_toast_started">开始下载更新</string>
+    <string name="update_toast_ready">更新包已就绪</string>
+    <string name="update_toast_failed">下载失败，可重试或换个下载源</string>
+    <string name="update_toast_browser">已在浏览器打开下载链接</string>
+    <string name="update_failed_bad_url">该版本没有可下载的安装包</string>
+    <string name="update_invalid">安装包校验未通过，已丢弃</string>
+    <string name="update_pick_read_failed">读取所选文件失败</string>
+</resources>

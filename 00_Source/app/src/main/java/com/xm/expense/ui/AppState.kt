@@ -1,0 +1,230 @@
+package com.xm.expense.ui
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.xm.expense.data.Export
+import com.xm.expense.data.Prefs
+import com.xm.expense.data.Repository
+import com.xm.expense.domain.Alerts
+import com.xm.expense.domain.Bill
+import com.xm.expense.domain.Budget
+import com.xm.expense.domain.Category
+import com.xm.expense.domain.Dates
+import com.xm.expense.domain.IntentItem
+import com.xm.expense.domain.IntentStatus
+import com.xm.expense.domain.Money
+import com.xm.expense.domain.NeedType
+import com.xm.expense.domain.Period
+import com.xm.expense.domain.Pool
+
+/**
+ * 界面状态持有者。
+ *
+ * v0.1 不引入 ViewModel：单 Activity + 纯本地数据，状态量小，
+ * 用 Compose 的 mutableStateOf 足够，等真的出现跨页面复杂状态再上 ViewModel。
+ */
+class AppState(context: Context) {
+
+    private val appContext = context.applicationContext
+    val repo = Repository(appContext)
+    val prefs = Prefs(appContext)
+
+    var periods by mutableStateOf<List<Period>>(emptyList())
+        private set
+    var period by mutableStateOf<Period?>(null)
+        private set
+    var bills by mutableStateOf<List<Bill>>(emptyList())
+        private set
+    var intents by mutableStateOf<List<IntentItem>>(emptyList())
+        private set
+    var categories by mutableStateOf<List<Category>>(emptyList())
+        private set
+    var snapshot by mutableStateOf<Budget.Snapshot?>(null)
+        private set
+    var overrunDays by mutableStateOf(0)
+        private set
+    var today by mutableStateOf(Dates.today())
+        private set
+
+    val alert: Alerts.Alert?
+        get() = snapshot?.let { Alerts.evaluate(it, overrunDays) }
+
+    init {
+        categories = repo.categories()
+        refresh()
+    }
+
+    fun refresh() {
+        today = Dates.today()
+        periods = repo.periods()
+        val cur = repo.period(prefs.currentPeriodId) ?: periods.firstOrNull()
+        if (cur != null && prefs.currentPeriodId != cur.id) prefs.currentPeriodId = cur.id
+        period = cur
+        bills = cur?.let { repo.bills(it.id) } ?: emptyList()
+        intents = repo.intents()
+        snapshot = cur?.let { Budget.snapshot(it, bills, today) }
+        overrunDays = cur?.let { Budget.consecutiveOverrunDays(it, bills, today) } ?: 0
+    }
+
+    fun selectPeriod(id: String) {
+        prefs.currentPeriodId = id
+        refresh()
+    }
+
+    // ---------------- 账期 ----------------
+
+    /** @return 失败原因；null = 成功 */
+    fun createPeriod(
+        name: String,
+        startDate: String,
+        endDate: String,
+        incomeCents: Long,
+        fixedCents: Long,
+        baseCents: Long,
+        flexCents: Long
+    ): String? {
+        Budget.validateSplit(incomeCents, fixedCents, baseCents, flexCents)?.let { return it }
+        if (endDate <= startDate) return "结束日必须晚于起始日"
+        val p = repo.insertPeriod(
+            name = name.ifBlank { "$startDate 账期" },
+            startDate = startDate,
+            endDate = endDate,
+            incomeCents = incomeCents,
+            fixedCents = fixedCents,
+            baseCents = baseCents,
+            flexCents = flexCents,
+            floorDailyCents = prefs.floorDailyCents
+        )
+        prefs.currentPeriodId = p.id
+        refresh()
+        return null
+    }
+
+    fun deletePeriod(id: String) {
+        repo.deletePeriod(id)
+        if (prefs.currentPeriodId == id) prefs.currentPeriodId = ""
+        refresh()
+    }
+
+    fun setFloorDaily(cents: Long) {
+        prefs.floorDailyCents = cents
+        period?.let { repo.updatePeriod(it.copy(floorDailyCents = cents)) }
+        refresh()
+    }
+
+    // ---------------- 记账 ----------------
+
+    /**
+     * 提交一笔账单前的评估：返回需要用户二次确认的提醒。
+     *
+     * @return null = 可以直接记；非 null = 需要弹窗确认
+     */
+    fun previewBill(amountCents: Long, needType: NeedType): Alerts.Alert? {
+        val snap = snapshot ?: return null
+        return Alerts.redIntercept(snap, amountCents, needType)
+    }
+
+    /**
+     * 这笔弹性消费是否必须从基础池扣（弹性池不够）。
+     * 弹性池不够时不允许「让弹性池变负数」——那等于悄悄借了基础池的钱。
+     */
+    fun needsBaseFallback(amountCents: Long, needType: NeedType): Boolean {
+        val snap = snapshot ?: return false
+        if (needType != NeedType.FLEX) return false
+        return snap.flex.remaining < amountCents
+    }
+
+    /**
+     * 记一笔。
+     *
+     * @param forceFromBase 用户已确认「从基础池扣」；仅在弹性池不足时有效
+     * @return 失败原因；null = 成功
+     */
+    fun addBill(
+        amountCents: Long,
+        categoryId: String,
+        needType: NeedType,
+        date: String,
+        note: String,
+        forceFromBase: Boolean
+    ): String? {
+        val p = period ?: return "先创建一个账期"
+        if (amountCents <= 0L) return "金额必须大于 0"
+        if (date < p.startDate || date > p.endDate) {
+            return "日期必须落在账期内（${p.startDate} ~ ${p.endDate}）"
+        }
+        val snap = Budget.snapshot(p, bills, today)
+        val flexBefore = snap.flex.remaining
+
+        val pool = when {
+            needType == NeedType.NEED -> Pool.BASE
+            forceFromBase -> Pool.BASE
+            else -> Pool.FLEX
+        }
+        val draft = Bill(
+            id = "", periodId = p.id, date = date, amountCents = amountCents,
+            categoryId = categoryId, needType = needType, pool = pool
+        )
+        val breach = Alerts.isBreach(draft, snap, flexBefore)
+        repo.insertBill(
+            periodId = p.id,
+            date = date,
+            amountCents = amountCents,
+            categoryId = categoryId,
+            needType = needType,
+            pool = pool,
+            note = note,
+            isBreach = breach,
+            breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
+        )
+        refresh()
+        return null
+    }
+
+    fun deleteBill(id: String) {
+        repo.deleteBill(id)
+        refresh()
+    }
+
+    // ---------------- 意向缓冲 ----------------
+
+    fun addIntent(title: String, amountCents: Long, categoryId: String): String? {
+        val p = period ?: return "先创建一个账期"
+        if (title.isBlank()) return "填一下想买什么"
+        if (amountCents <= 0L) return "金额必须大于 0"
+        repo.insertIntent(title.trim(), amountCents, categoryId, p.id, "")
+        refresh()
+        return null
+    }
+
+    fun dropIntent(id: String) {
+        repo.intents().firstOrNull { it.id == id }?.let {
+            repo.updateIntent(it.copy(status = IntentStatus.DROPPED))
+        }
+        refresh()
+    }
+
+    fun deleteIntent(id: String) {
+        repo.deleteIntent(id)
+        refresh()
+    }
+
+    // ---------------- 导出 / 清空 ----------------
+
+    fun exportJson(): String = Export.toJson(periods, repo.allBills(), intents)
+
+    fun exportCsv(): String = Export.toCsv(periods, repo.allBills())
+
+    fun clearAll() {
+        repo.clearAll()
+        prefs.currentPeriodId = ""
+        refresh()
+    }
+
+    fun categoryName(id: String): String =
+        categories.firstOrNull { it.id == id }?.name ?: "未分类"
+
+    fun money(cents: Long): String = Money.formatYuan(cents)
+}
