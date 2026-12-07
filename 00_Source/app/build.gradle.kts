@@ -34,8 +34,11 @@ android {
         // v0.12.1：通知回退——移除 miui.focus.param 改发标准通知（上岛交给用户侧模块）
         // v0.13：通知回退 + 日历热力图改收支语义色（收入绿/支出红）
         //       + 图表动效放慢并修复「偶发不播」（snapTo(0)）；DB 无结构变更（沿用 v11）
-        versionCode = 17
-        versionName = "0.13"
+        // v0.13.1：超级岛真正落地——三类卡片（支出/收入/待确认）都上岛；
+        //       投递前用 Shizuku 掐 xmsf 网络绕开个人包鉴权，成功后挂 miui.focus.param，
+        //       1.8 秒复查被吞则摘参数重发；任何一步失败退回干净通知。零新依赖，DB 不变
+        versionCode = 18
+        versionName = "0.13.1"
     }
 
     testOptions {

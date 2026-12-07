@@ -542,35 +542,59 @@ class GuardTest {
     }
 
     @Test
-    fun `记账与核对通知绝不许塞岛参数`() {
-        // v0.12 事故：给通知塞 miui.focus.param → 个人包鉴权失败 → 通知被吞成轻提示，
-        // 用户既上不了岛也收不到普通通知。上岛改由用户侧 LSPosed/HyperIsland 模块接管。
-        // 这条守卫防止以后谁「好心」把 attach 调用加回来。
-        val f = src("util/FocusNotification.kt")
-        val attachBody = f.substring(f.indexOf("fun attach("))
-        assertTrue("attach 必须是 no-op：直接返回 false", attachBody.contains("): Boolean = false"))
+    fun `岛参数只能经 IslandPoster 挂载且必须先掐网`() {
+        // v0.13.1：上岛恢复成 App 自己做，但只允许一条路——IslandPoster 内部
+        // 「先掐 xmsf 网络，成功了才挂 miui.focus.param」。v0.12 事故正是顺序反过来：
+        // 先挂参数再 notify，鉴权失败后通知被吞成轻提示，提醒彻底收不到。
+        val poster = src("util/island/IslandPoster.kt")
+        val blockAt = poster.indexOf("XmsfGate.block(")
+        val putAt = poster.indexOf("putString")
+        assertTrue("必须先掐网再挂参数，顺序反了就是 v0.12 复现", blockAt >= 0 && blockAt < putAt)
+        assertTrue("被系统吞掉后必须能摘参数重发，否则岛挂了通知也没了", poster.contains("extras.remove"))
+
+        val focus = src("util/FocusNotification.kt")
+        val attachBody = focus.substring(focus.indexOf("fun attach("))
+        assertTrue("attach 保持 no-op：谁都不许绕开 IslandPoster 直接挂", attachBody.contains("): Boolean = false"))
         assertTrue("attach 不许碰 notification.extras", !attachBody.contains("putString"))
 
-        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt")) {
+        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt", "util/CaptureIsland.kt")) {
             val body = src(file)
             // 允许出现「别加回来」的注释，但不允许真实调用
             val codeOnly = body.lines().filter { !it.trim().startsWith("*") && !it.trim().startsWith("//") }.joinToString("\n")
-            assertTrue(
-                "$file 不许调用 FocusNotification.attach",
-                !codeOnly.contains("FocusNotification.attach")
-            )
+            assertFalse("$file 不许自己塞岛参数", codeOnly.contains("miui.focus.param"))
+            assertFalse("$file 不许直接调 FocusNotification.attach", codeOnly.contains("FocusNotification.attach"))
         }
     }
 
     @Test
+    fun `待确认卡片必须与收支卡片用不同通知 id`() {
+        // 共用一个 id 会被系统当成同一条通知刷新：记账回执和待确认会互相顶掉，
+        // 用户永远只能看到后到的那一类。
+        val budgetId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/BudgetIsland.kt"))?.groupValues?.get(1)
+        val captureId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/CaptureIsland.kt"))?.groupValues?.get(1)
+        assertTrue("收支卡片的通知 id 必须能读出来", budgetId != null)
+        assertTrue("待确认卡片的通知 id 必须能读出来", captureId != null)
+        assertFalse("两类卡片必须用不同通知 id，否则互相覆盖", budgetId == captureId)
+    }
+
+    @Test
     fun `提醒通知必须是干净的标准通知`() {
-        // 两个提醒渠道都用 NotificationCompat.Builder 正常 build + notify，
-        // 不靠任何厂商私有 extra 才能投递——这是「通知一定能弹」的底线。
-        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt")) {
+        // 三类卡片都用 NotificationCompat.Builder 正常 build，再经 IslandPoster 投递。
+        // 约定只有一条：**能不能弹从不依赖厂商私有 extra**——IslandPoster 里
+        // 「掐网失败 / 参数构造失败 / 被系统吞掉」三条路径最终都落到同一条 nm.notify。
+        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt", "util/CaptureIsland.kt")) {
             val body = src(file)
             assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
-            assertTrue("$file 必须调用 notify 投递", body.contains("notify("))
+            assertTrue(
+                "$file 必须真的发出去（直接 notify 或经 IslandPoster）",
+                body.contains("notify(") || body.contains("IslandPoster.post(")
+            )
         }
+        val poster = src("util/island/IslandPoster.kt")
+        assertTrue(
+            "兜底路径必须存在：不管挂没挂参数，最终都有一条 nm.notify 发干净通知",
+            poster.contains("nm.notify(id, notification)")
+        )
     }
 
     // ---------------- v0.13：图表动效与热力图语义色 ----------------

@@ -12,6 +12,7 @@ import com.xm.expense.data.Prefs
 import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
+import com.xm.expense.util.island.IslandPoster
 
 /**
  * 预算提醒上岛（v0.10）：收支发生时推一次超级岛。
@@ -26,9 +27,11 @@ import com.xm.expense.ui.MainActivity
  * 总开关是 Prefs.budgetIslandEnabled（【预算提醒上岛】），独立于底线保护开关。
  * 关闭时不推送任何通知，仅内部记录（账本本身就是记录）。
  *
- * 上岛：v0.12.1 起本 App 只发标准安卓通知，不塞任何 miui.focus.param。
- * 上岛完全交给用户手机上可能装着的 HyperIsland 之类增强模块；没装就普通通知照常弹。
- * （v0.12 自己塞参数导致鉴权失败、通知被吞成轻提示，详见 FocusNotification 注释。）
+ * 上岛：v0.13.1 起交回 App 自己做，但顺序和 v0.12 相反——
+ * `IslandPoster` 先用 Shizuku 把小米服务框架的网络掐断，**掐网成功了才挂** `miui.focus.param`，
+ * 再 notify，然后恢复网络并复查（被吞就摘参数重发）。任何一步失败都退化成干净标准通知，
+ * 不会出现 v0.12 那种「既上不了岛、通知也没了」。
+ * 没装 Shizuku / 不是澎湃 OS / 开关关掉，都只是普通通知照常弹。
  * POST_NOTIFICATIONS 运行时权限没给时直接不推（系统会拦，我们也不硬试）。
  *
  * 所有系统调用都包 runCatching：通知失败绝不能影响记账本身。
@@ -128,14 +131,17 @@ object BudgetIsland {
                 )
                 .setContentIntent(pi)
                 .setAutoCancel(true)
-            // 只发干净的标准通知：上岛交给用户手机上可能装着的 HyperIsland 之类的模块。
-            // v0.12 曾在这里塞 miui.focus.param，结果个人包鉴权失败把通知吞成轻提示——
-            // 详见 FocusNotification 类注释，别再加回来。
             val notification: Notification = builder.build()
 
-            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFY_ID, notification)
-            true
+            // 能上岛就上岛：IslandPoster 内部先掐 xmsf 网络，成功了才挂岛参数，
+            // 任何一步失败都原样发干净通知——v0.12 的「通知被吞」就是这么避开的。
+            IslandPoster.post(app, NOTIFY_ID, notification) {
+                FocusNotification.buildPayload(
+                    title,
+                    listOf(text, riskText).filter { it.isNotBlank() }.joinToString(" · "),
+                    title
+                )
+            }
         }.getOrDefault(false)
     }
 }

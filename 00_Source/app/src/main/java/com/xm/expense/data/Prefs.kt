@@ -152,10 +152,16 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("keep_zero_imports", value).apply()
 
     /**
-     * 小米超级岛（焦点通知）适配开关。默认开。
+     * 超级岛 / 焦点通知开关（v0.13.1 起语义变了，仍是这个键，不新增存储）。
      *
-     * 开的基础是「失败自动降级」：焦点参数写不进去、机型不认、系统版本不对，
-     * 都只是回到普通通知，不会出现「通知彻底没了」这种更糟的结果。
+     * 开启：收支回执与待确认卡片会尝试**真挂** `miui.focus.param` 上岛——
+     * 但 `IslandPoster` 会先用 Shizuku 把小米服务框架的网络掐断，掐网成功才挂参数，
+     * notify 后恢复网络并复查，被系统吞掉就摘参数重发。所以「关掉」和「没装 Shizuku」
+     * 的结果一样：都是干净标准通知，提醒一定收得到。
+     * 关闭：不尝试上岛，只发普通通知（等同于 v0.12.1 的行为）。
+     *
+     * 默认开启的理由：这条路上任何一步失败都会自动降级，不会出现 v0.12 那种
+     * 「既上不了岛、通知也没了」，所以不需要靠默认关来保平安。
      */
     var islandEnabled: Boolean
         get() = sp.getBoolean("island_enabled", true)

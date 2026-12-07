@@ -6,8 +6,10 @@ import android.service.notification.StatusBarNotification
 import com.xm.expense.data.Prefs
 import com.xm.expense.data.Repo
 import com.xm.expense.domain.Capture
+import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.NotificationParser
+import com.xm.expense.util.CaptureIsland
 import java.util.concurrent.Executors
 
 /**
@@ -64,8 +66,15 @@ class PaymentNotificationListener : NotificationListenerService() {
         // 写库不阻塞通知回调线程
         io.execute {
             runCatching {
-                if (Repo.get(applicationContext).insertCaptureIfNew(capture)) {
+                val repo = Repo.get(applicationContext)
+                if (repo.insertCaptureIfNew(capture)) {
                     prefs.captureLastAt = capturedAt
+                    // 落库成功才推「待确认」岛卡片：没进库就推，用户点进去会找不到这条记录。
+                    // 重复通知被指纹去重时这里不会执行，也就不会重复弹卡片。
+                    val pending = runCatching {
+                        repo.captures(CaptureStatus.PENDING).size
+                    }.getOrDefault(1)
+                    CaptureIsland.notifyCaptured(applicationContext, capture, pending)
                 }
             }
         }

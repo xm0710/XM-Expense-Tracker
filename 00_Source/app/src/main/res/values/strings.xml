@@ -56,4 +56,10 @@
     <string name="budget_island_text">余额 %1$s · 安全底线 %2$s · 可自由支配 %3$s</string>
     <string name="budget_island_text_no_floor">余额 %1$s（底线保护未开启）</string>
     <string name="budget_island_risk">⚠️ 已触碰吃饭安全底线</string>
+
+    <!-- 待确认上岛卡片 -->
+    <string name="capture_island_title">%1$s %2$s 待确认</string>
+    <string name="capture_island_text">%1$s · 点一下确认入账</string>
+    <string name="capture_island_text_plain">新捕获一笔，点一下确认分类与刚需/弹性</string>
+    <string name="capture_island_more">另有 %1$d 笔待核对</string>
 </resources>
