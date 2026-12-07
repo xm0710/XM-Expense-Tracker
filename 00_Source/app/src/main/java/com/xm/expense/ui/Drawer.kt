@@ -1,7 +1,6 @@
 package com.xm.expense.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,175 +8,210 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Feedback
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.xm.expense.domain.Money
+import androidx.compose.ui.unit.sp
 
 /**
- * 侧边抽屉：设置与低频操作。
+ * 侧边抽屉：三组菜单。
  *
- * 为什么设置不在底部导航：底部四个位置是给「每天都要看的东西」——
- * 首页、流水、报表、日历。设置、更新、导出这些一个月碰一次的，
- * 塞进去会挤掉一个高频入口。左上角汉堡是这类操作的惯常位置。
+ * 为什么分三组而不是一长列：
+ * 「我要看账」「我要规划」「我要改设置」是三种完全不同的意图，
+ * 混在一起时用户每次都要从头扫一遍。分组标题不可点、颜色压到最弱，
+ * 它就是一块路牌，不该被误认成按钮。
+ *
+ * v0.5 只搭骨架：**未实现的条目不隐藏，而是置灰不可点**——
+ * 隐藏会让人以为功能不存在，置灰加一句「暂未开放」才是诚实的。
+ * 文档 2.2 要求「无重复入口」，所以每个功能只出现一次。
  */
 @Composable
 fun SettingsDrawer(
-    state: AppState,
-    onExportJson: () -> Unit,
-    onExportCsv: () -> Unit,
-    onNewPeriod: () -> Unit,
-    onClearAll: () -> Unit,
-    onOpenPeriodSummary: () -> Unit,
-    onImport: () -> Unit,
-    onExportBugReport: () -> Unit,
-    capturePanel: @Composable () -> Unit,
-    updatePanel: @Composable () -> Unit
+    unreadAnnouncements: Int,
+    onOpenLedger: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Palette.Paper)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 14.dp, vertical = 20.dp)
     ) {
         Text("XM记账", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(2.dp))
         Text("纯离线 · 账本只存在这台手机上", style = LabelStyle, color = Palette.Muted)
+        Spacer(Modifier.height(22.dp))
 
-        // 账期汇总（破防 + 意向）：按账期口径，和报表的自然月口径分开
-        BrutalCard {
-            Text("账期汇总", style = LabelStyle, color = Palette.Muted)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "三池消耗、破防事件、意向缓冲。报表按自然月看事实，这里按账期看预算。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
+        DrawerGroup("账本与数据") {
+            DrawerItem(
+                icon = Icons.Outlined.MenuBook,
+                title = "我的账本",
+                subtitle = "账期、账户与待还、账期汇总",
+                onClick = onOpenLedger
             )
-            Spacer(Modifier.height(10.dp))
-            GhostButton("查看账期汇总", onOpenPeriodSummary, modifier = Modifier.fillMaxWidth())
-        }
-
-        // 账期
-        BrutalCard {
-            Text("账期", style = LabelStyle, color = Palette.Muted)
-            Spacer(Modifier.height(8.dp))
-            if (state.periods.isEmpty()) {
-                Text("还没有账期。", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-            } else {
-                state.periods.forEach { p ->
-                    val selected = p.id == state.period?.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { state.selectPeriod(p.id) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                p.name,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                            Text("${p.startDate} ~ ${p.endDate}", style = LabelStyle, color = Palette.Muted)
-                        }
-                        if (selected) Tag("当前")
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            GhostButton("新建账期", onNewPeriod, modifier = Modifier.fillMaxWidth())
-        }
-
-        // 保底线
-        BrutalCard {
-            Text("保底吃饭线", style = LabelStyle, color = Palette.Muted)
-            Spacer(Modifier.height(6.dp))
-            Text(Money.formatYuan(state.prefs.floorDailyCents) + " / 天", style = MoneySmall)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "基础池折算日均低于这条线时，再记非刚需支出会触发红色拦截。换城市、涨价都能调。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
+            DrawerItem(
+                icon = Icons.Outlined.Search,
+                title = "搜索账单",
+                subtitle = "按备注、金额、分类找一笔",
+                enabled = false
             )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1500L, 2000L, 2500L, 3000L, 4000L).forEach { v ->
-                    GhostButton(
-                        Money.format(v),
-                        onClick = { state.setFloorDaily(v) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // 通知记账
-        capturePanel()
-
-        // 导出 / 导入
-        BrutalCard {
-            Text("离线导出 / 导入", style = LabelStyle, color = Palette.Muted)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "本应用没有云同步，导出是唯一的数据携带方式。JSON 可用于备份，CSV 方便用表格看。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
+            DrawerItem(
+                icon = Icons.Outlined.ReceiptLong,
+                title = "报销管理",
+                subtitle = "待报销 / 已报销的追踪",
+                enabled = false
             )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GhostButton("导出 JSON", onExportJson, modifier = Modifier.weight(1f))
-                GhostButton("导出 CSV", onExportCsv, modifier = Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(8.dp))
-            GhostButton("导入账单（xlsx / csv / 压缩包）", onImport, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "支持钱迹、微信支付、支付宝导出的账单。带密码的压缩包可以在导入时填密码。",
-                style = LabelStyle, color = Palette.Muted
+            DrawerItem(
+                icon = Icons.Outlined.Repeat,
+                title = "分期·周期",
+                subtitle = "分期还款与固定周期支出",
+                enabled = false,
+                last = true
             )
         }
 
-        // 故障报告
-        BrutalCard {
-            Text("故障报告", style = LabelStyle, color = Palette.Muted)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "App 打不开或者数据不对时，导出这份报告发给我，能直接定位问题。" +
-                    "报告只含崩溃堆栈和设备信息，不含任何账本金额。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
+        DrawerGroup("规划") {
+            DrawerItem(
+                icon = Icons.Outlined.Savings,
+                title = "存钱计划",
+                subtitle = "先攒一笔，再谈花多少",
+                enabled = false,
+                last = true
             )
-            Spacer(Modifier.height(10.dp))
-            GhostButton("导出故障报告", onExportBugReport, modifier = Modifier.fillMaxWidth())
         }
 
-        // 更新
-        updatePanel()
-
-        // 危险操作
-        BrutalCard(borderColor = Palette.Red) {
-            Text("清空全部数据", style = LabelStyle, color = Palette.Red)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "删掉所有账期与账单，且无法恢复。导出备份后再做这一步。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
+        DrawerGroup("其他") {
+            DrawerItem(
+                icon = Icons.Outlined.Feedback,
+                title = "意见反馈",
+                subtitle = "离线记录，导出后发送",
+                enabled = false
             )
-            Spacer(Modifier.height(10.dp))
-            GhostButton("清空", onClearAll, modifier = Modifier.fillMaxWidth())
+            DrawerItem(
+                icon = Icons.Outlined.Settings,
+                title = "设置 · 关于",
+                subtitle = "保底线、导入导出、公告、更新",
+                badge = unreadAnnouncements,
+                onClick = onOpenSettings,
+                last = true
+            )
         }
 
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(28.dp))
     }
+}
+
+/** 分组：标题是纯文字，弱化色，不可点；组间留大空，组内靠分隔线切开。 */
+@Composable
+private fun DrawerGroup(title: String, content: @Composable () -> Unit) {
+    Text(
+        title,
+        style = LabelStyle,
+        color = Palette.Muted,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+    )
+    content()
+    Spacer(Modifier.height(20.dp))
+}
+
+/**
+ * 菜单条目：图标 + 主标题 + 次级说明 + 统一箭头。
+ *
+ * @param enabled false 时置灰、不可点、箭头也压暗；`contentDescription` 会念出「暂未开放」，
+ *                TalkBack 用户不会以为自己点漏了。
+ */
+@Composable
+private fun DrawerItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    badge: Int = 0,
+    last: Boolean = false,
+    onClick: (() -> Unit)? = null
+) {
+    val contentColor = if (enabled) Palette.Ink else Palette.Muted.copy(alpha = 0.45f)
+    val subColor = if (enabled) Palette.Muted else Palette.Muted.copy(alpha = 0.45f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clickable(enabled = enabled && onClick != null) { onClick?.invoke() }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = contentColor
+                )
+                if (!enabled) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("暂未开放", style = LabelStyle.copy(fontSize = 10.sp), color = subColor)
+                }
+                if (badge > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Tag(if (badge > 99) "99+" else "$badge", Palette.Red)
+                }
+            }
+            Spacer(Modifier.height(1.dp))
+            Text(subtitle, style = LabelStyle, color = subColor)
+        }
+        Icon(
+            imageVector = Icons.Outlined.ChevronRight,
+            contentDescription = if (enabled) "进入$title" else "$title 暂未开放",
+            tint = if (enabled) Palette.Muted else Palette.Muted.copy(alpha = 0.25f),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+
+    if (!last) {
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = Palette.Line.copy(alpha = 0.12f),
+            modifier = Modifier.padding(start = 32.dp)
+        )
+    }
+}
+
+/** 页面路由：主界面之外只有三个目的地，不值得上 Navigation 组件。 */
+sealed interface AppPage {
+    data object Main : AppPage
+    data object Ledger : AppPage
+    data object Settings : AppPage
+    data class Doc(val id: String) : AppPage
 }

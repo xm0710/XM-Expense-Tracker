@@ -238,17 +238,48 @@ fun HomeScreen(
                     }
                 }
 
-                // 月收支大字
+                // 收支大字：首页看「这笔生活费还剩多少」，所以用账期口径；
+                // 报表和日历仍按自然月看事实。两套口径分开，是有意的。
+                val counted = Reports.countable(state.bills)
+                val periodTotals = Reports.totals(counted)
+                val elapsedDays = period?.let {
+                    val cappedEnd = if (it.endDate < state.today) it.endDate else state.today
+                    Dates.daysInclusiveOrNull(it.startDate, cappedEnd) ?: 0
+                } ?: 0
+
                 BrutalCard {
                     Text(
-                        if (isCurrentMonth) "本月支出" else "${state.selectedMonth} 支出",
+                        if (period != null) "本账期支出" else "${state.selectedMonth} 支出",
                         style = LabelStyle,
                         color = Palette.Muted
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(Money.formatYuan(totals.expense), style = MoneyStyle)
+                    Text(
+                        Money.formatYuan(if (period != null) periodTotals.expense else totals.expense),
+                        style = MoneyStyle
+                    )
                     Spacer(Modifier.height(10.dp))
-                    TotalsRow(totals)
+                    if (period != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Metric("本账期收入", Money.formatYuan(periodTotals.income), emphasize = Palette.Income)
+                            Metric("本账期结余", Money.formatYuan(periodTotals.balance))
+                            if (elapsedDays > 0) {
+                                Metric(
+                                    "本账期日均",
+                                    Money.formatYuan(periodTotals.expense / elapsedDays),
+                                    hint = "已过 $elapsedDays 天"
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${period.name} · ${period.startDate} ~ ${period.endDate}",
+                            style = LabelStyle,
+                            color = Palette.Muted
+                        )
+                    } else {
+                        TotalsRow(totals)
+                    }
                 }
 
                 // 预算模块：没有账期时显示「未设置」，而不是空白

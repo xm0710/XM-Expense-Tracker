@@ -212,4 +212,72 @@ class GuardTest {
         val strings = File(moduleRoot, "src/main/res/values/strings.xml").readText()
         assertTrue("应用名必须是「XM记账」", strings.contains("""<string name="app_name">XM记账</string>"""))
     }
+
+    // ---------------- 口径守卫：首页不许退回「本月」 ----------------
+
+    @Test
+    fun `首页口径必须是本账期，不许再出现本月字样`() {
+        // 文档 1.1 与阶段 2 拍板：**首页**按账期看（这笔生活费还剩多少），
+        // 报表/日历按自然月看事实。首页一旦退回「本月」，两套口径就又混成一锅。
+        val screens = src("ui/Screens.kt")
+        assertFalse(
+            "首页不许再出现「本月」字样，应当写「本账期」",
+            screens.contains("本月")
+        )
+        assertTrue("首页必须明确标注本账期口径", screens.contains("本账期"))
+    }
+
+    // ---------------- 菜单骨架：未实现的必须置灰，且范围不许悄悄变 ----------------
+
+    @Test
+    fun `五个未实现功能一律置灰不可点`() {
+        val drawer = src("ui/Drawer.kt")
+        // 按 DrawerItem 切块，逐个看它是不是 enabled = false
+        val blocks = drawer.split("DrawerItem(").drop(1)
+        fun blockOf(title: String): String? =
+            blocks.firstOrNull { it.contains("""title = "$title"""") }
+
+        for (name in listOf("搜索账单", "报销管理", "分期·周期", "存钱计划", "意见反馈")) {
+            val b = blockOf(name) ?: error("抽屉里找不到「$name」，菜单骨架被删了？")
+            assertTrue(
+                "「$name」本轮没有页面，必须 enabled = false 置灰，否则就是个点了没反应的死入口",
+                b.contains("enabled = false")
+            )
+        }
+        // 反方向：真做了页面的两项不许被顺手置灰
+        for (name in listOf("我的账本", "设置 · 关于")) {
+            val b = blockOf(name) ?: error("抽屉里找不到「$name」")
+            assertFalse("「$name」已经有页面，不该置灰", b.contains("enabled = false"))
+        }
+    }
+
+    @Test
+    fun `抽屉必须分三组且分组标题齐全`() {
+        val drawer = src("ui/Drawer.kt")
+        for (group in listOf("账本与数据", "规划", "其他")) {
+            assertTrue("缺少分组「$group」", drawer.contains("""DrawerGroup("$group")"""))
+        }
+    }
+
+    // ---------------- Markdown 渲染器不许上 WebView ----------------
+
+    @Test
+    fun `Markdown 渲染不许使用 WebView`() {
+        // 纯离线的承诺不是「不联网时也能用」，而是「没有联网的路径」。
+        // WebView 即使关了 JS 也仍是个能发请求的运行时，一旦引入就等于自己开了口子。
+        // 注意：断言的是 import，不是注释里的字眼——注释解释「为什么不用」是应该保留的。
+        for (f in listOf("util/Markdown.kt", "ui/MarkdownPage.kt")) {
+            val text = src(f)
+            assertFalse("$f 不许引入 WebView", text.contains("android.webkit"))
+            assertFalse("$f 不许开 JS", text.contains("setJavaScriptEnabled"))
+            assertFalse("$f 不许 loadUrl", text.contains("loadUrl"))
+        }
+    }
+
+    @Test
+    fun `Markdown 链接只放行 https`() {
+        val md = src("util/Markdown.kt")
+        assertTrue("必须显式校验 https", md.contains("\"https://\""))
+        assertFalse("不许放行 javascript 协议", md.contains("\"javascript:\""))
+    }
 }

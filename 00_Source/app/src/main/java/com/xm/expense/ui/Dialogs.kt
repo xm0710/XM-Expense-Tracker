@@ -388,16 +388,61 @@ private data class FixedDraft(val name: String, val amount: String)
  */
 @Composable
 fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
+    // 上期：按结束日取最近一个账期。首次使用没有上期，全部走默认值，不报错。
+    val source: Period? = remember { state.latestPeriod() }
+    val sourceDays: Int = remember(source) {
+        source?.let { Dates.daysInclusiveOrNull(it.startDate, it.endDate) } ?: 0
+    }
+    val sourceFixed = remember(source) {
+        source?.let { state.fixedItemsOf(it.id) }.orEmpty()
+    }
+
+    // 起止日默认接着上期：上期结束的次日开始，默认 30 天。
+    val initialStart = remember(source) {
+        source?.let { Dates.plusDays(it.endDate, 1) } ?: Dates.today()
+    }
+    val initialEnd = remember(source) { Dates.plusDays(initialStart, 29) }
+    val initialDays = Dates.daysInclusiveOrNull(initialStart, initialEnd) ?: 0
+
+    // 基础池继承「每天多少」，而不是继承总额：账期长度变了，总额会跟着变，
+    // 直接搬总额会让新账期的日基准莫名其妙地漂移。
+    val initialDaily = if (source != null && sourceDays > 0) source.baseCents / sourceDays else 0L
+    val initialBase = initialDaily * initialDays
+    val initialFixedCents = sourceFixed.sumOf { it.amountCents }
+    val initialIncome = source?.incomeCents ?: 0L
+    // 上期弹性池可能比新账期剩余额度大（天数不同），预填时压到不超额，避免一进来就是红字
+    val initialFlex = source?.let {
+        it.flexCents.coerceAtMost((initialIncome - initialFixedCents - initialBase).coerceAtLeast(0L))
+    } ?: 0L
+
     var name by remember { mutableStateOf("") }
-    var start by remember { mutableStateOf(Dates.today()) }
-    var end by remember { mutableStateOf(Dates.plusDays(Dates.today(), 29)) }
-    var income by remember { mutableStateOf("") }
-    var fixedItems by remember { mutableStateOf(listOf(FixedDraft("", ""))) }
-    var baseDaily by remember { mutableStateOf("") }
-    var baseDays by remember { mutableStateOf("") }
+    var start by remember { mutableStateOf(initialStart) }
+    var end by remember { mutableStateOf(initialEnd) }
+    var income by remember {
+        mutableStateOf(if (initialIncome > 0L) Money.toPlain(initialIncome) else "")
+    }
+    var fixedItems by remember {
+        mutableStateOf(
+            sourceFixed.map { FixedDraft(it.name, Money.toPlain(it.amountCents)) }
+                .ifEmpty { listOf(FixedDraft("", "")) }
+        )
+    }
+    var baseDaily by remember {
+        mutableStateOf(if (initialDaily > 0L) Money.toPlain(initialDaily) else "")
+    }
+    var baseDays by remember {
+        mutableStateOf(if (source != null && initialDays > 0) initialDays.toString() else "")
+    }
     /** 用户手动改过天数之后，就不再跟着起止日自动覆盖。 */
-    var baseDaysTouched by remember { mutableStateOf(false) }
-    var flex by remember { mutableStateOf("") }
+    var baseDaysTouched by remember { mutableStateOf(source != null) }
+    var flex by remember {
+        mutableStateOf(if (initialFlex > 0L) Money.toPlain(initialFlex) else "")
+    }
+    var warnRatio by remember { mutableStateOf((source?.warnFlexRatio ?: 70).toString()) }
+    var orangeDays by remember { mutableStateOf((source?.orangeStreakDays ?: 2).toString()) }
+    var noteTemplate by remember { mutableStateOf(source?.noteTemplate ?: "") }
+    /** 是否还挂着「沿用上期」；点清空重填后置空，不再写继承来源。 */
+    var inheritFromId by remember { mutableStateOf(source?.id ?: "") }
     var error by remember { mutableStateOf("") }
 
     val totalDays = Dates.daysInclusiveOrNull(start, end)?.takeIf { it > 0 } ?: 0
@@ -429,9 +474,42 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Muted
             )
+
+            // 沿用上期：只搬「配置」，绝不搬上期的流水
+            if (source == null) {
+                Text("这是第一个账期，下面全部手填。", style = LabelStyle, color = Palette.Muted)
+            } else if (inheritFromId == source.id) {
+                BrutalCard(borderColor = Palette.Base) {
+                    Text("沿用 ${source.name} 的配置", style = LabelStyle, color = Palette.Base)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "到账 ${Money.formatYuan(source.incomeCents)}、必扣 ${sourceFixed.size} 项" +
+                            "（${Money.formatYuan(initialFixedCents)}）、基础 ${Money.formatYuan(initialDaily)}/天、" +
+                            "弹性 ${Money.formatYuan(source.flexCents)}、阈值 ${source.warnFlexRatio}% / " +
+                            "连续 ${source.orangeStreakDays} 天。下面是预填值，每一项都能改。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Muted
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GhostButton("全部清空重填", {
+                        income = ""
+                        fixedItems = listOf(FixedDraft("", ""))
+                        baseDaily = ""
+                        baseDays = totalDays.toString()
+                        baseDaysTouched = false
+                        flex = ""
+                        warnRatio = "70"
+                        orangeDays = "2"
+                        noteTemplate = ""
+                        inheritFromId = ""
+                        error = ""
+                    }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
             OutlinedTextField(
                 value = name, onValueChange = { name = it },
-                label = { Text("账期名（可空）") }, singleLine = true,
+                label = { Text("账期名（可空，自动按月份命名）") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -572,6 +650,32 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
                 )
             }
 
+            // ---------- 阈值与备注模板：跟着账期走，可继承可改 ----------
+            Text("提醒阈值", style = LabelStyle, color = Palette.Muted)
+            Text(
+                "弹性池用到多少提醒（黄色）；基础池连续超支几天提醒（橙色）。",
+                style = LabelStyle, color = Palette.Muted
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = warnRatio,
+                    onValueChange = { v -> warnRatio = v.filter { it.isDigit() }.take(3); error = "" },
+                    label = { Text("弹性池用到 %") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = orangeDays,
+                    onValueChange = { v -> orangeDays = v.filter { it.isDigit() }.take(2); error = "" },
+                    label = { Text("连续超支 天") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = noteTemplate, onValueChange = { noteTemplate = it },
+                label = { Text("备注模板（可空，记账时预填）") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             // 实时预览：拆分结果一眼可见
             BrutalCard(borderColor = if (left < 0) Palette.Red else Palette.Line) {
                 Row {
@@ -596,7 +700,11 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
                         name = name, startDate = start, endDate = end,
                         incomeCents = incomeCents, fixedCents = fixedCents,
                         baseCents = baseCents, flexCents = flexCents,
-                        fixedItems = items
+                        fixedItems = items,
+                        warnFlexRatio = warnRatio.toIntOrNull() ?: 70,
+                        orangeStreakDays = orangeDays.toIntOrNull() ?: 2,
+                        noteTemplate = noteTemplate.trim(),
+                        inheritFromId = inheritFromId
                     )
                     if (err != null) error = err else onDismiss()
                 },

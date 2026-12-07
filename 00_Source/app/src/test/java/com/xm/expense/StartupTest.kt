@@ -264,6 +264,84 @@ class StartupTest {
         assertEquals(0, Repo.get(ctx).periods().size)
     }
 
+    // ---------------- 5.1 账期命名与配置继承 ----------------
+
+    @Test
+    fun `名字留空时按天数最多的月份自动命名`() {
+        val state = AppState(ctx)
+        // 11-30 到 12-31：11 月 1 天、12 月 31 天 → 12月账期
+        val err = state.createPeriod(
+            name = "", startDate = "2026-11-30", endDate = "2026-12-31",
+            incomeCents = 200000, fixedCents = 0, baseCents = 100000, flexCents = 100000
+        )
+        assertNull(err)
+        assertEquals("12月账期", state.period?.name)
+    }
+
+    @Test
+    fun `用户自己写的名字不被自动命名覆盖`() {
+        val state = AppState(ctx)
+        state.createPeriod(
+            name = "十二月吃饭", startDate = "2026-11-30", endDate = "2026-12-31",
+            incomeCents = 200000, fixedCents = 0, baseCents = 100000, flexCents = 100000
+        )
+        assertEquals("十二月吃饭", state.period?.name)
+    }
+
+    @Test
+    fun `新建账期记录继承来源，但不复制上期流水`() {
+        val state = AppState(ctx)
+        state.createPeriod(
+            name = "", startDate = "2026-11-30", endDate = "2026-12-29",
+            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, flexCents = 64600,
+            warnFlexRatio = 60, orangeStreakDays = 3, noteTemplate = "食堂"
+        )
+        val first = state.period!!
+        state.addBill(
+            amountCents = 1550, categoryId = "c_meal", needType = com.xm.expense.domain.NeedType.NEED,
+            date = "2026-12-01", note = "午餐", forceFromBase = false
+        )
+        assertEquals(1, state.bills.size)
+
+        // 建第二个账期，挂上继承来源
+        state.createPeriod(
+            name = "", startDate = "2026-12-30", endDate = "2027-01-28",
+            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, flexCents = 64600,
+            warnFlexRatio = first.warnFlexRatio, orangeStreakDays = first.orangeStreakDays,
+            noteTemplate = first.noteTemplate, inheritFromId = first.id
+        )
+        val second = state.period!!
+
+        assertEquals("继承来源要落库", first.id, second.configFromPeriodId)
+        assertEquals(60, second.warnFlexRatio)
+        assertEquals(3, second.orangeStreakDays)
+        assertEquals("食堂", second.noteTemplate)
+        assertEquals("新账期不许带上期流水", 0, state.bills.size)
+        assertEquals("上期账单还在库里", 1, Repo.get(ctx).bills(first.id).size)
+        assertEquals("latestPeriod 应返回最新那个", second.id, state.latestPeriod()?.id)
+    }
+
+    @Test
+    fun `必扣池条目随账期各自独立`() {
+        val state = AppState(ctx)
+        state.createPeriod(
+            name = "", startDate = "2026-11-30", endDate = "2026-12-29",
+            incomeCents = 200000, fixedCents = 25500, baseCents = 90000, flexCents = 84500,
+            fixedItems = listOf("话费" to 5500L, "电费" to 20000L)
+        )
+        val first = state.period!!
+        assertEquals(listOf("话费", "电费"), state.fixedItemsOf(first.id).map { it.name })
+
+        // 新账期用不同的必扣项，上期明细不许被覆盖
+        state.createPeriod(
+            name = "", startDate = "2026-12-30", endDate = "2027-01-28",
+            incomeCents = 200000, fixedCents = 19900, baseCents = 90000, flexCents = 90100,
+            fixedItems = listOf("开卡费" to 19900L)
+        )
+        assertEquals(listOf("开卡费"), state.fixedItems.map { it.name })
+        assertEquals("上期明细不能被改写", listOf("话费", "电费"), state.fixedItemsOf(first.id).map { it.name })
+    }
+
     // ---------------- 6. 反复启动 ----------------
 
     @Test

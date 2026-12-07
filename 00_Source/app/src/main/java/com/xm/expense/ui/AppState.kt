@@ -8,6 +8,8 @@ import com.xm.expense.data.BillImporter
 import com.xm.expense.data.Export
 import com.xm.expense.data.Prefs
 import com.xm.expense.data.Repo
+import com.xm.expense.domain.Account
+import com.xm.expense.domain.AccountKind
 import com.xm.expense.domain.Alerts
 import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
@@ -16,14 +18,19 @@ import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
 import com.xm.expense.domain.Dates
+import com.xm.expense.domain.DocKind
+import com.xm.expense.domain.DocPage
 import com.xm.expense.domain.FixedItem
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
+import com.xm.expense.domain.Ledger
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
+import com.xm.expense.domain.PeriodNaming
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
+import com.xm.expense.domain.Repayment
 import com.xm.expense.util.NotificationAccess
 
 /**
@@ -72,6 +79,17 @@ class AppState(context: Context) {
     var captureGranted by mutableStateOf(false)
         private set
     var snapshot by mutableStateOf<Budget.Snapshot?>(null)
+        private set
+    /** 本地 Markdown 长文：公告与帮助。离线存、离线渲染。 */
+    var documents by mutableStateOf<List<DocPage>>(emptyList())
+        private set
+    /** 未读公告数：抽屉「设置·关于」上的小徽标用它。 */
+    var unreadAnnouncements by mutableStateOf(0)
+        private set
+    /** 账户（现金/银行卡/花呗…）。花呗是负债账户，决定「待还」怎么算。 */
+    var accounts by mutableStateOf<List<Account>>(emptyList())
+        private set
+    var repayments by mutableStateOf<List<Repayment>>(emptyList())
         private set
     var overrunDays by mutableStateOf(0)
         private set
@@ -138,6 +156,10 @@ class AppState(context: Context) {
         allBills = runCatching { repo.allBills() }.getOrDefault(emptyList())
         intents = runCatching { repo.intents() }.getOrDefault(emptyList())
         captures = runCatching { repo.captures() }.getOrDefault(emptyList())
+        documents = runCatching { repo.documents() }.getOrDefault(emptyList())
+        unreadAnnouncements = runCatching { repo.unreadDocCount(DocKind.ANNOUNCEMENT) }.getOrDefault(0)
+        accounts = runCatching { repo.accounts() }.getOrDefault(emptyList())
+        repayments = runCatching { repo.repayments() }.getOrDefault(emptyList())
         fixedItems = cur?.let { runCatching { repo.fixedItems(it.id) }.getOrDefault(emptyList()) }
             ?: emptyList()
         captureGranted = NotificationAccess.isGranted(appContext)
@@ -154,10 +176,18 @@ class AppState(context: Context) {
 
     // ---------------- 账期 ----------------
 
+    /** 最近一个账期（按结束日），新建账期时拿它做「沿用上期」的模板。没有则 null。 */
+    fun latestPeriod(): Period? = periods.maxByOrNull { it.endDate }
+
+    /** 某个账期的必扣池条目明细。 */
+    fun fixedItemsOf(periodId: String): List<FixedItem> =
+        runCatching { repo.fixedItems(periodId) }.getOrDefault(emptyList())
+
     /**
      * 新建账期。
      *
      * @param fixedItems 必扣池的条目明细（名称 → 金额分）；合计必须等于 fixedCents
+     * @param inheritFromId 从哪个账期沿用了配置；空 = 完全手填。只做追溯与提示，不影响计算。
      * @return 失败原因；null = 成功
      */
     fun createPeriod(
@@ -168,7 +198,11 @@ class AppState(context: Context) {
         fixedCents: Long,
         baseCents: Long,
         flexCents: Long,
-        fixedItems: List<Pair<String, Long>> = emptyList()
+        fixedItems: List<Pair<String, Long>> = emptyList(),
+        warnFlexRatio: Int = 70,
+        orangeStreakDays: Int = 2,
+        noteTemplate: String = "",
+        inheritFromId: String = ""
     ): String? {
         // ⚠️ 日期格式必须先校验。v0.3 只比字符串大小，坏日期能写进库，
         // 随后每次启动都崩——这是「创建完账期就打不开」的直接原因。
@@ -178,15 +212,26 @@ class AppState(context: Context) {
 
         Budget.validateSplit(incomeCents, fixedCents, baseCents, flexCents)?.let { return it }
 
+        // 名字留空就按「天数最多的自然月」自动命名：11-30 到 12-31 叫「12月账期」，
+        // 而不是「11月账期」——用户认的是钱花在哪个月。
+        val autoName = PeriodNaming.suggest(startDate, endDate)
+        val finalName = name.ifBlank {
+            autoName.ifBlank { "$startDate 账期" }
+        }
+
         val p = repo.insertPeriod(
-            name = name.ifBlank { "$startDate 账期" },
+            name = finalName,
             startDate = startDate,
             endDate = endDate,
             incomeCents = incomeCents,
             fixedCents = fixedCents,
             baseCents = baseCents,
             flexCents = flexCents,
-            floorDailyCents = prefs.floorDailyCents
+            floorDailyCents = prefs.floorDailyCents,
+            warnFlexRatio = warnFlexRatio.coerceIn(1, 100),
+            orangeStreakDays = orangeStreakDays.coerceIn(1, 14),
+            noteTemplate = noteTemplate,
+            configFromPeriodId = inheritFromId
         )
         if (fixedItems.isNotEmpty()) repo.replaceFixedItems(p.id, fixedItems)
         prefs.currentPeriodId = p.id
@@ -402,6 +447,31 @@ class AppState(context: Context) {
 
     fun categoryName(id: String): String =
         categories.firstOrNull { it.id == id }?.name ?: "未分类"
+
+    // ---------------- 公告 / 帮助 ----------------
+
+    /** 打开一篇公告/帮助时标记已读，抽屉上的未读徽标随之消失。 */
+    fun markDocRead(id: String) {
+        if (documents.firstOrNull { it.id == id }?.isRead == true) return
+        runCatching { repo.markDocRead(id) }
+        refresh()
+    }
+
+    fun announcement(): DocPage? = documents.firstOrNull { it.kind == DocKind.ANNOUNCEMENT }
+
+    fun helps(): List<DocPage> = documents.filter { it.kind == DocKind.HELP }
+
+    // ---------------- 账户与负债 ----------------
+
+    /** 负债账户（花呗等），「待还」只统计这些。 */
+    val liabilityAccounts: List<Account>
+        get() = accounts.filter { it.kind == AccountKind.LIABILITY && !it.archived }
+
+    /** 某负债账户当前欠款；允许为负（多还了），界面如实显示。 */
+    fun debtOf(account: Account): Long = Ledger.debtOf(account, allBills, repayments)
+
+    /** 全部负债合计。 */
+    fun totalDebt(): Long = Ledger.totalDebt(accounts, allBills, repayments)
 
     fun money(cents: Long): String = Money.formatYuan(cents)
 

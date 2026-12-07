@@ -60,6 +60,22 @@ private fun queryName(context: Context, uri: android.net.Uri): String? = runCatc
     }
 }.getOrNull()
 
+/**
+ * 打开外部链接。
+ *
+ * Markdown 渲染层已经只放行 https，这里是第二道闸——UI 层不信任调用方，
+ * 万一以后有人从别处调进来，也不会把 `javascript:` 交给浏览器。
+ */
+private fun openExternalUrl(context: Context, url: String) {
+    if (!url.startsWith("https://", ignoreCase = true)) return
+    runCatching {
+        context.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}
+
 class MainActivity : ComponentActivity() {
 
     /** 每次回到前台 +1：驱动界面刷新权限状态和捕获列表。 */
@@ -102,6 +118,11 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
     val tick by resumeTick
 
     var tab by remember { mutableStateOf(0) }
+    /**
+     * 二级页面。抽屉里的「我的账本」「设置·关于」「公告」都走这里，
+     * 不引入 Navigation 组件——只有 3 个目的地，多一个依赖不值。
+     */
+    var page by remember { mutableStateOf<AppPage>(AppPage.Main) }
     var showAddBill by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<BillDraft?>(null) }
     var showNewPeriod by remember { mutableStateOf(false) }
@@ -202,49 +223,14 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
                 modifier = Modifier.width(300.dp)
             ) {
                 SettingsDrawer(
-                    state = state,
-                    onExportJson = {
-                        pendingExport = "json"
-                        exportLauncher.launch("xm-expense-backup.json")
-                    },
-                    onExportCsv = {
-                        pendingExport = "csv"
-                        exportLauncher.launch("xm-expense-bills.csv")
-                    },
-                    onNewPeriod = { showNewPeriod = true },
-                    onClearAll = { showClearConfirm = true },
-                    onImport = {
-                        importLauncher.launch(
-                            arrayOf(
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "text/csv",
-                                "text/comma-separated-values",
-                                "application/zip",
-                                "application/octet-stream",
-                                "*/*"
-                            )
-                        )
-                    },
-                    onExportBugReport = {
-                        pendingExport = "bug"
-                        exportLauncher.launch("xm-expense-bugreport.txt")
-                    },
-                    onOpenPeriodSummary = {
-                        showPeriodSummary = true
+                    unreadAnnouncements = state.unreadAnnouncements,
+                    onOpenLedger = {
+                        page = AppPage.Ledger
                         drawerScope.launch { drawerState.close() }
                     },
-                    capturePanel = {
-                        CapturePanel(state = state, onMessage = { toast = it })
-                    },
-                    updatePanel = {
-                        UpdatePanel(
-                            context = context,
-                            localVersion = localVersion,
-                            localCode = localCode,
-                            prefs = state.prefs,
-                            onPrompt = { updatePrompt = it },
-                            onMessage = { toast = it }
-                        )
+                    onOpenSettings = {
+                        page = AppPage.Settings
+                        drawerScope.launch { drawerState.close() }
                     }
                 )
             }
@@ -256,38 +242,109 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
                 .statusBarsPadding()
         ) {
             Box(modifier = Modifier.weight(1f)) {
-                if (showPeriodSummary) {
-                    PeriodSummaryScreen(state, onAddIntent = { showAddIntent = true })
-                } else {
-                    when (tab) {
-                        0 -> HomeScreen(
-                            state = state,
-                            onAddBill = { showAddBill = true },
-                            onNewPeriod = { showNewPeriod = true },
-                            onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                            onOpenCalendar = { tab = 3 },
-                            onOpenReport = { tab = 2 },
-                            onConfirmCapture = { c ->
-                                draft = BillDraft(
-                                    amountYuan = Money.toPlain(c.amountCents),
-                                    note = listOf(c.source, c.merchant).filter { it.isNotBlank() }.joinToString(" · "),
-                                    date = c.date,
-                                    captureId = c.id,
-                                    type = if (c.kind == CaptureKind.INCOME) BillType.INCOME else BillType.EXPENSE
+                when (val current = page) {
+                    is AppPage.Ledger -> LedgerPage(
+                        state = state,
+                        onBack = { page = AppPage.Main },
+                        onNewPeriod = { showNewPeriod = true },
+                        onOpenPeriodSummary = {
+                            page = AppPage.Main
+                            showPeriodSummary = true
+                        }
+                    )
+
+                    is AppPage.Settings -> SettingsPage(
+                        state = state,
+                        localVersion = localVersion,
+                        localCode = localCode,
+                        onBack = { page = AppPage.Main },
+                        onExportJson = {
+                            pendingExport = "json"
+                            exportLauncher.launch("xm-expense-backup.json")
+                        },
+                        onExportCsv = {
+                            pendingExport = "csv"
+                            exportLauncher.launch("xm-expense-bills.csv")
+                        },
+                        onImport = {
+                            importLauncher.launch(
+                                arrayOf(
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "application/zip",
+                                    "application/octet-stream",
+                                    "*/*"
+                                )
+                            )
+                        },
+                        onExportBugReport = {
+                            pendingExport = "bug"
+                            exportLauncher.launch("xm-expense-bugreport.txt")
+                        },
+                        onClearAll = { showClearConfirm = true },
+                        onOpenDoc = { page = AppPage.Doc(it) },
+                        onUpdatePrompt = { updatePrompt = it },
+                        onMessage = { toast = it }
+                    )
+
+                    is AppPage.Doc -> {
+                        val doc = state.documents.firstOrNull { it.id == current.id }
+                        // 打开即已读：徽标要跟着消失，否则用户以为没点对
+                        LaunchedEffect(current.id) { state.markDocRead(current.id) }
+                        if (doc == null) {
+                            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                                EmptyHint(
+                                    title = "这篇内容不在了",
+                                    body = "可能被清理或与当前版本不匹配。",
+                                    actionLabel = "返回设置",
+                                    onAction = { page = AppPage.Settings }
                                 )
                             }
-                        )
-                        1 -> FlowScreen(state, onBack = { tab = 0 })
-                        2 -> ReportScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
-                        else -> CalendarScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
+                        } else {
+                            MarkdownPage(
+                                title = doc.title,
+                                bodyMd = doc.bodyMd,
+                                onBack = { page = AppPage.Settings },
+                                onOpenLink = { url -> openExternalUrl(context, url) }
+                            )
+                        }
+                    }
+
+                    AppPage.Main -> if (showPeriodSummary) {
+                        PeriodSummaryScreen(state, onAddIntent = { showAddIntent = true })
+                    } else {
+                        when (tab) {
+                            0 -> HomeScreen(
+                                state = state,
+                                onAddBill = { showAddBill = true },
+                                onNewPeriod = { showNewPeriod = true },
+                                onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                                onOpenCalendar = { tab = 3 },
+                                onOpenReport = { tab = 2 },
+                                onConfirmCapture = { c ->
+                                    draft = BillDraft(
+                                        amountYuan = Money.toPlain(c.amountCents),
+                                        note = listOf(c.source, c.merchant).filter { it.isNotBlank() }.joinToString(" · "),
+                                        date = c.date,
+                                        captureId = c.id,
+                                        type = if (c.kind == CaptureKind.INCOME) BillType.INCOME else BillType.EXPENSE
+                                    )
+                                }
+                            )
+                            1 -> FlowScreen(state, onBack = { tab = 0 })
+                            2 -> ReportScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
+                            else -> CalendarScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
+                        }
                     }
                 }
             }
 
             BottomNav(
                 items = navItems,
-                selected = tab,
+                selected = if (page == AppPage.Main) tab else -1,
                 onSelect = {
+                    page = AppPage.Main
                     showPeriodSummary = false
                     tab = it
                 },
