@@ -325,4 +325,88 @@ class GuardTest {
         assertTrue("必须读 EXTRA_BIG_TEXT", src.contains("EXTRA_BIG_TEXT"))
         assertTrue("必须读 tickerText", src.contains("tickerText"))
     }
+
+    // ---------------- 导航骨架：报表/日历不许再占底部导航 ----------------
+
+    @Test
+    fun `底部导航只留三格，报表日历改成首页入口`() {
+        // v0.6 用户拍板：报表和日历首页顶栏已经能进，不该再占一个常驻格子。
+        // 断言的是「导航项里没有这两个名字」，而不是图标——首页顶栏仍然用同样的图标。
+        val main = src("ui/MainActivity.kt")
+        val block = main.substringAfter("val navItems", "").substringBefore(")\n", "")
+        assertTrue("导航块没找到，结构变了就同步改这条守卫", block.isNotBlank())
+        assertFalse("报表不该再是底部导航项", block.contains("""NavItem("报表""""))
+        assertFalse("日历不该再是底部导航项", block.contains("""NavItem("日历""""))
+        assertTrue("待核对必须是一等入口（捕获集中展示）", block.contains("""NavItem("待核对""""))
+        assertTrue(
+            "待核对要带未核对角标",
+            block.contains("badge = state.pendingCaptures.size")
+        )
+    }
+
+    // ---------------- 每日提醒：不许多要权限 ----------------
+
+    @Test
+    fun `每日提醒用非精确闹钟，不许申请精确闹钟权限`() {
+        // 提醒晚几分钟没有代价；SCHEDULE_EXACT_ALARM 在 Android 12+ 要单独授权，
+        // USE_EXACT_ALARM 更要在商店里解释用途。为一个「该核对了」付这个代价不值得。
+        //
+        // 只查 uses-permission 声明，不查全文：代码注释里正好写着「不申请
+        // SCHEDULE_EXACT_ALARM」，按关键字查会把说明本身判成违规
+        // （这条守卫第一版就是这么红的，和当初 performAction 那次同一个坑）。
+        val declared = Regex("""<uses-permission[^>]*android:name="([^"]+)"""")
+            .findAll(manifest())
+            .map { it.groupValues[1] }
+            .toSet()
+        assertFalse(
+            "不许申请 SCHEDULE_EXACT_ALARM，实际声明：$declared",
+            declared.any { it.endsWith("SCHEDULE_EXACT_ALARM") }
+        )
+        assertFalse(
+            "不许申请 USE_EXACT_ALARM，实际声明：$declared",
+            declared.any { it.endsWith("USE_EXACT_ALARM") }
+        )
+        val reminder = src("util/CheckReminder.kt")
+        assertTrue("必须用 setAndAllowWhileIdle，才能在不精确的前提下尽量准点", reminder.contains("setAndAllowWhileIdle"))
+        assertFalse("不许用精确闹钟 API", reminder.contains("setExact("))
+        assertFalse("不许用精确闹钟 API", reminder.contains("setExactAndAllowWhileIdle("))
+    }
+
+    @Test
+    fun `每日提醒默认关闭且重启后要能自己恢复`() {
+        val prefs = src("data/Prefs.kt")
+        assertTrue(
+            "提醒开关必须默认 false，装完就开始弹通知不可接受",
+            prefs.contains("getBoolean(\"remind_enabled\", false)")
+        )
+        // 闹钟不跨重启保留：没有这条，用户设的提醒会在下次重启后永久消失
+        val m = manifest()
+        assertTrue("必须声明开机广播", m.contains("android.intent.action.BOOT_COMPLETED"))
+        assertTrue("必须有 BootReceiver", m.contains("BootReceiver"))
+    }
+
+    @Test
+    fun `提醒接收器不对外导出`() {
+        // 提醒广播只能由自己排的闹钟触发；导出等于给别的应用一个「帮我弹通知」的入口。
+        val m = manifest()
+        val start = m.indexOf("ReminderReceiver")
+        assertTrue("提醒接收器必须注册", start > 0)
+        val block = m.substring(maxOf(0, start - 160), minOf(m.length, start + 160))
+        assertTrue("提醒接收器必须 exported=false", block.contains("""android:exported="false""""))
+    }
+
+    // ---------------- 账单标签：必须真的落库 ----------------
+
+    @Test
+    fun `账单标签必须落库且有默认值`() {
+        // 标签是用户敲进去的内容，只存在内存里等于白记；升级路径上默认 '' 也必须是
+        // 空标签而不是某种「猜出来的来源」。
+        val db = src("data/Database.kt")
+        assertTrue("bills 必须有 tags 列，默认空", db.contains("tags text DEFAULT '' NOT NULL"))
+        val repo = src("data/Repository.kt")
+        assertTrue("写入必须带上 tags", repo.contains("""put("tags""""))
+        assertTrue("读取必须读 tags", repo.contains("""c.str("tags")"""))
+        // 归一化只允许有一个入口，散落在 UI 层就会写进三种写法
+        assertTrue("标签归一化必须走 Tags", repo.contains("Tags.normalize"))
+    }
 }

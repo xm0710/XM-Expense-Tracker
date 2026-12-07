@@ -56,6 +56,7 @@ import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
+import com.xm.expense.domain.Tags
 
 // ======================= 顶栏与悬浮按钮 =======================
 
@@ -169,7 +170,8 @@ fun HomeScreen(
     onOpenDrawer: () -> Unit,
     onOpenCalendar: () -> Unit,
     onOpenReport: () -> Unit,
-    onConfirmCapture: (Capture) -> Unit
+    onOpenCaptures: () -> Unit,
+    onEditBill: (Bill) -> Unit
 ) {
     val period = state.period
     val snap = state.snapshot
@@ -305,13 +307,17 @@ fun HomeScreen(
                 // 三级提醒
                 state.alert?.let { AlertBanner(it) }
 
-                // 通知捕获的待确认记录：捕获 ≠ 记账，必须用户点头
+                // 通知捕获只是一个入口卡片：明细集中在「待核对」页
+                //
+                // 为什么不在这里直接列：捕获多的时候首页会被一屏待确认撑满，
+                // 预算被顶到看不见的位置——而预算才是首页的主角。
+                // 这里只报数量和最新一条，要动就去专门的页面。
                 val pending = state.pendingCaptures
                 if (pending.isNotEmpty()) {
                     BrutalCard(borderColor = Palette.Flex) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "通知捕获 · 待确认",
+                                "捕获 · 待核对",
                                 style = LabelStyle,
                                 color = Palette.Flex,
                                 modifier = Modifier.weight(1f)
@@ -319,25 +325,28 @@ fun HomeScreen(
                             Tag("${pending.size} 笔", Palette.Flex)
                         }
                         Spacer(Modifier.height(6.dp))
+                        val latest = pending.maxByOrNull { it.capturedAt }
+                        if (latest != null) {
+                            Text(
+                                "${latest.source} · ${latest.merchant.ifBlank { "未识别商户" }} · " +
+                                    Money.formatYuan(latest.amountCents),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "捕获到的消费不会自动入账。确认时要选分类和刚需/弹性——" +
-                                "这一步决定了它从哪个池扣，只有你自己知道。",
+                            "捕获到的消费不会自动入账。去待核对里选分类、改金额、加标签，" +
+                                "确认后才从对应的池里扣。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Palette.Muted
                         )
-                        Spacer(Modifier.height(8.dp))
-                        pending.forEach { c ->
-                            CaptureRow(
-                                c = c,
-                                onConfirm = { onConfirmCapture(c) },
-                                onIgnore = { state.ignoreCapture(c.id) }
-                            )
-                        }
+                        Spacer(Modifier.height(10.dp))
+                        PrimaryButton("去核对 ${pending.size} 笔", onOpenCaptures, modifier = Modifier.fillMaxWidth())
                     }
                 }
 
                 // 当日 / 近期流水
-                RecentSection(state, monthBills, isCurrentMonth)
+                RecentSection(state, monthBills, isCurrentMonth, onEditBill)
 
                 Spacer(Modifier.height(84.dp))
             }
@@ -422,7 +431,12 @@ private fun BudgetModule(state: AppState, snap: com.xm.expense.domain.Budget.Sna
 
 /** 首页的当日 / 近期流水。 */
 @Composable
-private fun RecentSection(state: AppState, monthBills: List<Bill>, isCurrentMonth: Boolean) {
+private fun RecentSection(
+    state: AppState,
+    monthBills: List<Bill>,
+    isCurrentMonth: Boolean,
+    onEditBill: (Bill) -> Unit
+) {
     val todayBills = if (isCurrentMonth) monthBills.filter { it.date == state.today } else emptyList()
     val recent = monthBills.filter { it.date != state.today }.take(8)
 
@@ -446,7 +460,7 @@ private fun RecentSection(state: AppState, monthBills: List<Bill>, isCurrentMont
                 )
             }
             Spacer(Modifier.height(8.dp))
-            todayBills.forEach { b -> BillRow(b, state, onDelete = null) }
+            todayBills.forEach { b -> BillRow(b, state, onDelete = null, onEdit = { onEditBill(b) }) }
         }
     }
 
@@ -454,7 +468,7 @@ private fun RecentSection(state: AppState, monthBills: List<Bill>, isCurrentMont
         BrutalCard {
             Text("近期", style = LabelStyle, color = Palette.Muted)
             Spacer(Modifier.height(8.dp))
-            recent.forEach { b -> BillRow(b, state, onDelete = null) }
+            recent.forEach { b -> BillRow(b, state, onDelete = null, onEdit = { onEditBill(b) }) }
         }
     }
 }
@@ -462,12 +476,16 @@ private fun RecentSection(state: AppState, monthBills: List<Bill>, isCurrentMont
 // ======================= 流水列表页 =======================
 
 @Composable
-fun FlowScreen(state: AppState, onBack: () -> Unit) {
+fun FlowScreen(
+    state: AppState,
+    onOpenDrawer: () -> Unit,
+    onEditBill: (Bill) -> Unit
+) {
     val bills = state.billsOfMonth()
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopBar(
-            leading = { IconSquare(Icons.Outlined.ArrowBack, "返回", onBack) },
+            leading = { IconSquare(Icons.Outlined.Menu, "菜单", onOpenDrawer) },
             center = { YearMonthSelector(state.selectedMonth) { state.selectMonth(it) } },
             trailing = { }
         )
@@ -500,7 +518,14 @@ fun FlowScreen(state: AppState, onBack: () -> Unit) {
                         Text("支 ${Money.format(t.expense)}", style = LabelStyle, color = Palette.Ink)
                     }
                     Spacer(Modifier.height(8.dp))
-                    list.forEach { b -> BillRow(b, state, onDelete = { state.deleteBill(b.id) }) }
+                    list.forEach { b ->
+                        BillRow(
+                            b,
+                            state,
+                            onDelete = { state.deleteBill(b.id) },
+                            onEdit = { onEditBill(b) }
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -658,7 +683,12 @@ private enum class CalendarMode(val label: String) {
 }
 
 @Composable
-fun CalendarScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
+fun CalendarScreen(
+    state: AppState,
+    onBack: () -> Unit,
+    onAddBill: () -> Unit,
+    onEditBill: (Bill) -> Unit
+) {
     var mode by remember { mutableStateOf(CalendarMode.BOTH) }
     var selectedDate by remember { mutableStateOf(state.today) }
     var showMore by remember { mutableStateOf(false) }
@@ -741,7 +771,14 @@ fun CalendarScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
                             color = Palette.Muted
                         )
                     } else {
-                        dayBills.forEach { b -> BillRow(b, state, onDelete = { state.deleteBill(b.id) }) }
+                        dayBills.forEach { b ->
+                            BillRow(
+                                b,
+                                state,
+                                onDelete = { state.deleteBill(b.id) },
+                                onEdit = { onEditBill(b) }
+                            )
+                        }
                     }
                 }
 
@@ -1020,7 +1057,12 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
 // ======================= 账单条目 =======================
 
 @Composable
-fun BillRow(b: Bill, state: AppState, onDelete: (() -> Unit)?) {
+fun BillRow(
+    b: Bill,
+    state: AppState,
+    onDelete: (() -> Unit)?,
+    onEdit: (() -> Unit)? = null
+) {
     val isIncome = b.type == BillType.INCOME
     Row(
         modifier = Modifier
@@ -1055,6 +1097,15 @@ fun BillRow(b: Bill, state: AppState, onDelete: (() -> Unit)?) {
                 Spacer(Modifier.height(2.dp))
                 Text(b.note, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
             }
+            // 标签单独一行：它是用户的第二套线索，不该被备注淹没
+            if (b.tags.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    Tags.display(b.tags),
+                    style = LabelStyle,
+                    color = Palette.Base
+                )
+            }
             if (b.isBreach && b.breachReason.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(b.breachReason, style = LabelStyle, color = Palette.Red)
@@ -1065,6 +1116,18 @@ fun BillRow(b: Bill, state: AppState, onDelete: (() -> Unit)?) {
             style = MoneySmall,
             color = if (isIncome) Palette.Income else Palette.Ink
         )
+        if (onEdit != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "改",
+                style = LabelStyle,
+                color = Palette.Ink,
+                modifier = Modifier
+                    .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                    .clickable { onEdit() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
         if (onDelete != null) {
             Spacer(Modifier.width(8.dp))
             Text(
@@ -1182,7 +1245,12 @@ private fun hhmm(millis: Long): String =
 
 /** 一条待确认的捕获记录。 */
 @Composable
-fun CaptureRow(c: Capture, onConfirm: () -> Unit, onIgnore: () -> Unit) {
+fun CaptureRow(
+    c: Capture,
+    onConfirm: () -> Unit,
+    onIgnore: () -> Unit,
+    confirmLabel: String = "确认"
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1209,7 +1277,7 @@ fun CaptureRow(c: Capture, onConfirm: () -> Unit, onIgnore: () -> Unit) {
         Text(Money.formatYuan(c.amountCents), style = MoneySmall)
         Spacer(Modifier.width(8.dp))
         Text(
-            "确认",
+            confirmLabel,
             style = LabelStyle,
             color = Palette.Paper,
             modifier = Modifier

@@ -92,7 +92,7 @@ class SchemaParityTest {
     }
 
     /**
-     * 带数据升级：v4 的账本升到 v5 后必须一条不丢，且新列默认值不能改写历史语义。
+     * 带数据升级：v4 的账本升到最新版后必须一条不丢，且新列默认值不能改写历史语义。
      *
      * 结构一致只保证「列都在」，不保证「值还对」。这里专盯两个会静默出错的默认值：
      *  - `settle_status` 若默认成 PENDING，所有历史账单都会变成「待还」，
@@ -129,9 +129,9 @@ class SchemaParityTest {
             )
         }
 
-        // 触发 onUpgrade（DbHelper 的版本是 5，库里是 4）
+        // 触发 onUpgrade（DbHelper 的版本是 DB_VERSION，库里是 4）
         val db = helperDb()
-        assertEquals("升级后版本号应为 5", 5, db.version)
+        assertEquals("升级后版本号应为 $DbHelper.DB_VERSION", DbHelper.DB_VERSION, db.version)
 
         fun count(sql: String): Int =
             db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else -1 }
@@ -173,6 +173,52 @@ class SchemaParityTest {
         assertEquals("账户种子应为 现金/银行卡/花呗", 3, count("SELECT COUNT(*) FROM accounts"))
         assertTrue("未发生导入却有导入批次，说明种子逻辑跑偏", count("SELECT COUNT(*) FROM import_batches") == 0)
 
+        // 6. v6 新增的 tags 列：历史账单必须落成空标签，不能凭空带出个来源标签
+        db.rawQuery("SELECT DISTINCT tags FROM bills", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("历史账单不该被迁移塞上标签", "", it.getString(0))
+            assertTrue("不该出现第二种标签值", !it.moveToNext())
+        }
+
+        resetDb()
+    }
+
+    /**
+     * v5 → v6 带标签升级：已有标签必须原样保留。
+     *
+     * 这条盯的是另一类事故：把「加列」写成「删表重建」，或者升级时把 tags 清空。
+     * 标签是用户自己敲的，丢了没有任何办法找回。
+     */
+    @Test
+    fun `从 v5 带数据升级后标签原样保留`() {
+        resetDb()
+        createLegacyDb(5)
+
+        val file = ctx.getDatabasePath(DbHelper.DB_NAME)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL(
+                "INSERT INTO periods (id,name,start_date,end_date,income_cents,fixed_cents," +
+                    "base_cents,flex_cents,floor_daily_cents,warn_flex_ratio,orange_streak_days," +
+                    "note_template,config_from_period_id,created_at,updated_at) " +
+                    "VALUES ('p9','12月账期','2026-12-01','2026-12-31',200000,0,150000,50000," +
+                    "2500,70,2,'','',1,1)"
+            )
+            // v5 的 bills 没有 tags 列
+            db.execSQL(
+                "INSERT INTO bills (id,period_id,date,amount_cents,category_id,type,need_type," +
+                    "pool,note,is_breach,breach_reason,imported,created_at,updated_at) " +
+                    "VALUES ('b9','p9','2026-12-02',3300,'c_dine','EXPENSE','FLEX','FLEX','室友聚餐',0,'',0,1,1)"
+            )
+        }
+
+        val db = helperDb()
+        assertEquals(DbHelper.DB_VERSION, db.version)
+        db.rawQuery("SELECT amount_cents, note, tags FROM bills WHERE id='b9'", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("金额不能被迁移改写", 3300L, it.getLong(0))
+            assertEquals("备注不能被迁移改写", "室友聚餐", it.getString(1))
+            assertEquals("新列默认空标签", "", it.getString(2))
+        }
         resetDb()
     }
 
@@ -238,6 +284,7 @@ class SchemaParityTest {
         file.parentFile?.mkdirs()
         val db = SQLiteDatabase.openOrCreateDatabase(file, null)
 
+        // ---- periods：v5 加了阈值/模板 4 列 ----
         db.execSQL(
             """CREATE TABLE periods (
                 id text PRIMARY KEY NOT NULL, name text NOT NULL,
@@ -245,17 +292,38 @@ class SchemaParityTest {
                 income_cents integer NOT NULL, fixed_cents integer NOT NULL,
                 base_cents integer NOT NULL, flex_cents integer NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                ${if (version >= 5) """
+                    warn_flex_ratio integer DEFAULT 70 NOT NULL,
+                    orange_streak_days integer DEFAULT 2 NOT NULL,
+                    note_template text DEFAULT '' NOT NULL,
+                    config_from_period_id text DEFAULT '' NOT NULL,
+                """ else ""}
                 created_at integer NOT NULL, updated_at integer NOT NULL)"""
         )
+
+        // ---- bills：v4 imported / v5 记账口径 10 列 / v6 tags ----
         db.execSQL(
             """CREATE TABLE bills (
                 id text PRIMARY KEY NOT NULL, period_id text NOT NULL, date text NOT NULL,
                 amount_cents integer NOT NULL, category_id text NOT NULL,
                 type text DEFAULT 'EXPENSE' NOT NULL, need_type text NOT NULL,
                 pool text NOT NULL, note text DEFAULT '' NOT NULL,
+                ${if (version >= 6) "tags text DEFAULT '' NOT NULL," else ""}
                 is_breach integer DEFAULT 0 NOT NULL,
                 breach_reason text DEFAULT '' NOT NULL,
                 ${if (version >= 4) "imported integer DEFAULT 0 NOT NULL," else ""}
+                ${if (version >= 5) """
+                    excluded_from_period integer DEFAULT 0 NOT NULL,
+                    exclude_reason text DEFAULT '' NOT NULL,
+                    account_id text DEFAULT '' NOT NULL,
+                    settle_status text DEFAULT 'SETTLED' NOT NULL,
+                    repayment_id text DEFAULT '' NOT NULL,
+                    reimburse_ref_id text DEFAULT '' NOT NULL,
+                    source_order_no text DEFAULT '' NOT NULL,
+                    import_batch_id text DEFAULT '' NOT NULL,
+                    date_time text DEFAULT '' NOT NULL,
+                    period_mismatch integer DEFAULT 0 NOT NULL,
+                """ else ""}
                 created_at integer NOT NULL, updated_at integer NOT NULL,
                 FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade)"""
         )
@@ -300,7 +368,94 @@ class SchemaParityTest {
             )
             db.execSQL("CREATE INDEX fixed_items_period_idx ON fixed_items(period_id)")
         }
+        if (version >= 5) createV5Tables(db)
+
         db.version = version
         db.close()
+    }
+
+    /**
+     * v5 的五张新表。
+     *
+     * 列定义与 `Database.create*` **逐字一致**：SchemaParity 比的是 PRAGMA
+     * 的 type / notnull / dflt_value，差一个引号都会红。这不是复制粘贴偷懒，
+     * 而是「历史结构」本来就应该被写死一份——复用 onCreate 等于自己跟自己对答案。
+     */
+    private fun createV5Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE accounts (
+                id text PRIMARY KEY NOT NULL,
+                name text NOT NULL,
+                kind text DEFAULT 'ASSET' NOT NULL,
+                initial_cents integer DEFAULT 0 NOT NULL,
+                sort_order integer DEFAULT 0 NOT NULL,
+                archived integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE repayments (
+                id text PRIMARY KEY NOT NULL,
+                period_id text NOT NULL,
+                account_id text NOT NULL,
+                date text NOT NULL,
+                amount_cents integer NOT NULL,
+                diff_cents integer DEFAULT 0 NOT NULL,
+                diff_reason text DEFAULT '' NOT NULL,
+                note text DEFAULT '' NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL,
+                FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE category_rules (
+                id text PRIMARY KEY NOT NULL,
+                keyword text NOT NULL,
+                category_id text NOT NULL,
+                need_type text DEFAULT 'NEED' NOT NULL,
+                pool text DEFAULT 'BASE' NOT NULL,
+                direction text DEFAULT 'EXPENSE' NOT NULL,
+                priority integer DEFAULT 100 NOT NULL,
+                enabled integer DEFAULT 1 NOT NULL,
+                builtin integer DEFAULT 1 NOT NULL,
+                hit_count integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE import_batches (
+                id text PRIMARY KEY NOT NULL,
+                file_name text NOT NULL,
+                source_kind text NOT NULL,
+                header_row integer DEFAULT 0 NOT NULL,
+                total_rows integer DEFAULT 0 NOT NULL,
+                imported_rows integer DEFAULT 0 NOT NULL,
+                skip_zero integer DEFAULT 0 NOT NULL,
+                skip_dup integer DEFAULT 0 NOT NULL,
+                skip_closed integer DEFAULT 0 NOT NULL,
+                skip_other integer DEFAULT 0 NOT NULL,
+                expense_cents integer DEFAULT 0 NOT NULL,
+                income_cents integer DEFAULT 0 NOT NULL,
+                period_id text DEFAULT '' NOT NULL,
+                undone integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE documents (
+                id text PRIMARY KEY NOT NULL,
+                kind text DEFAULT 'ANNOUNCEMENT' NOT NULL,
+                title text NOT NULL,
+                body_md text DEFAULT '' NOT NULL,
+                version_tag text DEFAULT '' NOT NULL,
+                sort_order integer DEFAULT 0 NOT NULL,
+                is_read integer DEFAULT 0 NOT NULL,
+                published_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
     }
 }

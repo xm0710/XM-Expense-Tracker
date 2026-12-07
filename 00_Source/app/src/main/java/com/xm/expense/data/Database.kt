@@ -26,8 +26,9 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  4  fixed_items + bills.imported
          *  5  periods 阈值/模板、bills 记账口径 10 列、accounts / repayments /
          *     category_rules / import_batches / documents 五张新表
+         *  6  bills.tags（自定义标签，逗号分隔）
          */
-        const val DB_VERSION = 5
+        const val DB_VERSION = 6
     }
 
     /**
@@ -72,6 +73,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 need_type text NOT NULL,
                 pool text NOT NULL,
                 note text DEFAULT '' NOT NULL,
+                tags text DEFAULT '' NOT NULL,
                 is_breach integer DEFAULT 0 NOT NULL,
                 breach_reason text DEFAULT '' NOT NULL,
                 imported integer DEFAULT 0 NOT NULL,
@@ -164,6 +166,22 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 3) addIncomeCategories(db)
         if (oldVersion < 4) addV4Columns(db)
         if (oldVersion < 5) addV5(db)
+        if (oldVersion < 6) addV6(db)
+    }
+
+    /**
+     * v6：给账单加自定义标签列。
+     *
+     * 只加列、不改历史值：`DEFAULT ''` 意味着老账单就是「没有标签」，
+     * 这是它们的真实状态，不需要也不该在迁移时猜一个标签塞进去。
+     */
+    private fun addV6(db: SQLiteDatabase) {
+        if (!hasColumn(db, "bills", "tags")) {
+            // 与建表语句保持同一形态（type 全小写），SchemaParity 比的是 PRAGMA 的 type 字符串
+            db.execSQL("ALTER TABLE bills ADD COLUMN tags text DEFAULT '' NOT NULL")
+        }
+        // 老用户也要看到本版公告；INSERT OR IGNORE + 固定 id，重复升级不会插两条
+        seedDocuments(db)
     }
 
     /**
@@ -433,13 +451,46 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
     }
 
     /**
-     * 内置公告：v0.5 更新说明。
+     * 内置公告：每版一条 + 一篇长期帮助。
      *
      * 幂等键是 `(kind, version_tag)`，不是 id——这样同一版公告重复升级也不会插两条，
      * 而且不会覆盖用户已经点过的「已读」。
      */
     private fun seedDocuments(db: SQLiteDatabase) {
         val now = System.currentTimeMillis()
+
+        // 新版本公告排在旧的前面：用户点开公告区，先看到「这次改了什么」
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.6', -1, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.6-announce",
+                "v0.6 更新公告",
+                """
+                # v0.6 更新公告
+                > 更新日期：2026-12-07
+
+                ## 界面
+                - 底部导航收成三格：首页 / 流水 / 待核对
+                - 报表和日历从首页右上角进，不再占常驻位置
+                - 捕获到的支付集中到「待核对」页，首页只留一个入口卡片
+
+                ## 新增
+                - 每天定时提醒核对：只在**真的有待核对记录**时才提醒
+                - 账单可以改：金额、分类、刚需/弹性、日期、备注都能改，改完预算立刻重算
+                - 账单标签：`#请客` `#可报销` 这类，最多 6 个，支持常用标签一键选
+
+                ## 说明
+                - 提醒用普通闹钟，可能晚几分钟，不需要额外的精确闹钟权限
+                - 改日期只能在本账期内移动；跨账期等于换一笔预算，请删掉重记
+                - 标签跟着 JSON / CSV 一起导出
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

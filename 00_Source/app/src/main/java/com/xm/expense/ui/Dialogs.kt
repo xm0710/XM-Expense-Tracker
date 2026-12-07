@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.xm.expense.domain.Alerts
 import com.xm.expense.data.BillImporter
+import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Category
@@ -41,6 +42,7 @@ import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Reports
+import com.xm.expense.domain.Tags
 
 /** 弹窗外壳：统一粗边框 + 纸底。 */
 @Composable
@@ -81,26 +83,47 @@ data class BillDraft(
     /** 非空 = 这笔来自通知捕获，确认后要把捕获记录标记为已接受 */
     val captureId: String = "",
     /** 捕获方向是收入/退款时，弹窗直接预选「收入」 */
-    val type: BillType = BillType.EXPENSE
+    val type: BillType = BillType.EXPENSE,
+    /** 捕获来源（微信支付…）在确认前先当默认标签，入账后还能改 */
+    val tags: String = ""
 )
 
-/** 记一笔。 */
+/**
+ * 记一笔 / 改一笔 / 确认一笔捕获——同一个弹窗。
+ *
+ * 三种入口共用一套字段，是因为它们要填的东西完全一样：
+ * 金额、分类、刚需弹性、日期、备注、标签。分成三个弹窗只会让三处的校验
+ * 慢慢长歪（比如改一笔忘了重算破防）。
+ *
+ * @param draft 捕获预填（金额、商户、日期已就位）
+ * @param editing 非空 = 修改已有账单，提交走 [AppState.updateBill]
+ */
 @Composable
 fun AddBillDialog(
     state: AppState,
     onDismiss: () -> Unit,
-    draft: BillDraft? = null
+    draft: BillDraft? = null,
+    editing: Bill? = null
 ) {
     val period = state.period ?: return
-    var type by remember { mutableStateOf(draft?.type ?: BillType.EXPENSE) }
+    // 改老账单时，日期范围要按它自己所属的账期算，而不是当前账期——
+    // 跨账期的历史账单（比如导进去的上月账单）否则一定改不动。
+    val scope: Period = remember(editing?.id) {
+        editing?.let { b -> state.periods.firstOrNull { it.id == b.periodId } } ?: period
+    }
+    var type by remember { mutableStateOf(editing?.type ?: draft?.type ?: BillType.EXPENSE) }
     val isIncome = type == BillType.INCOME
 
-    var amount by remember { mutableStateOf(draft?.amountYuan ?: "") }
+    var amount by remember {
+        mutableStateOf(
+            editing?.let { Money.toPlain(it.amountCents) } ?: draft?.amountYuan ?: ""
+        )
+    }
     var categoryId by remember {
         mutableStateOf(
-            // 捕获来的消费不知道是什么，默认落到「其他」而不是「三餐」：
-            // 默认三餐会让它悄悄从基础生存池扣。
-            when {
+            editing?.categoryId ?: when {
+                // 捕获来的消费不知道是什么，默认落到「其他」而不是「三餐」：
+                // 默认三餐会让它悄悄从基础生存池扣。
                 draft?.type == BillType.INCOME -> state.incomeCategories.firstOrNull()?.id ?: "i_other"
                 draft != null -> "c_other"
                 else -> state.expenseCategories.firstOrNull()?.id ?: "c_meal"
@@ -108,20 +131,27 @@ fun AddBillDialog(
         )
     }
     var needType by remember {
-        mutableStateOf(if (draft != null) NeedType.FLEX else NeedType.NEED)
+        mutableStateOf(
+            editing?.needType ?: if (draft != null) NeedType.FLEX else NeedType.NEED
+        )
     }
     var date by remember {
         mutableStateOf(
-            (draft?.date?.takeIf { it.isNotBlank() } ?: state.today)
-                .let { if (isIncome) it else it.coerceIn(period.startDate, period.endDate) }
+            (editing?.date?.takeIf { it.isNotBlank() }
+                ?: draft?.date?.takeIf { it.isNotBlank() }
+                ?: state.today)
+                .let { if (isIncome) it else it.coerceIn(scope.startDate, scope.endDate) }
         )
     }
-    var note by remember { mutableStateOf(draft?.note ?: "") }
+    var note by remember { mutableStateOf(editing?.note ?: draft?.note ?: "") }
+    var tags by remember { mutableStateOf(editing?.tags ?: draft?.tags.orEmpty()) }
     var error by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<Alerts.Alert?>(null) }
     var needFallbackConfirm by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     val categoryList = if (isIncome) state.incomeCategories else state.expenseCategories
+    val commonTags = remember(state.allBills.size, tags) { state.allTags() }
 
     fun pickCategory(c: Category) {
         categoryId = c.id
@@ -142,8 +172,20 @@ fun AddBillDialog(
         needFallbackConfirm = false
     }
 
-    /** 提交：捕获来的走 acceptCapture（成功后标记已接受），手动记的走 addBill。 */
+    /** 提交：改账单 / 捕获确认 / 手动记账，三条路各自走对口的入口。 */
     fun submit(cents: Long, forceFromBase: Boolean): String? {
+        if (editing != null) {
+            return state.updateBill(
+                id = editing.id,
+                amountCents = cents,
+                categoryId = categoryId,
+                needType = needType,
+                date = date,
+                note = note,
+                tags = tags,
+                forceFromBase = forceFromBase
+            )
+        }
         val captureId = draft?.captureId.orEmpty()
         return if (captureId.isBlank()) {
             state.addBill(
@@ -153,7 +195,8 @@ fun AddBillDialog(
                 date = date,
                 note = note,
                 forceFromBase = forceFromBase,
-                type = type
+                type = type,
+                tags = tags
             )
         } else {
             state.acceptCapture(
@@ -164,12 +207,18 @@ fun AddBillDialog(
                 date = date,
                 note = note,
                 forceFromBase = forceFromBase,
-                type = type
+                type = type,
+                tags = tags
             )
         }
     }
 
-    DialogShell(if (draft != null) "确认这笔捕获" else "记一笔", onDismiss) {
+    val title = when {
+        editing != null -> "改这笔"
+        draft != null -> "确认这笔捕获"
+        else -> "记一笔"
+    }
+    DialogShell(title, onDismiss) {
         Column(
             modifier = Modifier
                 .heightIn(max = 520.dp)
@@ -221,7 +270,12 @@ fun AddBillDialog(
             OutlinedTextField(
                 value = date,
                 onValueChange = { date = it; error = "" },
-                label = { Text("日期（yyyy-MM-dd）") },
+                label = {
+                    Text(
+                        if (isIncome) "日期（yyyy-MM-dd）"
+                        else "日期（${scope.startDate} ~ ${scope.endDate}）"
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -233,12 +287,57 @@ fun AddBillDialog(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            // ---------- 标签 ----------
+            // 用逗号/空格/顿号都能分隔，落库前统一归一化（见 Tags）。
+            OutlinedTextField(
+                value = tags,
+                onValueChange = {
+                    tags = it
+                    error = ""
+                },
+                label = { Text("标签（可选，空格或逗号分隔）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            val picked = Tags.list(tags)
+            if (commonTags.isNotEmpty()) {
+                Text("常用标签", style = LabelStyle, color = Palette.Muted)
+                commonTags.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { t ->
+                            ChoiceChip("#$t", picked.contains(t), Palette.Base) {
+                                tags = Tags.toggle(tags, t)
+                            }
+                        }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            Text(
+                if (picked.isEmpty()) "标签是给你自己看的「另一条线索」：请客、可报销、囤货……搜的时候能对上。"
+                else "已选 ${picked.size} 个 · ${Tags.display(tags)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+
+            if (editing?.imported == true) {
+                Text(
+                    "这笔是导入的历史账单，不参与本账期预算；改动只影响流水与报表。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted
+                )
+            }
+
             if (error.isNotBlank()) {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
             }
 
             PrimaryButton(
-                if (isIncome) "记下这笔收入" else "记下",
+                when {
+                    editing != null -> "保存改动"
+                    isIncome -> "记下这笔收入"
+                    else -> "记下"
+                },
                 onClick = {
                     val cents = Money.parseYuan(amount)
                     if (cents == null || cents <= 0L) {
@@ -262,9 +361,38 @@ fun AddBillDialog(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (editing != null) {
+                Spacer(Modifier.height(2.dp))
+                GhostButton(
+                    "删掉这笔",
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "删掉后流水、报表、日历经度和预算都会一起回退，无法撤销。",
+                    style = LabelStyle,
+                    color = Palette.Muted
+                )
+            }
         }
     }
 
+    // 删除是破坏性操作，必须二次确认——编辑弹窗里误触「删掉」的概率比列表里高
+    if (confirmDelete && editing != null) {
+        ConfirmDialog(
+            title = "删掉这笔账单？",
+            body = "${state.categoryName(editing.categoryId)} ${Money.formatYuan(editing.amountCents)}，" +
+                "删掉后无法恢复。",
+            confirmLabel = "确认删除",
+            onConfirm = {
+                state.deleteBill(editing.id)
+                confirmDelete = false
+                onDismiss()
+            },
+            onDismiss = { confirmDelete = false }
+        )
+    }
     // 红色拦截：强提醒二次确认
     confirm?.let { alert ->
         DialogShell("确认这笔支出", { confirm = null }) {

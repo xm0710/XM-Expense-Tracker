@@ -86,6 +86,33 @@ class Prefs(context: Context) {
         get() = sp.getLong("a11y_last_at", 0L)
         set(value) = sp.edit().putLong("a11y_last_at", value).apply()
 
+    // ---- 每日核对提醒 ----
+
+    /**
+     * 每天到点提醒核对捕获记录。默认关闭。
+     *
+     * 默认关的理由和通知捕获一样：**装完就开始弹通知**是不可接受的。
+     * 而且只有真的存在待核对记录时才提醒（见 CheckReminder），
+     * 没有待办时也弹，用户三天就会把通知关掉，之后就再也不看了。
+     */
+    var remindEnabled: Boolean
+        get() = sp.getBoolean("remind_enabled", false)
+        set(value) = sp.edit().putBoolean("remind_enabled", value).apply()
+
+    /** 提醒时刻（0..23）。默认 21:30：晚饭后、睡前，正好把当天花的钱核一遍。 */
+    var remindHour: Int
+        get() = sp.getInt("remind_hour", 21).coerceIn(0, 23)
+        set(value) = sp.edit().putInt("remind_hour", value.coerceIn(0, 23)).apply()
+
+    var remindMinute: Int
+        get() = sp.getInt("remind_minute", 30).coerceIn(0, 59)
+        set(value) = sp.edit().putInt("remind_minute", value.coerceIn(0, 59)).apply()
+
+    /** 最近一次真正弹出提醒的时间，仅用于设置页「上次提醒」展示。 */
+    var remindLastAt: Long
+        get() = sp.getLong("remind_last_at", 0L)
+        set(value) = sp.edit().putLong("remind_last_at", value).apply()
+
     // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
 
     var pendingTag: String

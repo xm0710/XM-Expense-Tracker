@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 应用内更新：拉起系统包安装器需要声明；实际安装仍由用户在系统确认框里点「安装」 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 每日核对提醒：手机重启后要能把闹钟重新排上，否则提醒只活到第一次重启 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 可选：用 Shizuku 免手动授予通知使用权；不装 Shizuku 完全不影响使用 -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
@@ -64,6 +66,25 @@
             android:name=".util.UpdateDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+          每日核对提醒：闹钟只发给自己的接收器，不导出。
+          刻意不用精确闹钟（不申请 SCHEDULE_EXACT_ALARM）：提醒晚几分钟没有代价，
+          但精确闹钟在 Android 12+ 要额外授权，为它把权限面撑大不值得。
+        -->
+        <receiver
+            android:name=".service.ReminderReceiver"
+            android:exported="false" />
+
+        <!-- 开机 / 覆盖安装后重排闹钟。BOOT_COMPLETED 是受保护广播，只有系统能发 -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".ui.MainActivity"

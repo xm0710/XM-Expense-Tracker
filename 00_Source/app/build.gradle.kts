@@ -12,12 +12,13 @@ android {
         applicationId = "com.xm.expense"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
+        versionCode = 9
         // 用户拍板：首版 0.1；v0.5 起「账期口径 + 菜单骨架 + 内置 Markdown」
         // v0.5.1 补丁：修「检查更新」把网络失败说成「已是最新版本」
         // v0.5.2 补丁：修支付宝 GBK 账单导入识别不了 + 交易关闭行不该入账
         // v0.5.3：可选无障碍捕获（读支付结果页）+ 通知解析覆盖补强
-        versionName = "0.5.3"
+        // v0.6：导航收成三格、待核对集中页、每日核对提醒、账单可改 + 标签（DB v6）
+        versionName = "0.6"
     }
 
     testOptions {

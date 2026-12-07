@@ -1,0 +1,187 @@
+package com.xm.expense.util
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.xm.expense.R
+import com.xm.expense.data.Prefs
+import com.xm.expense.data.Repo
+import com.xm.expense.domain.CaptureStatus
+import com.xm.expense.domain.ReminderPlan
+import com.xm.expense.service.ReminderReceiver
+import com.xm.expense.ui.MainActivity
+
+/**
+ * 每日「核对捕获记录」提醒。
+ *
+ * 为什么用 AlarmManager 而不是 WorkManager：本项目一个依赖都不想多背，
+ * 而且需求就是「每天固定时刻响一次」，闹钟本身就能做到。代价是要自己处理重启，
+ * 所以有 [com.xm.expense.service.BootReceiver] 兜底重排。
+ *
+ * 刻意**不用精确闹钟**：`SCHEDULE_EXACT_ALARM` 在 Android 12+ 要么得跳设置页授权、
+ * 要么得在商店里解释用途，为了「晚上九点半提醒一下」付这个代价不值得。
+ * `setAndAllowWhileIdle` 在打盹模式下也会投递，偏差通常只有几分钟，够用。
+ *
+ * 另一条设计：**没有待核对记录就一声不响**。每天固定弹「你该核对了」而其实没事可做，
+ * 三天就会被关掉通知；只在真有东西要确认时才说话，提醒才有信息量。
+ */
+object CheckReminder {
+
+    /** 提醒渠道。和更新下载的渠道分开，用户可以单独关掉提醒而不影响更新提示。 */
+    const val CHANNEL = "xm_check_reminder"
+
+    /** 通知 id：固定值，后一次覆盖前一次，不在通知栏堆一串。 */
+    private const val NOTIFY_ID = 4202
+
+    /** 闹钟的 requestCode：换时间时要能取消旧的，必须用同一个。 */
+    private const val ALARM_REQUEST = 4201
+
+    /** 点通知落到「待核对」页用的 extra。 */
+    const val EXTRA_OPEN_CAPTURES = "openCaptures"
+
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(CHANNEL) != null) return
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL,
+                context.getString(R.string.remind_channel),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = context.getString(R.string.remind_channel_desc)
+            }
+        )
+    }
+
+    /** 是否真的能弹通知（Android 13+ 需要运行时权限）。 */
+    fun canPost(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun alarmManager(context: Context): AlarmManager? =
+        context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+
+    private fun alarmIntent(context: Context): PendingIntent {
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ReminderReceiver.ACTION_REMIND
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ALARM_REQUEST,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /**
+     * 按当前偏好重排下一次闹钟。
+     *
+     * 每次都先取消再排：改时间后旧闹钟必须消失，否则会在旧时刻多响一次。
+     */
+    fun schedule(context: Context, prefs: Prefs) {
+        val app = context.applicationContext
+        if (!prefs.remindEnabled) {
+            cancel(app)
+            return
+        }
+        ensureChannel(app)
+        val am = alarmManager(app) ?: return
+        val pi = alarmIntent(app)
+        runCatching { am.cancel(pi) }
+        val at = ReminderPlan.nextTriggerMillis(
+            System.currentTimeMillis(),
+            prefs.remindHour,
+            prefs.remindMinute
+        )
+        runCatching {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        }.onFailure {
+            // 少数 ROM 会限制后台闹钟；失败也不能崩，用户下次打开 App 会再排一次
+        }
+    }
+
+    fun cancel(context: Context) {
+        val app = context.applicationContext
+        alarmManager(app)?.let { am -> runCatching { am.cancel(alarmIntent(app)) } }
+        (app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+            ?.let { runCatching { it.cancel(NOTIFY_ID) } }
+    }
+
+    /** 开机 / 更新后按偏好重排；App 冷启动也会调一次，兜住被系统清掉的闹钟。 */
+    fun rescheduleFromPrefs(context: Context, prefs: Prefs) {
+        if (prefs.remindEnabled) schedule(context, prefs) else cancel(context)
+    }
+
+    /**
+     * 闹钟到点：数一下待核对记录，有才提醒，然后排明天的。
+     *
+     * @return 弹出的待核对笔数（0 = 没打扰用户）
+     */
+    fun onAlarm(context: Context): Int {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        val pending = runCatching {
+            Repo.get(app).captures(CaptureStatus.PENDING)
+        }.getOrDefault(emptyList())
+
+        if (pending.isNotEmpty() && canPost(app)) {
+            ensureChannel(app)
+            notifyPending(app, pending.size, pending.firstOrNull()?.let {
+                listOf(it.source, it.merchant.ifBlank { "未识别商户" })
+                    .filter { s -> s.isNotBlank() }
+                    .joinToString(" · ")
+            }.orEmpty())
+            prefs.remindLastAt = System.currentTimeMillis()
+        }
+
+        // 不管今天提没提醒，都要把明天的排上；否则响过一次就永久沉默
+        schedule(app, prefs)
+        return pending.size
+    }
+
+    /** 设置页「现在提醒一次」：用来确认通知权限和渠道都是通的。 */
+    fun notifyNow(context: Context, pendingCount: Int): Boolean {
+        val app = context.applicationContext
+        if (!canPost(app)) return false
+        ensureChannel(app)
+        notifyPending(app, pendingCount, "")
+        return true
+    }
+
+    private fun notifyPending(context: Context, count: Int, preview: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_OPEN_CAPTURES, true)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            NOTIFY_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val text = if (preview.isBlank()) {
+            context.getString(R.string.remind_text_plain, count)
+        } else {
+            context.getString(R.string.remind_text_detail, preview, count)
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            .setContentTitle(context.getString(R.string.remind_title, count))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(NOTIFY_ID, notification) }
+    }
+}

@@ -208,10 +208,18 @@ private fun DrawerItem(
     }
 }
 
-/** 页面路由：主界面之外只有三个目的地，不值得上 Navigation 组件。 */
+/**
+ * 页面路由：主界面之外只有几个目的地，不值得上 Navigation 组件。
+ *
+ * v0.6 起报表与日历不再是底部导航的一等公民——它们从首页顶栏直接进。
+ * 这两个页面仍按自然月看事实（账期口径只属于首页与账期汇总），
+ * 所以入口放在首页右上角，语义上「看这个月的账」而不是「换个工作区」。
+ */
 sealed interface AppPage {
     data object Main : AppPage
     data object Ledger : AppPage
     data object Settings : AppPage
+    data object Report : AppPage
+    data object Calendar : AppPage
     data class Doc(val id: String) : AppPage
 }

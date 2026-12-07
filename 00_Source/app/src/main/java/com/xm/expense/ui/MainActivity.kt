@@ -22,8 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.DrawerValue
@@ -83,17 +82,33 @@ class MainActivity : ComponentActivity() {
     /** 每次回到前台 +1：驱动界面刷新权限状态和捕获列表。 */
     private val resumeTick = mutableStateOf(0)
 
+    /** 点提醒通知进来时要落到「待核对」页；用一次性标记，消费掉就复位。 */
+    private val wantCaptures = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        readIntent(intent)
         setContent {
             XMExpenseTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Palette.Paper
                 ) {
-                    AppRoot(resumeTick)
+                    AppRoot(resumeTick, wantCaptures)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readIntent(intent)
+    }
+
+    private fun readIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.xm.expense.util.CheckReminder.EXTRA_OPEN_CAPTURES, false) == true) {
+            wantCaptures.value = true
         }
     }
 
@@ -113,20 +128,26 @@ class MainActivity : ComponentActivity() {
 private const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
 
 @Composable
-fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { mutableStateOf(0) }) {
+fun AppRoot(
+    resumeTick: androidx.compose.runtime.MutableState<Int> = remember { mutableStateOf(0) },
+    wantCaptures: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) }
+) {
     val context = LocalContext.current
     val state = remember { AppState(context) }
     val scope = rememberCoroutineScope()
     val tick by resumeTick
+    val openCaptures by wantCaptures
 
     var tab by remember { mutableStateOf(0) }
     /**
-     * 二级页面。抽屉里的「我的账本」「设置·关于」「公告」都走这里，
-     * 不引入 Navigation 组件——只有 3 个目的地，多一个依赖不值。
+     * 二级页面。抽屉里的「我的账本」「设置·关于」「公告」，以及首页顶栏的
+     * 报表/日历，都走这里。不引入 Navigation 组件——目的地数量还没到需要它的程度。
      */
     var page by remember { mutableStateOf<AppPage>(AppPage.Main) }
     var showAddBill by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<BillDraft?>(null) }
+    /** 非空 = 正在修改这笔已记下的账单。 */
+    var editingBill by remember { mutableStateOf<com.xm.expense.domain.Bill?>(null) }
     var showNewPeriod by remember { mutableStateOf(false) }
     var showAddIntent by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -136,6 +157,15 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
 
     // 回到前台：从系统设置授权回来、后台捕获到新通知，都要能看到最新状态
     LaunchedEffect(tick) { state.refresh() }
+
+    // 从提醒通知点进来：直接落到底部导航的「待核对」
+    LaunchedEffect(openCaptures) {
+        if (!openCaptures) return@LaunchedEffect
+        page = AppPage.Main
+        showPeriodSummary = false
+        tab = 2
+        wantCaptures.value = false
+    }
 
     val localVersion = remember {
         runCatching {
@@ -210,11 +240,11 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
         }
     }
 
+    // 底部导航只留三格：报表和日历从首页顶栏进，不占常驻位置
     val navItems = listOf(
-        NavItem("首页", Icons.Outlined.Home, badge = state.pendingCaptures.size),
+        NavItem("首页", Icons.Outlined.Home),
         NavItem("流水", Icons.Outlined.ReceiptLong),
-        NavItem("报表", Icons.Outlined.BarChart),
-        NavItem("日历", Icons.Outlined.CalendarMonth)
+        NavItem("待核对", Icons.Outlined.FactCheck, badge = state.pendingCaptures.size)
     )
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -326,23 +356,52 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
                                 onAddBill = { showAddBill = true },
                                 onNewPeriod = { showNewPeriod = true },
                                 onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                                onOpenCalendar = { tab = 3 },
-                                onOpenReport = { tab = 2 },
-                                onConfirmCapture = { c ->
+                                onOpenCalendar = { page = AppPage.Calendar },
+                                onOpenReport = { page = AppPage.Report },
+                                onOpenCaptures = { tab = 2 },
+                                onEditBill = { editingBill = it }
+                            )
+                            1 -> FlowScreen(
+                                state = state,
+                                onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                                onEditBill = { editingBill = it }
+                            )
+                            else -> CapturesScreen(
+                                state = state,
+                                onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                                onConfirm = { c ->
                                     draft = BillDraft(
                                         amountYuan = Money.toPlain(c.amountCents),
-                                        note = listOf(c.source, c.merchant).filter { it.isNotBlank() }.joinToString(" · "),
+                                        note = listOf(c.source, c.merchant)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
                                         date = c.date,
                                         captureId = c.id,
-                                        type = if (c.kind == CaptureKind.INCOME) BillType.INCOME else BillType.EXPENSE
+                                        type = if (c.kind == CaptureKind.INCOME) BillType.INCOME
+                                        else BillType.EXPENSE,
+                                        // 来源先当默认标签：入账后还能改，
+                                        // 但用户搜「微信支付」时能立刻对上
+                                        tags = c.source
                                     )
-                                }
+                                },
+                                onOpenSettings = { page = AppPage.Settings },
+                                onMessage = { toast = it }
                             )
-                            1 -> FlowScreen(state, onBack = { tab = 0 })
-                            2 -> ReportScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
-                            else -> CalendarScreen(state, onBack = { tab = 0 }, onAddBill = { showAddBill = true })
                         }
                     }
+
+                    AppPage.Report -> ReportScreen(
+                        state = state,
+                        onBack = { page = AppPage.Main },
+                        onAddBill = { showAddBill = true }
+                    )
+
+                    AppPage.Calendar -> CalendarScreen(
+                        state = state,
+                        onBack = { page = AppPage.Main },
+                        onAddBill = { showAddBill = true },
+                        onEditBill = { editingBill = it }
+                    )
                 }
             }
 
@@ -362,6 +421,9 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
     if (showAddBill) AddBillDialog(state = state, onDismiss = { showAddBill = false })
     draft?.let { d ->
         AddBillDialog(state = state, onDismiss = { draft = null }, draft = d)
+    }
+    editingBill?.let { b ->
+        AddBillDialog(state = state, onDismiss = { editingBill = null }, editing = b)
     }
     if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
     if (showAddIntent) AddIntentDialog(state) { showAddIntent = false }

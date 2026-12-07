@@ -24,6 +24,7 @@ import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Repayment
 import com.xm.expense.domain.RuleDirection
 import com.xm.expense.domain.SettleStatus
+import com.xm.expense.domain.Tags
 import java.util.UUID
 
 /** 账本读写：全部走本地 SQLite，无网络。 */
@@ -164,6 +165,7 @@ class Repository(context: Context) {
         needType: NeedType,
         pool: Pool,
         note: String = "",
+        tags: String = "",
         isBreach: Boolean = false,
         breachReason: String = "",
         type: BillType = BillType.EXPENSE,
@@ -189,6 +191,7 @@ class Repository(context: Context) {
             needType = needType,
             pool = pool,
             note = note,
+            tags = Tags.normalize(tags),
             isBreach = isBreach,
             breachReason = breachReason,
             imported = imported,
@@ -269,6 +272,7 @@ class Repository(context: Context) {
         put("need_type", b.needType.name)
         put("pool", b.pool.name)
         put("note", b.note)
+        put("tags", Tags.normalize(b.tags))
         put("is_breach", if (b.isBreach) 1 else 0)
         put("breach_reason", b.breachReason)
         put("imported", if (b.imported) 1 else 0)
@@ -302,6 +306,8 @@ class Repository(context: Context) {
             Pool.valueOf(c.getString(c.getColumnIndexOrThrow("pool")))
         }.getOrDefault(Pool.BASE),
         note = c.getString(c.getColumnIndexOrThrow("note")) ?: "",
+        // 同 imported：老库升级失败时这列可能不存在，读不到就当没有标签
+        tags = c.str("tags"),
         isBreach = c.getInt(c.getColumnIndexOrThrow("is_breach")) == 1,
         breachReason = c.getString(c.getColumnIndexOrThrow("breach_reason")) ?: "",
         // 老库升级失败时这一列可能不存在，读不到就按「非导入」处理，绝不崩

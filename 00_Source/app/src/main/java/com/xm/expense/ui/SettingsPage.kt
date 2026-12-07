@@ -126,6 +126,9 @@ fun SettingsPage(
             // ---------- 通知记账 ----------
             CapturePanel(state = state, onMessage = onMessage)
 
+            // ---------- 每日核对提醒 ----------
+            ReminderPanel(state = state, onMessage = onMessage)
+
             // ---------- 数据 ----------
             BrutalCard {
                 Text("离线导出 / 导入", style = LabelStyle, color = Palette.Muted)

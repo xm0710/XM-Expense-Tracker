@@ -117,6 +117,17 @@ data class Bill(
     /** 实际从哪个池扣 */
     val pool: Pool = Pool.BASE,
     val note: String = "",
+    /**
+     * 自定义标签，逗号分隔（如 `请客,可报销`）。
+     *
+     * 为什么不用一张 bill_tags 关联表：标签是**贴着这一笔的备注**，
+     * 不是需要跨账单聚合的实体——用不上联表查询、也用不上标签自己的属性。
+     * 一个字段就够，且升级迁移只是加一列，不会碰到历史数据。
+     *
+     * 存归一化之后的形态（见 [Tags.normalize]）：去空格、去重、限量，
+     * 保证「请客」「请客 」不会变成两个标签。
+     */
+    val tags: String = "",
     /** 是否为「打破预算事件」：非刚需击穿预算时自动打标 */
     val isBreach: Boolean = false,
     val breachReason: String = "",
@@ -179,6 +190,51 @@ object ExcludeReasons {
     const val ONE_OFF = "一次性支出"
 
     val ALL = listOf(REIMBURSED, PENDING_REIMBURSE, PAID_BY_OTHER, ONE_OFF)
+}
+
+/**
+ * 账单标签的解析与归一化。
+ *
+ * 输入来源有两个：用户手打（可能带空格、全角逗号、顿号、井号），
+ * 以及点「常用标签」芯片（会把已有标签塞回来）。两条路都进这里，
+ * 落库的永远是同一种形态，否则屏幕上会出现 `请客`、`请客 `、`#请客` 三种写法。
+ */
+object Tags {
+
+    /** 单个标签最长字符数。再长就不是标签，是备注了。 */
+    const val MAX_LEN = 12
+
+    /** 一笔账单最多挂几个标签。超过就是没重点，反而搜不出来。 */
+    const val MAX_COUNT = 6
+
+    private val SEPARATORS = Regex("""[,，、;；\s#]+""")
+
+    /** 拆分 + 去空 + 截断 + 去重（保持输入顺序）。 */
+    fun list(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (part in raw.split(SEPARATORS)) {
+            val t = part.trim().take(MAX_LEN)
+            if (t.isNotEmpty()) out += t
+            if (out.size >= MAX_COUNT) break
+        }
+        return out.toList()
+    }
+
+    /** 落库形态：`,` 连接。空输入 → 空串（不是空白字符串）。 */
+    fun normalize(raw: String): String = list(raw).joinToString(",")
+
+    /** 展示形态：带 # 前缀，用空格隔开。 */
+    fun display(raw: String): String = list(raw).joinToString(" ") { "#$it" }
+
+    /** 点一下芯片：已有就删掉，没有就加上（受 [MAX_COUNT] 限制）。 */
+    fun toggle(raw: String, tag: String): String {
+        val t = tag.trim().take(MAX_LEN)
+        if (t.isEmpty()) return normalize(raw)
+        val cur = list(raw).toMutableList()
+        if (!cur.remove(t) && cur.size < MAX_COUNT) cur += t
+        return cur.joinToString(",")
+    }
 }
 
 /** 账户类型：资产（余额、银行卡）/ 负债（花呗、白条、信用卡）。 */

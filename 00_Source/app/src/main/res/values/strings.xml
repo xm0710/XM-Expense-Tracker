@@ -22,4 +22,11 @@
     <string name="update_failed_bad_url">该版本没有可下载的安装包</string>
     <string name="update_invalid">安装包校验未通过，已丢弃</string>
     <string name="update_pick_read_failed">读取所选文件失败</string>
+
+    <!-- 每日核对提醒 -->
+    <string name="remind_channel">核对提醒</string>
+    <string name="remind_channel_desc">每天到点提醒你核对捕获到的支付记录。没有待核对记录时不会打扰。</string>
+    <string name="remind_title">有 %1$d 笔待核对</string>
+    <string name="remind_text_plain">捕获到的支付还没确认，点一下核对</string>
+    <string name="remind_text_detail">%1$s 等 %2$d 笔，点一下核对</string>
 </resources>

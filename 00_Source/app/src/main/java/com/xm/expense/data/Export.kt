@@ -59,6 +59,7 @@ object Export {
             sb.append("\"needType\":\"").append(b.needType.name).append("\",")
             sb.append("\"pool\":\"").append(b.pool.name).append("\",")
             sb.append("\"note\":\"").append(esc(b.note)).append("\",")
+            sb.append("\"tags\":\"").append(esc(b.tags)).append("\",")
             sb.append("\"isBreach\":").append(b.isBreach).append(",")
             sb.append("\"breachReason\":\"").append(esc(b.breachReason)).append("\"")
             sb.append("}")
@@ -91,7 +92,7 @@ object Export {
         val nameOf = periods.associate { it.id to it.name }
         val sb = StringBuilder()
         sb.append('\uFEFF')
-        sb.append("账期,日期,分类,金额(元),刚需/弹性,扣款池,是否破防,破防原因,备注\n")
+        sb.append("账期,日期,分类,金额(元),刚需/弹性,扣款池,是否破防,破防原因,备注,标签\n")
         for (b in bills) {
             sb.append(csv(nameOf[b.periodId] ?: "")).append(',')
             sb.append(b.date).append(',')
@@ -101,7 +102,8 @@ object Export {
             sb.append(poolLabel(b.pool.name)).append(',')
             sb.append(if (b.isBreach) "是" else "否").append(',')
             sb.append(csv(b.breachReason)).append(',')
-            sb.append(csv(b.note)).append('\n')
+            sb.append(csv(b.note)).append(',')
+            sb.append(csv(b.tags)).append('\n')
         }
         return sb.toString()
     }

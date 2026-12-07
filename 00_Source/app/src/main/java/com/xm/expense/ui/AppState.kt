@@ -31,7 +31,9 @@ import com.xm.expense.domain.PeriodNaming
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Repayment
+import com.xm.expense.domain.Tags
 import com.xm.expense.util.A11yAccess
+import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.NotificationAccess
 
 /**
@@ -81,6 +83,13 @@ class AppState(context: Context) {
         private set
     /** 无障碍服务是否已在系统里启用；回到前台时刷新。 */
     var a11yGranted by mutableStateOf(false)
+        private set
+    /** 每日核对提醒：开关与时刻。改完立刻重排闹钟。 */
+    var remindEnabled by mutableStateOf(false)
+        private set
+    var remindHour by mutableStateOf(com.xm.expense.domain.ReminderPlan.DEFAULT_HOUR)
+        private set
+    var remindMinute by mutableStateOf(com.xm.expense.domain.ReminderPlan.DEFAULT_MINUTE)
         private set
     var snapshot by mutableStateOf<Budget.Snapshot?>(null)
         private set
@@ -168,6 +177,9 @@ class AppState(context: Context) {
             ?: emptyList()
         captureGranted = NotificationAccess.isGranted(appContext)
         a11yGranted = A11yAccess.isGranted(appContext)
+        remindEnabled = prefs.remindEnabled
+        remindHour = prefs.remindHour
+        remindMinute = prefs.remindMinute
         snapshot = cur?.let { runCatching { Budget.snapshot(it, bills, today) }.getOrNull() }
         overrunDays = cur?.let {
             runCatching { Budget.consecutiveOverrunDays(it, bills, today) }.getOrDefault(0)
@@ -310,7 +322,8 @@ class AppState(context: Context) {
         date: String,
         note: String,
         forceFromBase: Boolean,
-        type: BillType = BillType.EXPENSE
+        type: BillType = BillType.EXPENSE,
+        tags: String = ""
     ): String? {
         if (amountCents <= 0L) return "金额必须大于 0"
         if (!runCatching { Dates.parse(date) }.isSuccess) return "日期格式不对，应为 yyyy-MM-dd"
@@ -325,6 +338,7 @@ class AppState(context: Context) {
                 needType = NeedType.NEED,
                 pool = Pool.BASE,
                 note = note,
+                tags = tags,
                 isBreach = false,
                 breachReason = "",
                 type = BillType.INCOME
@@ -358,12 +372,120 @@ class AppState(context: Context) {
             needType = needType,
             pool = pool,
             note = note,
+            tags = tags,
             isBreach = breach,
             breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
         )
         refresh()
         return null
     }
+
+    /**
+     * 改一笔已经记下的账单。
+     *
+     * 为什么不能简单地 update 一下就完：金额、分类、刚需/弹性、日期都直接决定
+     * **从哪个池扣多少**。改了金额不重算，预算快照就还是旧的；把「弹性」改成「刚需」
+     * 不重算，这笔会一直挂在弹性池里，日均永远差一截。
+     * 所以这里按和新增完全相同的规则重算 pool 与破防，再写库。
+     *
+     * 日期只允许在本账单所属账期内移动（跨账期等于换了一笔预算，
+     * 应当删掉重记）；收入没有这个限制，因为它不参与三池。
+     *
+     * @return 失败原因；null = 成功
+     */
+    fun updateBill(
+        id: String,
+        amountCents: Long,
+        categoryId: String,
+        needType: NeedType,
+        date: String,
+        note: String,
+        tags: String,
+        forceFromBase: Boolean = false
+    ): String? {
+        val old = allBills.firstOrNull { it.id == id } ?: return "这笔账单已经不在了"
+        if (amountCents <= 0L) return "金额必须大于 0"
+        if (!Dates.isValid(date)) return "日期格式不对，应为 yyyy-MM-dd"
+        val isIncome = old.type == BillType.INCOME
+
+        // 收入：跟着日期换账期，不涉及池
+        if (isIncome) {
+            val host = periodCovering(date) ?: period ?: return "先创建一个账期"
+            repo.updateBill(
+                old.copy(
+                    periodId = host.id,
+                    date = date,
+                    amountCents = amountCents,
+                    categoryId = categoryId,
+                    needType = NeedType.NEED,
+                    pool = Pool.BASE,
+                    note = note,
+                    tags = Tags.normalize(tags),
+                    isBreach = false,
+                    breachReason = "",
+                    periodMismatch = false
+                )
+            )
+            refresh()
+            return null
+        }
+
+        val host = periods.firstOrNull { it.id == old.periodId } ?: return "找不到这笔账单所属的账期"
+        if (date < host.startDate || date > host.endDate) {
+            return "日期必须落在账期内（${host.startDate} ~ ${host.endDate}）"
+        }
+
+        // 重算必须把这笔自己先摘掉，否则「改小金额」也会被判成又一次破防
+        val siblings = runCatching { repo.bills(host.id) }
+            .getOrDefault(emptyList())
+            .filter { it.id != id && !it.imported && !it.excludedFromPeriod }
+        val snap = Budget.snapshot(host, siblings, today)
+        val flexBefore = snap.flex.remaining
+
+        val pool = when {
+            needType == NeedType.NEED -> Pool.BASE
+            forceFromBase -> Pool.BASE
+            else -> Pool.FLEX
+        }
+        val draft = Bill(
+            id = old.id,
+            periodId = host.id,
+            date = date,
+            amountCents = amountCents,
+            categoryId = categoryId,
+            needType = needType,
+            pool = pool
+        )
+        // 导入的历史账单不参与预算，改了也不该凭空变成破防
+        val breach = !old.imported && !old.excludedFromPeriod &&
+            Alerts.isBreach(draft, snap, flexBefore)
+
+        repo.updateBill(
+            old.copy(
+                date = date,
+                amountCents = amountCents,
+                categoryId = categoryId,
+                needType = needType,
+                pool = pool,
+                note = note,
+                tags = Tags.normalize(tags),
+                isBreach = breach,
+                breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
+            )
+        )
+        refresh()
+        return null
+    }
+
+    /** 历史用过的标签，按出现次数排序——编辑弹窗的「常用」芯片就用它。 */
+    fun allTags(): List<String> = allBills
+        .flatMap { Tags.list(it.tags) }
+        .groupingBy { it }
+        .eachCount()
+        .entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+        .map { it.key }
+        .take(12)
 
     fun deleteBill(id: String) {
         repo.deleteBill(id)
@@ -382,6 +504,28 @@ class AppState(context: Context) {
         refresh()
     }
 
+    // ---------------- 每日核对提醒 ----------------
+
+    /** 开关 + 立刻重排闹钟。关掉时连已弹出的提醒一起撤掉。 */
+    fun setReminderEnabled(enabled: Boolean) {
+        prefs.remindEnabled = enabled
+        if (enabled) CheckReminder.schedule(appContext, prefs) else CheckReminder.cancel(appContext)
+        refresh()
+    }
+
+    fun setReminderTime(hour: Int, minute: Int) {
+        prefs.remindHour = hour
+        prefs.remindMinute = minute
+        if (prefs.remindEnabled) CheckReminder.schedule(appContext, prefs)
+        refresh()
+    }
+
+    /** 设置页「现在提醒一次」：验证通知权限与渠道是否通。 */
+    fun remindNow(): Boolean = CheckReminder.notifyNow(appContext, pendingCaptures.size)
+
+    fun reminderLabel(): String =
+        com.xm.expense.domain.ReminderPlan.label(remindHour, remindMinute)
+
     /**
      * 确认一条捕获记录 → 转成账单。
      *
@@ -396,9 +540,10 @@ class AppState(context: Context) {
         date: String,
         note: String,
         forceFromBase: Boolean,
-        type: BillType = BillType.EXPENSE
+        type: BillType = BillType.EXPENSE,
+        tags: String = ""
     ): String? {
-        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase, type)
+        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase, type, tags)
         if (err != null) return err
         repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)
         refresh()
