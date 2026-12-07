@@ -26,10 +26,10 @@ import com.xm.expense.ui.MainActivity
  * 总开关是 Prefs.budgetIslandEnabled（【预算提醒上岛】），独立于底线保护开关。
  * 关闭时不推送任何通知，仅内部记录（账本本身就是记录）。
  *
- * 降级：FocusNotification.attach 是尽力而为——没有超级岛权限的机型
- * 不上参数、通知照常以普通通知弹出；焦点权限缺失也绝不吞通知
- * （filterWhenNoPermission = false 是硬约定）。POST_NOTIFICATIONS
- * 运行时权限没给时直接不推（系统会拦，我们也不硬试）。
+ * 上岛：v0.12.1 起本 App 只发标准安卓通知，不塞任何 miui.focus.param。
+ * 上岛完全交给用户手机上可能装着的 HyperIsland 之类增强模块；没装就普通通知照常弹。
+ * （v0.12 自己塞参数导致鉴权失败、通知被吞成轻提示，详见 FocusNotification 注释。）
+ * POST_NOTIFICATIONS 运行时权限没给时直接不推（系统会拦，我们也不硬试）。
  *
  * 所有系统调用都包 runCatching：通知失败绝不能影响记账本身。
  */
@@ -128,18 +128,10 @@ object BudgetIsland {
                 )
                 .setContentIntent(pi)
                 .setAutoCancel(true)
+            // 只发干净的标准通知：上岛交给用户手机上可能装着的 HyperIsland 之类的模块。
+            // v0.12 曾在这里塞 miui.focus.param，结果个人包鉴权失败把通知吞成轻提示——
+            // 详见 FocusNotification 类注释，别再加回来。
             val notification: Notification = builder.build()
-
-            // 澎湃 OS 上顺手上岛；不支持的机型这里什么都不做，通知照旧
-            if (Prefs(app).islandEnabled) {
-                FocusNotification.attach(
-                    app,
-                    notification,
-                    title = title,
-                    content = listOf(text, riskText).filter { it.isNotBlank() }.joinToString(" · "),
-                    ticker = title
-                )
-            }
 
             val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIFY_ID, notification)

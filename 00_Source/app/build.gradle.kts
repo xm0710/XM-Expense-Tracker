@@ -31,8 +31,10 @@ android {
         //       （收支入账推一次超级岛/普通通知，触线标风险，无常驻告警）；DB v11 重写帮助
         // v0.12：交互与视觉修复——超级岛参数结构修正（真能上岛）+ 返回栈（不再一键回桌面）
         //       + 账期日历跨月滚动 + 热力图 + 折线/饼图进入动效；DB 无结构变更（沿用 v11）
-        versionCode = 15
-        versionName = "0.12"
+        // v0.12.1：通知回退——移除 miui.focus.param 改发标准通知，上岛交给用户侧 HyperIsland
+        //       模块；不含 v0.13 视觉改动。DB 无结构变更（沿用 v11）。
+        versionCode = 16
+        versionName = "0.12.1"
     }
 
     testOptions {

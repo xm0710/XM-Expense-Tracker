@@ -531,45 +531,45 @@ class GuardTest {
     }
 
     @Test
-    fun `收支岛与核对岛的默认开关都必须是开的`() {
-        // 两道开关任一默认关都会让「收支/核对上岛」开箱即失效：
-        //  budgetIslandEnabled 默认关 → 收支压根不推通知；
-        //  islandEnabled 默认关 → 通知不挂岛参数。
-        // v0.12 起两者都必须默认开（用户可在设置页关）。
+    fun `收支提醒总开关必须默认开`() {
+        // budgetIslandEnabled 现在语义是「收支提醒推送总开关」——默认关开箱就没提醒。
+        // islandEnabled 是遗留开关（v0.12.1 起不再影响通知），仅保留设置页兼容，不再断言。
         val prefs = src("data/Prefs.kt")
         assertTrue(
-            "预算提醒上岛必须默认开",
+            "预算提醒必须默认开",
             prefs.contains("getBoolean(\"budget_island_enabled\", true)")
         )
-        assertTrue(
-            "超级岛适配必须默认开",
-            prefs.contains("getBoolean(\"island_enabled\", true)")
-        )
     }
 
     @Test
-    fun `记账岛与核对岛的岛参数必须填真实内容`() {
-        // 空对象区域 + baseInfo.type=2 导致上版收支/核对都拉不起岛。
-        // 这里守的是 FocusNotification 的实现约定，FocusNotificationTest 守参数值本身。
+    fun `记账与核对通知绝不许塞岛参数`() {
+        // v0.12 事故：给通知塞 miui.focus.param → 个人包鉴权失败 → 通知被吞成轻提示，
+        // 用户既上不了岛也收不到普通通知。上岛改由用户侧 LSPosed/HyperIsland 模块接管。
+        // 这条守卫防止以后谁「好心」把 attach 调用加回来。
         val f = src("util/FocusNotification.kt")
-        assertTrue("大岛必须构造 textInfo", f.contains("\"textInfo\""))
-        assertTrue("attach 不许再用 isSupported 当门禁把自己挡掉",
-            !f.substring(f.indexOf("fun attach(")).contains("if (!isSupported(context)) return false"))
+        val attachBody = f.substring(f.indexOf("fun attach("))
+        assertTrue("attach 必须是 no-op：直接返回 false", attachBody.contains("): Boolean = false"))
+        assertTrue("attach 不许碰 notification.extras", !attachBody.contains("putString"))
+
+        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt")) {
+            val body = src(file)
+            // 允许出现「别加回来」的注释，但不允许真实调用
+            val codeOnly = body.lines().filter { !it.trim().startsWith("*") && !it.trim().startsWith("//") }.joinToString("\n")
+            assertTrue(
+                "$file 不许调用 FocusNotification.attach",
+                !codeOnly.contains("FocusNotification.attach")
+            )
+        }
     }
 
     @Test
-    fun `聚焦通知不许把提醒静默丢掉`() {
-        // filterWhenNoPermission=true 时，没开焦点权限的用户会彻底收不到提醒——
-        // 那比「没有岛」严重得多。这条守的是「失败也只能降级」。
-        val f = src("util/FocusNotification.kt")
-        assertTrue("键名必须是 miui.focus.param", f.contains("\"miui.focus.param\""))
-        assertTrue(
-            "必须显式写 false",
-            f.contains("""put("filterWhenNoPermission", false)""")
-        )
-        // 调用侧必须包在容错里，且要在通知已 build 之后才挂参数
-        val reminder = src("util/CheckReminder.kt")
-        assertTrue("提醒必须挂岛参数", reminder.contains("FocusNotification.attach"))
-        assertTrue("attach 必须在 build() 之后", reminder.indexOf("FocusNotification.attach") > reminder.indexOf(".build()"))
+    fun `提醒通知必须是干净的标准通知`() {
+        // 两个提醒渠道都用 NotificationCompat.Builder 正常 build + notify，
+        // 不靠任何厂商私有 extra 才能投递——这是「通知一定能弹」的底线。
+        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt")) {
+            val body = src(file)
+            assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
+            assertTrue("$file 必须调用 notify 投递", body.contains("notify("))
+        }
     }
 }

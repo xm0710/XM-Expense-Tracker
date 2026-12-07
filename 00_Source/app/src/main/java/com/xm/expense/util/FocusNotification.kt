@@ -7,143 +7,91 @@ import android.provider.Settings
 import org.json.JSONObject
 
 /**
- * 小米超级岛 / 焦点通知的「尽力适配」。
+ * 小米超级岛适配——v0.12.1 **主动停用**。
  *
- * 接入方式（澎湃 OS 官方口径）：**还是普通通知**，只是在 extras 里多塞一个
- * `miui.focus.param`，值是 JSON 字符串；系统认得就把它渲染到焦点通知/超级岛，
- * 不认得就当普通通知——所以这条路不改变通知的任何原有行为。
+ * ## 为什么停用（事故复盘）
  *
- * 三条保命约定：
- *  1. `filterWhenNoPermission = false`：焦点权限没开、或者系统不认，
- *     通知**照常显示**，只是不上岛。绝不允许因为它变成一个静默丢失的提醒。
- *  2. 协议版本探测不到（`notification_focus_protocol` 为 0）就不塞参数，
- *     少一层可能会被系统解析器抱怨的输入。
- *  3. 所有调用包在 runCatching 里：第三方 ROM 的 extras 解析什么都可能干得出来，
- *     最坏情况也只是「没有岛」，不能是「通知崩了」。
+ * v0.12 曾在这里给通知塞 `miui.focus.param` 想让 App 自己上岛。真机结果是灾难：
+ * 用户装了 LSPosed + HyperCeiler + HyperIsland（抖音「不用开发者账号上岛」教程那套），
+ * 模块靠**接管标准安卓通知**来上岛。我们这条被塞了参数的通知，系统先当焦点通知解析，
+ * 但个人包没有在小米开放平台开通「超级岛」服务、没有 APP_ID，鉴权失败（`onAuthFailed`
+ * / scope mismatch），最后既没上岛、普通通知也被吞成一个「轻提示」——用户彻底收不到提醒。
  *
- * ⚠️ 已知边界：官方接入流程还要求向小米提报场景、审核后灰度（7~15 天）。
- * 未提报的包在部分版本上可能不出岛，但通知本身不受影响；
- * `bigIslandArea` / `smallIslandArea` 这里刻意留空对象——模板字段各版本有差异，
- * 猜错的模板会让整条通知被丢弃，而空模板最多是「岛上是空白」。
+ * 官方接入文档也确认：客户端上岛虽只是塞一个 extra，但**必须平台审核开通服务 + 配
+ * APP_ID 鉴权**，个人小应用走不通；没有开发者账号的现实方案就是用户侧那套 LSPosed 模块。
+ *
+ * ## 现在的约定
+ *
+ * App **只发干净的标准安卓通知**（NotificationCompat + 普通渠道），把上岛完全交给
+ * 用户手机上可能装着的 HyperIsland 之类的模块。模块识别标准通知 → 正常上岛；
+ * 没装模块 → 普通通知照常弹。两条路都不再被我们自己的参数干扰。
+ *
+ * [attach] 保留为 no-op（永远返回 false、不碰 notification），这样两个调用点
+ * 和设置页文案不用大改；[buildPayload] 留作将来真去平台开通时的参考实现，但**不许调用**。
+ * 守卫测试守的就是「调用点不能真的挂参数」。
  */
 object FocusNotification {
 
-    /** 小米认的 extras 键。 */
+    /** 小米焦点通知的 extras 键。留着做文档与守卫锚点，运行时不再使用。 */
     const val EXTRA_KEY = "miui.focus.param"
 
-    /** 系统属性：有没有岛这个形态。 */
-    private const val PROP_ISLAND = "persist.sys.feature.island"
-
-    /** Settings.System 里的焦点通知协议版本：0=无，1=OS1，2=OS2，3=OS3（支持岛）。 */
     private const val KEY_FOCUS_PROTOCOL = "notification_focus_protocol"
-
-    /** 业务场景标识：只用于小米侧统计，随便但必须非空。 */
     private const val BUSINESS = "expense_tracker"
 
-    /** 判断这台机器是不是有焦点通知能力（不判断是否支持岛，两者都能用）。 */
-    fun isSupported(context: Context): Boolean {
-        val protocol = runCatching {
-            Settings.System.getInt(context.contentResolver, KEY_FOCUS_PROTOCOL, 0)
-        }.getOrDefault(0)
-        if (protocol <= 0) return false
-        // 有协议就说明是澎湃 OS；岛是 OS3 才有的形态，这里只用来给设置页显示
-        return true
-    }
+    /** 系统有没有焦点通知能力（只用于设置页展示，不参与是否挂参数）。 */
+    fun isSupported(context: Context): Boolean = runCatching {
+        Settings.System.getInt(context.contentResolver, KEY_FOCUS_PROTOCOL, 0) > 0
+    }.getOrDefault(false)
 
-    /** OS3 才有「岛」形态；OS2 只有焦点通知。 */
+    /** OS3 才有「岛」形态；OS2 只有焦点通知。同样只用于展示。 */
     fun hasIsland(context: Context): Boolean = runCatching {
-        if (!isSupported(context)) return false
-        val protocol = Settings.System.getInt(context.contentResolver, KEY_FOCUS_PROTOCOL, 0)
-        protocol >= 3
+        Settings.System.getInt(context.contentResolver, KEY_FOCUS_PROTOCOL, 0) >= 3
     }.getOrDefault(false)
 
     /**
-     * 构造岛参数 JSON。
+     * 参考实现：platform param_v2 payload。
      *
-     * 字段依据澎湃 OS 开发者平台《开发指南》(pId=2131) 与《超级岛模板库》，
-     * 并参考了真机验证过的开源接入：
-     *  - `bigIslandArea` / `smallIslandArea` **不能是空对象**。空对象在部分版本上
-     *    会被判为「该区域无内容」，整条参数退化成普通通知——这就是之前收支/核对
-     *    都上不了岛的直接原因。这里用纯文本组件 `textInfo` 把标题和正文填进两个区域。
-     *  - `baseInfo.type = 1`（文本组件 1：title + content 一行），不是 2。
-     *  - `filterWhenNoPermission = false`：没权限/不认识的机型上通知照常显示。
-     *  - `timeout = -1` / `islandTimeout = 8`：一次提醒，8 秒后自动收，不常驻。
+     * ⚠️ 不要调用它。真正上岛需要小米开放平台开通服务 + APP_ID 鉴权（见类注释）；
+     * 在个人包上挂出去会让通知被吞成轻提示。保留仅为将来走正规接入时的起点。
      */
     fun buildPayload(title: String, content: String, ticker: String): String = JSONObject().apply {
-        put(
-            "param_v2",
-            JSONObject().apply {
-                put("business", BUSINESS)
-                put("protocol", 1)
-                put("updatable", true)
-                put("enableFloat", true)
-                put("islandFirstFloat", true)
-                // 一次提醒：几秒后自动收，别在岛上挂一整天
-                put("timeout", -1)
-                // 关键：没权限/不认识的机型上，通知照常显示，只是不上岛
-                put("filterWhenNoPermission", false)
-                put("ticker", ticker)
-                put("aodTitle", title)
-                put(
-                    "param_island",
-                    JSONObject().apply {
-                        put("islandProperty", 1)
-                        put("islandTimeout", 8)
-                        put("highlightColor", "#E5653A")
-                        // 大岛：纯文本组件，A 区标题、正文；B 区正文
-                        put(
-                            "bigIslandArea",
-                            JSONObject().apply {
-                                put(
-                                    "textInfo",
-                                    JSONObject().apply {
-                                        put("title", title)
-                                        put("content", content)
-                                        put("showHighlightColor", true)
-                                    }
-                                )
-                            }
-                        )
-                        // 小岛（摘要态）：同样用文本，保证两个区域都有真实内容
-                        put(
-                            "smallIslandArea",
-                            JSONObject().apply {
-                                put(
-                                    "textInfo",
-                                    JSONObject().apply {
-                                        put("title", title)
-                                        put("content", content)
-                                    }
-                                )
-                            }
-                        )
-                    }
-                )
-                put(
-                    "baseInfo",
-                    JSONObject().apply {
-                        put("type", 1)
+        put("param_v2", JSONObject().apply {
+            put("business", BUSINESS)
+            put("protocol", 1)
+            put("timeout", -1)
+            put("filterWhenNoPermission", false)
+            put("ticker", ticker)
+            put("aodTitle", title)
+            put("param_island", JSONObject().apply {
+                put("islandProperty", 1)
+                put("bigIslandArea", JSONObject().apply {
+                    put("textInfo", JSONObject().apply {
                         put("title", title)
                         put("content", content)
-                        put("colorTitle", "#E5653A")
-                    }
-                )
-            }
-        )
+                        put("showHighlightColor", true)
+                    })
+                })
+                put("smallIslandArea", JSONObject().apply {
+                    put("textInfo", JSONObject().apply {
+                        put("title", title)
+                        put("content", content)
+                    })
+                })
+            })
+            put("baseInfo", JSONObject().apply {
+                put("type", 1)
+                put("title", title)
+                put("content", content)
+                put("colorTitle", "#E5653A")
+            })
+        })
     }.toString()
 
     /**
-     * 把岛参数挂到通知上。返回 true = 已挂上（不代表一定出岛）。
+     * v0.12.1 起是 no-op：绝不往通知上挂任何岛参数。
      *
-     * ⚠️ 不要在这里用 [isSupported] 当门禁。真机上岛失败查下来，往往就是
-     * `notification_focus_protocol` 这个属性在部分 ROM / 版本上读不到（返回 0），
-     * 于是我们主动放弃挂参数——本来能出岛的机型也被自己挡掉了。
-     * 既然 payload 里已经写了 `filterWhenNoPermission = false`，挂上去最坏也只是
-     * 「系统不认 → 普通通知照常弹」，没有副作用。所以：探测只用于设置页展示，
-     * 挂参数一律尽力而为。
-     *
-     * 失败一律吞掉：这条通知的价值在于「提醒用户核对」，
-     * 上不上岛只是锦上添花，绝不能因为挂参数失败把通知本身弄没。
+     * 签名不变是为了不惊动调用点；返回值 false 表示「没有挂」。两个调用点保留这个调用
+     * 只是为了语义位置（build 之后、notify 之前），守卫测试会确认它 never 真的塞 extra。
      */
     fun attach(
         context: Context,
@@ -151,18 +99,9 @@ object FocusNotification {
         title: String,
         content: String,
         ticker: String
-    ): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
-        return runCatching {
-            notification.extras.putString(EXTRA_KEY, buildPayload(title, content, ticker))
-            true
-        }.getOrDefault(false)
-    }
+    ): Boolean = false
 
-    /** 设置页要展示的一句话，说明这台机器会不会出岛。 */
-    fun describe(context: Context): String = when {
-        !isSupported(context) -> "这台手机没有小米焦点通知能力，提醒会走普通通知。"
-        hasIsland(context) -> "检测到澎湃 OS 超级岛，提醒会以「岛」的形式出现。"
-        else -> "检测到澎湃 OS 焦点通知，提醒会出现在状态栏/锁屏上。"
-    }
+    /** 设置页文案：不再宣称 App 自己会上岛，说明白实际行为。 */
+    fun describe(context: Context): String =
+        "记账提醒发标准通知。若你装了超级岛增强模块（如 HyperIsland），通知会自动上岛；否则照常弹通知。"
 }

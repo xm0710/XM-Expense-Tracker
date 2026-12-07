@@ -174,6 +174,8 @@ object CheckReminder {
         } else {
             context.getString(R.string.remind_text_detail, preview, count)
         }
+        // 只发干净的标准通知：上岛交给用户手机上可能装着的 HyperIsland 之类的模块。
+        // v0.12 曾在这里塞 miui.focus.param，鉴权失败会把通知吞成轻提示——别再加回来。
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_recent_history)
             .setContentTitle(context.getString(R.string.remind_title, count))
@@ -182,16 +184,6 @@ object CheckReminder {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        // 澎湃 OS 上顺手上个岛；不支持的机型这里什么都不做，通知照旧
-        if (Prefs(context).islandEnabled) {
-            FocusNotification.attach(
-                context,
-                notification,
-                title = context.getString(R.string.remind_title, count),
-                content = text,
-                ticker = context.getString(R.string.remind_title, count)
-            )
-        }
         runCatching { nm.notify(NOTIFY_ID, notification) }
     }
 }

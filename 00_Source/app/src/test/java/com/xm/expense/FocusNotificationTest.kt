@@ -13,11 +13,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * 超级岛 / 焦点通知的参数构造。
+ * 超级岛 / 焦点通知 payload 的**参考实现**参数构造测试。
  *
- * 真机能不能出岛测不了，但**参数本身**必须对：
- * 小米的解析器看到结构不对会直接丢掉这条通知——那就不只是「没有岛」，
- * 而是「提醒没了」。所以这里逐条钉住那几个会决定「丢还是不丢」的字段。
+ * v0.12.1 起 App 不再往通知挂岛参数（上岛交给用户侧 LSPosed/HyperIsland 模块），
+ * buildPayload 只留作将来走小米平台正规接入时的起点。这组测试继续钉住参数结构，
+ * 保证那份参考实现是完整正确的；运行时行为由 GuardTest「不许塞岛参数」那条守。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
