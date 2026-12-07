@@ -36,8 +36,14 @@ class PaymentNotificationListener : NotificationListenerService() {
 
         val extras = notification.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        val parsed = NotificationParser.parse(target.packageName, title, text) ?: return
+        // 正文可能藏在三处：折叠态 TEXT、展开态 BIG_TEXT、状态栏 ticker。
+        // 有些 ROM 只填 ticker（尤其锁屏时），只看 EXTRA_TEXT 会整条漏掉。
+        val body = listOf(
+            extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(),
+            extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty(),
+            notification.tickerText?.toString().orEmpty()
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        val parsed = NotificationParser.parse(target.packageName, title, body) ?: return
 
         val capturedAt = target.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
         val capture = Capture(

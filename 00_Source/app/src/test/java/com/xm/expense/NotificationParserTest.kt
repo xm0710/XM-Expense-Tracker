@@ -113,4 +113,43 @@ class NotificationParserTest {
             packages
         )
     }
+
+    // ---------------- 补强：整数金额 / 红包 / 提现 ----------------
+
+    @Test
+    fun `支付宝整数金额的通知能捕到`() {
+        // 「你有一笔 12 元的支出」：没有小圆点、没有 ¥ 符号。
+        // 早先金额正则要求必须带 .xx，这类通知一笔都捕不到。
+        val r = NotificationParser.parse(alipay, "支付宝", "你有一笔12元的支出")
+        assertEquals(CaptureKind.EXPENSE, r?.kind)
+        assertEquals(1200L, r?.amountCents)
+    }
+
+    @Test
+    fun `收到红包算收入`() {
+        // 措辞是「你领取了 XX 的红包」，中间隔着人名，「收到红包」连写匹配不上
+        val r = NotificationParser.parse(wechat, "微信支付", "你领取了小明的红包 ¥5.00")
+        assertEquals(CaptureKind.INCOME, r?.kind)
+        assertEquals(500L, r?.amountCents)
+    }
+
+    @Test
+    fun `自己发的红包被领走不重复入账`() {
+        // 发红包那一刻已经记过一笔支出，被领走再记一次就是重复
+        assertNull(NotificationParser.parse(wechat, "微信支付", "小明领取了你的红包 ¥20.00"))
+    }
+
+    @Test
+    fun `提现与余额宝内部划转不算收支`() {
+        // 把钱从支付宝挪到银行卡，既不是消费也不是收入；
+        // 「提现到账」里有个「到账」，不先排除就会被判成收入
+        assertNull(NotificationParser.parse(alipay, "支付宝", "提现到账 100.00元"))
+        assertNull(NotificationParser.parse(alipay, "支付宝", "转入余额宝 50.00元"))
+    }
+
+    @Test
+    fun `还款通知不算消费`() {
+        // 还信用卡是还过去的账，不是新的消费，记进来会让本期支出虚高
+        assertNull(NotificationParser.parse(alipay, "支付宝", "还信用卡成功 ¥500.00"))
+    }
 }

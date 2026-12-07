@@ -280,4 +280,15 @@ class GuardTest {
         assertTrue("必须显式校验 https", md.contains("\"https://\""))
         assertFalse("不许放行 javascript 协议", md.contains("\"javascript:\""))
     }
+
+    @Test
+    fun `通知监听三处正文都要读`() {
+        // 折叠态 EXTRA_TEXT、展开态 EXTRA_BIG_TEXT、状态栏 tickerText。
+        // 有些 ROM 锁屏时只填 ticker，只看 EXTRA_TEXT 会整条漏捕 ——
+        // 用户看到的现象就是「开了通知记账，可一笔都没捕到」。
+        val src = src("service/PaymentNotificationListener.kt")
+        assertTrue("必须读 EXTRA_TEXT", src.contains("EXTRA_TEXT"))
+        assertTrue("必须读 EXTRA_BIG_TEXT", src.contains("EXTRA_BIG_TEXT"))
+        assertTrue("必须读 tickerText", src.contains("tickerText"))
+    }
 }

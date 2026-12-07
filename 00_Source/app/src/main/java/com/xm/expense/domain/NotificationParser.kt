@@ -36,8 +36,10 @@ object NotificationParser {
     private val AMOUNT_PATTERNS = listOf(
         // ¥12.50 / ￥1,234.50
         Regex("""[¥￥]\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"""),
-        // 12.50元 / 1,234.50 元
-        Regex("""(\d{1,3}(?:,\d{3})*\.\d{1,2}|\d+\.\d{1,2})\s*元"""),
+        // 12元 / 12.50元 / 1,234.50 元
+        // 整数金额必须认：支付宝的极简通知就是「你有一笔 12 元的支出」，不带小数也不带 ¥，
+        // 早先这里要求必须有小圆点，这种通知一笔都捕不到。
+        Regex("""(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元"""),
         // 金额 12.50 / 付款：12.50
         Regex("""(?:金额|付款|收款|消费|支出|扣款)\s*[:：]?\s*(?:[¥￥]\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""")
     )
@@ -55,8 +57,21 @@ object NotificationParser {
     )
 
     /**
+     * 不是收支、不该进账本的动作。
+     *
+     * 提现是把钱从支付宝挪到银行卡，余额宝转入转出是在自己两个口袋之间搬钱。
+     * 记成收入会让「本账期收入」凭空变多，三池直接失衡。
+     */
+    private val NOT_A_TRANSACTION = listOf(
+        "提现", "转到余额宝", "转入余额宝", "余额宝转出", "还信用卡", "自动转入"
+    )
+
+    /** 发出去的红包被对方领走——是支出，但那笔钱在发红包时已经记过，不重复入账。 */
+    private val RED_PACKET_CLAIMED = listOf("领取了你的", "你发的红包已被领完")
+
+    /**
      * @param title 通知标题（Notification.EXTRA_TITLE）
-     * @param text 通知正文（Notification.EXTRA_TEXT）
+     * @param text 通知正文（EXTRA_TEXT / EXTRA_BIG_TEXT / tickerText 合并）
      * @return 解析结果；来源不在白名单、方向不明、金额取不到或不合理时返回 null
      */
     fun parse(packageName: String, title: String, text: String): Parsed? {
@@ -81,7 +96,12 @@ object NotificationParser {
 
     /** 方向判定：退款优先，其次看是收还是支；都认不出来就不捕。 */
     fun detectKind(body: String): CaptureKind? = when {
+        // 先排掉「不是收支」的动作，否则「提现到账」会被「到账」判成收入
+        NOT_A_TRANSACTION.any { body.contains(it) } -> null
         REFUND_WORDS.any { body.contains(it) } -> CaptureKind.REFUND
+        // 红包单独判：措辞是「收到 XX 的红包」「你领取了 XX 的红包」，
+        // 中间隔着人名，「收到红包」这种连写反而匹配不上
+        body.contains("红包") && RED_PACKET_CLAIMED.none { body.contains(it) } -> CaptureKind.INCOME
         INCOME_WORDS.any { body.contains(it) } &&
             EXPENSE_WORDS.none { body.contains(it) } -> CaptureKind.INCOME
         EXPENSE_WORDS.any { body.contains(it) } -> CaptureKind.EXPENSE
