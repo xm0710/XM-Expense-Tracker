@@ -1,6 +1,8 @@
 package com.xm.expense.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -191,16 +193,20 @@ fun AppRoot(resumeTick: androidx.compose.runtime.MutableState<Int> = remember { 
         val now = System.currentTimeMillis()
         if (now - state.prefs.lastAutoUpdateCheckAt < AUTO_CHECK_INTERVAL_MS) return@LaunchedEffect
         state.prefs.lastAutoUpdateCheckAt = now
-        val r = UpdateDownloader.check(
+        val outcome = UpdateDownloader.check(
             repo = UpdateChecker.REPO,
             localCode = localCode,
             prefs = state.prefs,
             allowAlpha = state.prefs.devVerified && state.prefs.devChannel == "alpha",
             localTag = localVersion
         )
-        if (r != null && state.prefs.notifiedVersion != r.tagName) {
-            state.prefs.notifiedVersion = r.tagName
-            updatePrompt = r
+        // 后台自动检查失败一律静默：用户没主动问，就别用红字打扰。
+        if (outcome is UpdateDownloader.CheckOutcome.Update) {
+            val r = outcome.release
+            if (state.prefs.notifiedVersion != r.tagName) {
+                state.prefs.notifiedVersion = r.tagName
+                updatePrompt = r
+            }
         }
     }
 
@@ -427,6 +433,8 @@ fun UpdatePanel(
     var checking by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf(prefs.updateSource) }
     var lastRelease by remember { mutableStateOf<UpdateChecker.Release?>(null) }
+    /** 上一次检查失败的原因。和「已是最新」严格分开，见 CheckOutcome 的注释。 */
+    var checkError by remember { mutableStateOf("") }
 
     BrutalCard {
         Text("更新", style = LabelStyle, color = Palette.Muted)
@@ -481,8 +489,9 @@ fun UpdatePanel(
                     onClick = {
                         if (checking) return@PrimaryButton
                         checking = true
+                        checkError = ""
                         scope.launch {
-                            val r = UpdateDownloader.check(
+                            val outcome = UpdateDownloader.check(
                                 repo = UpdateChecker.REPO,
                                 localCode = localCode,
                                 prefs = prefs,
@@ -490,17 +499,48 @@ fun UpdatePanel(
                                 localTag = localVersion
                             )
                             checking = false
-                            lastRelease = r
-                            if (r == null) {
-                                onMessage("已是最新版本")
-                            } else {
-                                onPrompt(r)
+                            when (outcome) {
+                                is UpdateDownloader.CheckOutcome.Update -> {
+                                    lastRelease = outcome.release
+                                    onPrompt(outcome.release)
+                                }
+                                UpdateDownloader.CheckOutcome.UpToDate -> {
+                                    lastRelease = null
+                                    onMessage("已是最新版本")
+                                }
+                                is UpdateDownloader.CheckOutcome.Failed -> {
+                                    // 网络没通 ≠ 没有新版本。必须明说，否则用户会以为版本到顶了。
+                                    lastRelease = null
+                                    checkError = outcome.reason
+                                    onMessage(outcome.reason)
+                                }
                             }
                         }
                     },
                     enabled = !checking,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (checkError.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        checkError,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Red
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    GhostButton(
+                        "在浏览器打开 Releases 页面",
+                        {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.RELEASES_PAGE))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure { onMessage("没有可用的浏览器") }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 

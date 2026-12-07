@@ -60,6 +60,19 @@ object UpdateDownloader {
         data class Failed(val message: String) : DownloadState()
     }
 
+    /**
+     * 「检查更新」的三种结果。
+     *
+     * ⚠️ 不能把「请求失败」和「没有新版本」混成同一个 null：
+     * 国内直连 api.github.com 经常超时，混在一起就会在根本没连上的时候
+     * 告诉用户「已是最新版本」——那是假消息，用户会以为版本已经到顶了。
+     */
+    sealed class CheckOutcome {
+        data class Update(val release: UpdateChecker.Release) : CheckOutcome()
+        object UpToDate : CheckOutcome()
+        data class Failed(val reason: String) : CheckOutcome()
+    }
+
     /** 进程级作用域：更新页面的生命周期绑不住下载，也不该绑。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -162,43 +175,64 @@ object UpdateDownloader {
      * 检查更新（挂起函数，调用方放在自己的 IO 上下文里）。
      * @param allowAlpha 开发者通道开关打开时为 true：alpha 也参与挑选
      * @param localTag 本机版本名，判断「是不是同一个包」与三通道排序
-     * @return 检测到的新版本；null = 无更新 / 请求失败
+     * @param apiUrlOverride 仅供单测指向本地 server，正式调用传 null
      */
     suspend fun check(
         repo: String,
         localCode: Int,
         prefs: Prefs? = null,
         allowAlpha: Boolean = false,
-        localTag: String = ""
-    ): UpdateChecker.Release? =
+        localTag: String = "",
+        apiUrlOverride: String? = null
+    ): CheckOutcome =
         withContext(Dispatchers.IO) {
             var conn: HttpURLConnection? = null
             try {
-                conn = URL(UpdateChecker.apiUrl(repo)).openConnection() as HttpURLConnection
+                conn = URL(apiUrlOverride ?: UpdateChecker.apiUrl(repo)).openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 10000
                 conn.readTimeout = 10000
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
                 conn.setRequestProperty("User-Agent", "XMExpense-UpdateChecker")
                 val code = conn.responseCode
-                val json = if (code == 200) {
-                    BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                } else ""
+                if (code != 200) return@withContext CheckOutcome.Failed("GitHub 返回 HTTP $code")
 
-                if (code == 200 && json.isNotBlank()) {
-                    val r = if (allowAlpha) UpdateChecker.pickBestAny(json) else UpdateChecker.pickBest(json)
-                    // 公告缓存与「是否有新版」无关：只要有 Release 就同步正文
-                    if (r != null && prefs != null) prefs.saveUpdateNotes(r.tagName, r.notes)
-                    if (r != null && r.apkUrl.isNotBlank() &&
-                        UpdateChecker.isUpdateAvailable(r, localCode, localTag)
-                    ) r else null
-                } else null
+                val json = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                if (json.isBlank()) return@withContext CheckOutcome.Failed("GitHub 响应为空")
+
+                val r = if (allowAlpha) UpdateChecker.pickBestAny(json) else UpdateChecker.pickBest(json)
+                // 公告缓存与「是否有新版」无关：只要有 Release 就同步正文
+                if (r != null && prefs != null) prefs.saveUpdateNotes(r.tagName, r.notes)
+
+                when {
+                    r == null -> CheckOutcome.UpToDate
+                    r.apkUrl.isBlank() -> CheckOutcome.UpToDate
+                    !UpdateChecker.isUpdateAvailable(r, localCode, localTag) -> CheckOutcome.UpToDate
+                    else -> CheckOutcome.Update(r)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                null
+                CheckOutcome.Failed(describeFailure(e))
             } finally {
                 runCatching { conn?.disconnect() }
             }
         }
+
+    /**
+     * 把网络异常翻译成用户看得懂的一句话。
+     * 纯函数，可 JVM 单测——别让「超时」和「DNS 挂了」在界面上都变成同一句废话。
+     */
+    fun describeFailure(e: Throwable): String {
+        val name = e::class.java.simpleName
+        return when {
+            e is java.net.UnknownHostException -> "连不上 GitHub（域名解析失败），检查网络后重试"
+            e is java.net.SocketTimeoutException -> "连接 GitHub 超时，检查网络后重试"
+            e is javax.net.ssl.SSLException -> "与 GitHub 建立安全连接失败，检查网络后重试"
+            e is java.io.IOException -> "网络中断（$name），检查网络后重试"
+            else -> "检查更新失败（$name）"
+        }
+    }
 
     /** 按用户选中的源执行更新动作。重复调用保护：下载中 / 同版本已 Ready 都忽略。 */
     fun download(context: Context, release: UpdateChecker.Release, source: String) {

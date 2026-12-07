@@ -12,9 +12,10 @@ android {
         applicationId = "com.xm.expense"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
+        versionCode = 6
         // 用户拍板：首版 0.1；v0.5 起「账期口径 + 菜单骨架 + 内置 Markdown」
-        versionName = "0.5"
+        // v0.5.1 补丁：修「检查更新」把网络失败说成「已是最新版本」
+        versionName = "0.5.1"
     }
 
     testOptions {

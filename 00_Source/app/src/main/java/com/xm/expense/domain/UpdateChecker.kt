@@ -21,6 +21,9 @@ object UpdateChecker {
     /** 内置发布仓库（锁定，用户不可修改）。 */
     const val REPO = "xm0710/XM-Expense-Tracker"
 
+    /** 检查失败时的退路：让用户直接去网页挑包，不用卡在一个失败的按钮上。 */
+    val RELEASES_PAGE = "https://github.com/xm0710/XM-Expense-Tracker/releases"
+
     /**
      * 从 tag / versionName 解析可比较的版本号。
      *
