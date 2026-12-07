@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  每日视图：只回答「今天还能花多少」。
-  配色与 App 完全一致（Paper/Card/Ink/Muted + 三池三色），
+  每日视图（v0.10）：余额 + 吃饭安全底线 + 可自由支配。
+  配色与 App 完全一致（Paper/Card/Ink/Muted + 底线蓝 / 风险红），
   这样桌面上的小组件和打开应用后看到的第一屏是同一个东西。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -41,7 +41,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="今日可用"
+        android:text="余额"
         android:textColor="#6E6B66"
         android:textSize="11sp" />
 
@@ -62,59 +62,42 @@
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/widget_base"
+            android:id="@+id/widget_floor"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="刚需 ¥0"
+            android:text="安全底线 ¥0"
             android:textColor="#3E6E8E"
             android:textSize="12sp" />
 
         <TextView
-            android:id="@+id/widget_flex"
+            android:id="@+id/widget_free"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="日常 ¥0"
-            android:textColor="#E5653A"
+            android:text="可自由支配 ¥0"
+            android:textColor="#1C1B19"
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- 享乐池单独一行：它是最后一档额度，提示文案必须跟着金额走 -->
-    <LinearLayout
-        android:layout_width="match_parent"
+    <!-- 风险提示：余额低于底线时出现，平时留空不占视觉 -->
+    <TextView
+        android:id="@+id/widget_risk"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:orientation="horizontal">
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text=""
+        android:textColor="#B3261E"
+        android:textSize="10sp" />
 
-        <TextView
-            android:id="@+id/widget_pleasure"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="享乐 ¥0"
-            android:textColor="#7A5AA8"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/widget_pleasure_hint"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="2"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="日常额度耗尽后方可使用"
-            android:textColor="#6E6B66"
-            android:textSize="10sp" />
-    </LinearLayout>
-
-    <!-- 本周 / 本账期视图是后续版本的内容，先把位置说清楚，不做假数据 -->
     <TextView
         android:id="@+id/widget_foot"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="本周 / 本账期视图开发中"
+        android:text="吃饭保底 ¥0/天"
         android:textColor="#6E6B66"
         android:textSize="10sp" />
 </LinearLayout>

@@ -2,8 +2,8 @@ package com.xm.expense
 
 import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
-import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Dates
+import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Pool
@@ -269,9 +269,6 @@ class IncomeBillTest {
         startDate = "2026-12-01",
         endDate = "2026-12-30",
         incomeCents = 200000L,
-        fixedCents = 50000L,
-        baseCents = 90000L,
-        dailyCents = 60000L,
         floorDailyCents = 2500L
     )
 
@@ -286,31 +283,28 @@ class IncomeBillTest {
     )
 
     @Test
-    fun `收入不进任何池`() {
-        val snap = Budget.snapshot(period(), listOf(income(50000L)), "2026-12-01")
-        assertEquals(0L, snap.base.spent)
-        assertEquals(0L, snap.daily.spent)
-        assertEquals(0L, snap.fixed.spent)
+    fun `收入不进余额`() {
+        val snap = FloorBudget.snapshot(
+            period(),
+            listOf(income(50000L)),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertEquals(200000L, snap.balanceCents)
     }
 
     @Test
-    fun `收入不影响今日可用`() {
-        val withoutIncome = Budget.snapshot(period(), listOf(expense(3000L)), "2026-12-01")
-        val withIncome = Budget.snapshot(
+    fun `收入不影响余额`() {
+        val withoutIncome = FloorBudget.snapshot(
+            period(), listOf(expense(3000L)), "2026-12-01", protectEnabled = true
+        )
+        val withIncome = FloorBudget.snapshot(
             period(),
             listOf(expense(3000L), income(50000L)),
-            "2026-12-01"
+            "2026-12-01",
+            protectEnabled = true
         )
-        assertEquals(withoutIncome.todayAvailable, withIncome.todayAvailable)
-    }
-
-    @Test
-    fun `收入不参与连续超支判定`() {
-        val bills = listOf(expense(90000L, "2026-12-01"), income(90000L, "2026-12-01"))
-        assertEquals(
-            Budget.consecutiveOverrunDays(period(), listOf(expense(90000L, "2026-12-01")), "2026-12-01"),
-            Budget.consecutiveOverrunDays(period(), bills, "2026-12-01")
-        )
+        assertEquals(withoutIncome.balanceCents, withIncome.balanceCents)
     }
 
     @Test

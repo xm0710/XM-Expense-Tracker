@@ -1,0 +1,200 @@
+package com.xm.expense.domain
+
+/**
+ * 吃饭安全底线模型（v0.10 起取代多池预算）。
+ *
+ * 账本只有一个余额：**余额 = 到账总额 − 已计入支出**（吃饭与不吃饭都从同一个余额扣）。
+ * 唯一的保护区是「吃饭安全底线」：
+ *
+ *  - **安全底线 = 剩余天数 × 每日吃饭保底**。剩余天数含今天——今天还没过完，
+ *    今天的饭钱必须留在底线里；每过完一天，底线自动降一档保底金额；
+ *  - **吃饭支出不受限制**：可以消耗底线内的资金。当天吃超，直接扣余额，
+ *    底线只随剩余天数动态重算；当天吃得少，省下的钱自然留在余额作缓冲，
+ *    底线不减少——没有「结转」，没有「重算日均」，也就没有旧滚动预算的整套餐锁；
+ *  - **非吃饭支出受底线保护**：保护开关开启时，支出后余额不许低于安全底线，
+ *    会触线就风险提示、由人确认（确认后照记，钱从底线里出）；
+ *  - **保护关闭时**：全部消费不校验底线、无提醒，底线数字仅作展示参考。
+ *
+ * 输出口径（界面与小组件统一用它）：安全底线金额、可自由支配金额（余额 − 安全底线）。
+ *
+ * ⚠️ 绝不抛异常。账期日期坏掉时返回降级快照（底线 0、余额按到账全额），
+ * 让界面显示「日期异常」引导修复，而不是把启动路径炸掉——v0.3 的教训。
+ */
+object FloorBudget {
+
+    /**
+     * 算作「吃饭」的分类。
+     *
+     * 底线内的资金只允许这些消费自由消耗；咖啡、奶茶、饮料、聚餐、加餐
+     * 都不算吃饭——它们是弹性消费，触线一样要过确认。
+     */
+    val MEAL_CATEGORY_IDS: Set<String> = setOf("c_meal")
+
+    fun isMeal(categoryId: String): Boolean = categoryId in MEAL_CATEGORY_IDS
+
+    /**
+     * 某个账期在「今天」的完整快照，界面、记账弹窗、小组件共用同一份口径。
+     */
+    data class Snapshot(
+        val period: Period,
+        /** 底线保护是否开启（全局开关，关闭时只展示数字不做校验） */
+        val protectEnabled: Boolean,
+        /** 账期总天数（含首尾）；日期不可用为 0 */
+        val totalDays: Int,
+        /** 已过天数（含今天）；今天早于起始日为 0 */
+        val daysElapsed: Int,
+        /**
+         * 剩余天数（**含今天**）：今天到账期结束还有几天要吃饭。
+         * 今天晚于结束日为 0——账期过完，底线归零，余额全部可自由支配。
+         */
+        val daysRemaining: Int,
+        /** 每日吃饭保底（分/天） */
+        val mealFloorDailyCents: Long,
+        /**
+         * 余额 = 到账总额 − 已计入支出（吃饭不吃饭都在内）。
+         * 退款冲减支出、收入只是事实不进余额（生活费已经在到账里算过一次）。
+         */
+        val balanceCents: Long,
+        /** 吃饭安全底线 = 剩余天数 × 每日吃饭保底 */
+        val safeFloorCents: Long,
+        /** 可自由支配 = 余额 − 安全底线。可为负：负数就是已经动用了吃饭的钱。 */
+        val freeCents: Long,
+        /** 本账期已计入的吃饭支出合计（展示用） */
+        val mealSpentCents: Long
+    ) {
+        /** 余额是否已低于安全底线（仅保护开启时有意义）。 */
+        val isBelowFloor: Boolean
+            get() = protectEnabled && safeFloorCents > 0L && balanceCents < safeFloorCents
+
+        /** 整个账期按保底算的吃饭总额（展示参照）。 */
+        val mealFloorTotalCents: Long
+            get() = mealFloorDailyCents * totalDays
+    }
+
+    /**
+     * 计算快照。
+     *
+     * 过滤口径与旧 Budget.snapshot 保持同一套纪律：
+     *  - 收入不进余额（生活费到账已经计入，再记一笔收入会双重计数）；
+     *  - 导入的历史账单不进余额（导入的是事实不是本期的计划，
+     *    要让它占余额得在导入时勾「计入余额」→ imported = false）；
+     *  - 「不计入本账期」（报销/垫付）不进余额；
+     *  - 只统计账期内、今天（含）之前发生的账单，未来的不提前占用。
+     *
+     * @param bills 该账期内全部账单（调用方保证已按 periodId 过滤）
+     */
+    fun snapshot(
+        period: Period,
+        bills: List<Bill>,
+        today: String,
+        protectEnabled: Boolean
+    ): Snapshot {
+        val totalDays = Dates.daysInclusiveOrNull(period.startDate, period.endDate)
+        if (totalDays == null || totalDays <= 0) return degraded(period, protectEnabled)
+
+        val daysElapsed = when {
+            today < period.startDate -> 0
+            today > period.endDate -> totalDays
+            else -> Dates.daysInclusiveOrNull(period.startDate, today)?.coerceIn(1, totalDays) ?: 0
+        }
+        // 剩余天数含今天：今天的饭还没吃完，饭钱必须留在底线里
+        val daysRemaining = when {
+            today < period.startDate -> totalDays
+            today > period.endDate -> 0
+            else -> Dates.daysInclusiveOrNull(today, period.endDate)?.coerceIn(1, totalDays) ?: 0
+        }
+
+        val lastCountedDay = if (today > period.endDate) period.endDate else today
+        var spent = 0L
+        var mealSpent = 0L
+        for (b in bills) {
+            if (b.type == BillType.INCOME) continue
+            if (b.imported) continue
+            if (b.excludedFromPeriod) continue
+            if (b.date < period.startDate || b.date > lastCountedDay) continue
+            // 退款冲减支出：钱退回来了，余额就回去
+            val delta = when (b.type) {
+                BillType.EXPENSE -> b.amountCents
+                BillType.REFUND -> -b.amountCents
+                BillType.INCOME -> 0L
+            }
+            spent += delta
+            if (b.type == BillType.EXPENSE && isMeal(b.categoryId)) mealSpent += b.amountCents
+        }
+
+        val balance = (period.incomeCents - spent).coerceAtLeast(Long.MIN_VALUE / 2)
+        val floor = mealFloor(period, daysRemaining)
+        return Snapshot(
+            period = period,
+            protectEnabled = protectEnabled,
+            totalDays = totalDays,
+            daysElapsed = daysElapsed,
+            daysRemaining = daysRemaining,
+            mealFloorDailyCents = period.floorDailyCents,
+            balanceCents = balance,
+            safeFloorCents = floor,
+            freeCents = balance - floor,
+            mealSpentCents = mealSpent
+        )
+    }
+
+    /**
+     * 降级快照：账期日期不可用（历史坏数据）时返回。
+     *
+     * 余额按到账全额、底线 0——「底线 ¥0」本身就是异常信号，
+     * 界面配合 [Period.hasUsableDates] 显示「账期日期异常，请重建」。
+     */
+    private fun degraded(period: Period, protectEnabled: Boolean): Snapshot = Snapshot(
+        period = period,
+        protectEnabled = protectEnabled,
+        totalDays = 0,
+        daysElapsed = 0,
+        daysRemaining = 0,
+        mealFloorDailyCents = period.floorDailyCents,
+        balanceCents = period.incomeCents,
+        safeFloorCents = 0L,
+        freeCents = period.incomeCents,
+        mealSpentCents = 0L
+    )
+
+    private fun mealFloor(period: Period, daysRemaining: Int): Long =
+        if (daysRemaining <= 0) 0L else period.floorDailyCents * daysRemaining
+
+    /**
+     * 非吃饭支出的触线评估。
+     *
+     * @return null = 不需要确认（保护关闭 / 吃饭消费 / 支出后仍在底线之上）；
+     *         非 null = 界面要弹风险确认，人确认后照记
+     */
+    fun checkExpense(snap: Snapshot, amountCents: Long, categoryId: String): Risk? {
+        if (!snap.protectEnabled) return null
+        if (amountCents <= 0L) return null
+        if (isMeal(categoryId)) return null
+        val floor = snap.safeFloorCents
+        if (floor <= 0L) return null
+        val after = snap.balanceCents - amountCents
+        if (after >= floor) return null
+        return Risk(
+            balanceAfterCents = after,
+            safeFloorCents = floor,
+            alreadyBelow = snap.balanceCents < floor
+        )
+    }
+
+    /**
+     * 一次触线评估的结果。
+     *
+     * @param balanceAfterCents 记下这笔之后的余额（已经低于底线，负数如实给）
+     * @param safeFloorCents 当前的安全底线
+     * @param alreadyBelow true = 记这笔之前余额就已经在底线以下（每笔非吃饭都要确认）
+     */
+    data class Risk(
+        val balanceAfterCents: Long,
+        val safeFloorCents: Long,
+        val alreadyBelow: Boolean
+    ) {
+        /** 触线缺口：这笔记完后离底线还差多少。 */
+        val shortfallCents: Long
+            get() = (safeFloorCents - balanceAfterCents).coerceAtLeast(0L)
+    }
+}

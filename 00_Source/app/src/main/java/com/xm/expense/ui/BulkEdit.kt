@@ -38,7 +38,6 @@ import com.xm.expense.domain.ConfirmCode
 import com.xm.expense.domain.ExcludeReasons
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
-import com.xm.expense.domain.Pool
 
 /**
  * 批量修改：先挑「要改哪些字段」，再手抄随机数确认。
@@ -57,13 +56,11 @@ fun BulkEditDialog(
 ) {
     // ---- 字段开关：勾上才算「要改」 ----
     var editCategory by remember { mutableStateOf(false) }
-    var editPool by remember { mutableStateOf(false) }
     var editTags by remember { mutableStateOf(false) }
     var editNote by remember { mutableStateOf(false) }
     var editExcluded by remember { mutableStateOf(false) }
 
     var categoryId by remember { mutableStateOf(state.expenseCategories.firstOrNull()?.id ?: "c_other") }
-    var pool by remember { mutableStateOf(Pool.DAILY) }
     var tags by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var excluded by remember { mutableStateOf(false) }
@@ -76,10 +73,9 @@ fun BulkEditDialog(
     var typed by remember { mutableStateOf("") }
     var confirmed by remember { mutableStateOf(false) }
 
-    val anyField = editCategory || editPool || editTags || editNote || editExcluded
+    val anyField = editCategory || editTags || editNote || editExcluded
     val edit = AppState.BulkEdit(
         categoryId = if (editCategory) categoryId else null,
-        pool = if (editPool) pool else null,
         tags = if (editTags) tags else null,
         note = if (editNote) note else null,
         excludedFromPeriod = if (editExcluded) excluded else null,
@@ -118,33 +114,6 @@ fun BulkEditDialog(
                         state.expenseCategories,
                         categoryId,
                         { c: Category -> categoryId = c.id }
-                    )
-                }
-
-                FieldSwitch("从哪个池扣", editPool) { editPool = it; error = "" }
-                if (editPool) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ChoiceChip("必扣", pool == Pool.FIXED, Palette.Fixed) {
-                            pool = Pool.FIXED
-                        }
-                        ChoiceChip("基础", pool == Pool.BASE, Palette.Base) {
-                            pool = Pool.BASE
-                        }
-                        ChoiceChip("日常", pool == Pool.DAILY, Palette.Flex) {
-                            pool = Pool.DAILY
-                        }
-                        ChoiceChip("享乐", pool == Pool.PLEASURE, Palette.Pleasure) {
-                            pool = Pool.PLEASURE
-                        }
-                    }
-                    Text(
-                        when (pool) {
-                            Pool.FIXED -> "改到必扣池：这些钱不再占日均，也不扣弹性额度。"
-                            Pool.BASE -> "改到基础生存池：会计入日均，属于动伙食费。"
-                            Pool.DAILY -> "改到日常弹性池：吃的是奶茶零食那份额度。"
-                            Pool.PLEASURE -> "改到弹性享乐池：吃的是最后一档的大额娱乐额度。"
-                        },
-                        style = LabelStyle, color = Palette.Muted
                     )
                 }
 
@@ -250,7 +219,6 @@ fun BulkEditDialog(
                 Text("将被修改：", style = LabelStyle, color = Palette.Muted)
                 val targets = buildList {
                     if (editCategory) add("分类 → ${com.xm.expense.domain.DefaultCategories.name(categoryId)}")
-                    if (editPool) add("池 → ${poolLabel(pool)}")
                     if (editTags) add("标签 → ${if (tags.isBlank()) "清空" else tags}")
                     if (editNote) add("备注 → ${if (note.isBlank()) "清空" else note}")
                 }

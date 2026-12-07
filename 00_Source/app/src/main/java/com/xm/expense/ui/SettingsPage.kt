@@ -16,6 +16,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -102,12 +103,13 @@ fun SettingsPage(
 
             // ---------- 保底吃饭线 ----------
             BrutalCard {
-                Text("保底吃饭线", style = LabelStyle, color = Palette.Muted)
+                Text("每日吃饭保底", style = LabelStyle, color = Palette.Muted)
                 Spacer(Modifier.height(6.dp))
                 Text(Money.formatYuan(state.prefs.floorDailyCents) + " / 天", style = MoneySmall)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "基础池折算日均低于这条线时，再记非刚需支出会触发红色拦截。换城市、涨价都能调。",
+                    "安全底线 = 剩余天数 × 本值。底线内的钱只有吃饭消费能自由消耗；" +
+                        "换城市、涨价都能调，当前账期在账本页里改。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
@@ -119,6 +121,77 @@ fun SettingsPage(
                             onClick = { state.setFloorDaily(v) },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+
+            // ---------- 保护吃饭底线 ----------
+            BrutalCard(borderColor = if (state.protectFloorEnabled) Palette.Base else Palette.Muted) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "保护吃饭底线",
+                        style = LabelStyle,
+                        color = Palette.Muted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Tag(
+                        if (state.protectFloorEnabled) "已开启" else "已关闭",
+                        if (state.protectFloorEnabled) Palette.Base else Palette.Muted
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "开启：非吃饭消费会把余额压到安全底线以下时，先弹风险提示、由你确认后才记；" +
+                        "吃饭支出不受限制，可以消耗底线内的资金。\n" +
+                        "关闭：全部消费不校验底线、无提醒，底线数字仅作展示参考。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip("保护：开", state.protectFloorEnabled, Palette.Base) {
+                        state.setProtectMealFloor(true)
+                        onMessage("已开启底线保护")
+                    }
+                    ChoiceChip("保护：关", !state.protectFloorEnabled, Palette.Muted) {
+                        state.setProtectMealFloor(false)
+                        onMessage("已关闭底线保护，不再校验底线")
+                    }
+                }
+            }
+
+            // ---------- 预算提醒上岛 ----------
+            BrutalCard(borderColor = if (state.budgetIslandEnabled) Palette.Flex else Palette.Muted) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "预算提醒上岛",
+                        style = LabelStyle,
+                        color = Palette.Muted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Tag(
+                        if (state.budgetIslandEnabled) "已开启" else "已关闭",
+                        if (state.budgetIslandEnabled) Palette.Flex else Palette.Muted
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "开启后每笔收入、支出发生时推一次超级岛：展示收支类型、金额、当前安全底线与" +
+                        "可自由支配额度；触线时额外标注风险。点击通知展开明细，无持续常驻告警。\n" +
+                        "没有超级岛权限的机型自动降级为普通通知，记账校验逻辑不变。" +
+                        "关闭则不推送，仅内部记录。本开关独立于上面的底线保护。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Palette.Muted
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip("上岛：开", state.budgetIslandEnabled, Palette.Flex) {
+                        state.setBudgetIslandEnabled(true)
+                        onMessage("已开启预算提醒上岛")
+                    }
+                    ChoiceChip("上岛：关", !state.budgetIslandEnabled, Palette.Muted) {
+                        state.setBudgetIslandEnabled(false)
+                        onMessage("已关闭上岛提醒，不再推送")
                     }
                 }
             }

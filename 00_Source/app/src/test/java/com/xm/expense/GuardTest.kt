@@ -1,4 +1,4 @@
-package com.xm.expense
+﻿package com.xm.expense
 
 import com.xm.expense.domain.NotificationParser
 import org.junit.Assert.assertEquals
@@ -132,13 +132,15 @@ class GuardTest {
         val models = src("domain/Models.kt")
         assertTrue(models.contains("amountCents: Long"))
         assertTrue(models.contains("incomeCents: Long"))
-        assertTrue(models.contains("fixedCents: Long"))
-        assertTrue(models.contains("baseCents: Long"))
-        // v0.8 拆池：日常弹性 + 弹性享乐，两者都必须是整数分
-        assertTrue(models.contains("dailyCents: Long"))
-        assertTrue(models.contains("pleasureCents: Long"))
+        // v0.10 底线模型：到账/余额/底线/可自由支配全部整数分
+        val floor = src("domain/FloorBudget.kt")
+        assertTrue(floor.contains("balanceCents: Long"))
+        assertTrue(floor.contains("safeFloorCents: Long"))
+        assertTrue(floor.contains("freeCents: Long"))
         assertFalse("Models 里不该有 Double 金额", Regex(""":\s*Double\b""").containsMatchIn(models))
         assertFalse("Models 里不该有 Float 金额", Regex(""":\s*Float\b""").containsMatchIn(models))
+        assertFalse("FloorBudget 里不该有 Double 金额", Regex(""":\s*Double\b""").containsMatchIn(floor))
+        assertFalse("FloorBudget 里不该有 Float 金额", Regex(""":\s*Float\b""").containsMatchIn(floor))
     }
 
     @Test
@@ -415,26 +417,42 @@ class GuardTest {
         assertTrue("标签归一化必须走 Tags", repo.contains("Tags.normalize"))
     }
 
-    // ---------------- v0.7：必扣池入口 / 双档位 / 批量修改 / 小组件 / 超级岛 ----------------
+    // ---------------- v0.7：双档位 / 批量修改 / 小组件 / 超级岛（v0.10 起守卫改为底线模型） ----------------
 
     @Test
-    fun `记账弹窗必须能选必扣池`() {
-        // v0.6 及以前的真实 bug：池是从「刚需/弹性」推出来的，必扣池在界面上根本不存在，
-        // 房租话费只能记成弹性，把快乐预算吃掉一半。这条守卫就是钉住「入口必须存在」。
-        val dialogs = src("ui/Dialogs.kt")
-        assertTrue("记账弹窗必须有第三个池选项", dialogs.contains("Pool.FIXED"))
-        assertTrue("按钮文案必须写「必扣」，不能只留枚举值", dialogs.contains("\"必扣\""))
-        // 反过来：只靠 needType 推导池的老逻辑不许再出现在 addBill 的池计算里
+    fun `记账链路必须走底线风险确认，不再有池参数`() {
+        // v0.10 拍板：多池废弃。底线校验只看「吃饭 / 非吃饭」分类，
+        // 弹窗提交前必须先弹风险确认、由人决定记不记。
         val state = src("ui/AppState.kt")
-        assertTrue("addBill 必须接受显式 pool", state.contains("pool: Pool? = null"))
-        assertTrue("提交时要把 pool 传下去", state.contains("val resolved = pool ?:"))
+        assertTrue(
+            "previewBill 必须接分类（底线只看吃饭/非吃饭）",
+            state.contains("fun previewBill(amountCents: Long, categoryId: String")
+        )
+        assertTrue(
+            "previewBill 必须返回 FloorBudget.Risk",
+            state.contains("FloorBudget.Risk?")
+        )
+        // 旧的多池入口不许回潮
+        assertFalse(
+            "addBill 不许再接受显式 pool（多池已废弃）",
+            state.contains("pool: Pool? = null")
+        )
+        val dialogs = src("ui/Dialogs.kt")
+        assertTrue(
+            "记账弹窗必须持有底线风险状态",
+            dialogs.contains("mutableStateOf<FloorBudget.Risk?>")
+        )
+        assertTrue(
+            "提交前必须先调用 previewBill",
+            dialogs.contains("state.previewBill(cents, categoryId, type)")
+        )
     }
 
     @Test
-    fun `DB_VERSION 10 必须有对应的升级分支`() {
+    fun `DB_VERSION 11 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 10", db.contains("const val DB_VERSION = 10"))
-        // 逐级升级分支一个都不能丢：v6/v7/v8/v9 老用户要逐级升，跳级会漏列
+        assertTrue("版本号必须是 11", db.contains("const val DB_VERSION = 11"))
+        // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
             "缺 oldVersion < 8 分支，v7 老用户升上来不会有日常弹性/享乐拆分与花呗字段",
@@ -447,6 +465,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 10 分支，v9 老用户升上来收不到 v0.9/v0.9.1 公告",
             db.contains("if (oldVersion < 10) addV10(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 11 分支，老用户升上来帮助文档还是旧的三池用法",
+            db.contains("if (oldVersion < 11) addV11(db)")
         )
     }
 

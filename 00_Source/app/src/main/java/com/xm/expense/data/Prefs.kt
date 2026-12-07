@@ -10,10 +10,33 @@ class Prefs(context: Context) {
     private val sp = context.applicationContext
         .getSharedPreferences("xmexpense_prefs", Context.MODE_PRIVATE)
 
-    /** 保底吃饭线（分/天）。新建账期时的默认值。 */
+    /** 保底吃饭线（分/天）。新建账期时的默认值，也是安全底线的单价。 */
     var floorDailyCents: Long
         get() = sp.getLong("floor_daily_cents", 2500L)
         set(value) = sp.edit().putLong("floor_daily_cents", value.coerceAtLeast(1L)).apply()
+
+    /**
+     * 【保护吃饭底线】开关（v0.10）。
+     *
+     * 开启：非吃饭类消费支出后余额不得低于安全底线；会触线就风险提示、由人确认；
+     * 吃饭支出不受限制。
+     * 关闭：全部消费不校验底线、无提醒，底线数字仅作展示参考。
+     * 默认开启：这个开关的存在意义就是保护吃饭钱，装完默认不保护反而违和。
+     */
+    var protectMealFloor: Boolean
+        get() = sp.getBoolean("protect_meal_floor", true)
+        set(value) = sp.edit().putBoolean("protect_meal_floor", value).apply()
+
+    /**
+     * 【预算提醒上岛】开关（v0.10）。独立于保护开关。
+     *
+     * 开启：收支发生时推超级岛（无岛权限自动降级普通通知）。
+     * 关闭：不推送任何岛提醒，仅内部记录。
+     * 默认关闭：装完就开始弹通知不可接受，要用户自己点开（与每日提醒同一原则）。
+     */
+    var budgetIslandEnabled: Boolean
+        get() = sp.getBoolean("budget_island_enabled", false)
+        set(value) = sp.edit().putBoolean("budget_island_enabled", value).apply()
 
     /** 当前账期 id；空 = 还没有账期。 */
     var currentPeriodId: String

@@ -30,10 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.xm.expense.domain.Alerts
-import com.xm.expense.domain.Budget
-import com.xm.expense.domain.Money
-import com.xm.expense.domain.Pool
 
 /** 粗边框卡片：整个应用的容器语言，不用阴影、不用圆角渐变。 */
 @Composable
@@ -71,7 +67,7 @@ fun Tag(text: String, color: Color = Palette.Ink) {
 @Composable
 fun Bar(ratio: Double, color: Color, modifier: Modifier = Modifier) {
     // 记下一笔账之后进度条是「跳」过去的，眼睛跟不上；补 260ms 过渡，
-    // 用户才看得出「这一笔把它推到了哪」。颜色也一起渐变（池子告急会变红）。
+    // 用户才看得出「这一笔把它推到了哪」。
     val target = ratio.coerceIn(0.0, 1.0).toFloat()
     val animatedRatio by animateFloatAsState(
         targetValue = target,
@@ -95,70 +91,6 @@ fun Bar(ratio: Double, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** 单个池子卡片。 */
-@Composable
-fun PoolCard(
-    title: String,
-    state: Budget.PoolState,
-    color: Color,
-    hint: String,
-    modifier: Modifier = Modifier
-) {
-    BrutalCard(modifier = modifier, borderColor = color) {
-        Text(title, style = LabelStyle, color = Palette.Muted)
-        Spacer(Modifier.height(6.dp))
-        Text(Money.formatYuan(state.remaining), style = MoneySmall, color = Palette.Ink)
-        Spacer(Modifier.height(6.dp))
-        Bar(state.usedRatio, color)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "已用 ${Money.format(state.spent)} / ${Money.format(state.total)}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Palette.Muted
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(hint, style = LabelStyle, color = color)
-    }
-}
-
-/** 提醒横幅：颜色与级别对应，文案直接给结论。 */
-@Composable
-fun AlertBanner(alert: Alerts.Alert, onDismiss: (() -> Unit)? = null) {
-    val color = when (alert.level) {
-        Alerts.Level.RED -> Palette.Red
-        Alerts.Level.ORANGE -> Palette.Orange
-        Alerts.Level.YELLOW -> Palette.Yellow
-        Alerts.Level.NONE -> Palette.Muted
-    }
-    BrutalCard(borderColor = color, background = Palette.Card) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when (alert.level) {
-                    Alerts.Level.RED -> "红色拦截"
-                    Alerts.Level.ORANGE -> "橙色预警"
-                    Alerts.Level.YELLOW -> "黄色预警"
-                    Alerts.Level.NONE -> "提示"
-                },
-                style = LabelStyle,
-                color = color
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(alert.title, style = MaterialTheme.typography.titleMedium)
-            if (onDismiss != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "知道了",
-                    style = LabelStyle,
-                    color = Palette.Muted,
-                    modifier = Modifier.clickable { onDismiss() }
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(alert.message, style = MaterialTheme.typography.bodyMedium, color = Palette.Ink)
-    }
-}
-
 /** 关键指标格：等宽数字，一眼能比。 */
 @Composable
 fun Metric(label: String, value: String, emphasize: Color = Palette.Ink, hint: String = "") {
@@ -171,77 +103,6 @@ fun Metric(label: String, value: String, emphasize: Color = Palette.Ink, hint: S
             Text(hint, style = LabelStyle, color = Palette.Muted)
         }
     }
-}
-
-/**
- * 四池在首页的布局：2×4 里取 2×2。
- *
- * 不横排四个：四个等宽卡片会把「还剩多少钱」压成两行小字，
- * 而这四个数字是首页最该被一眼看懂的东西。两行两列刚好一屏放得下。
- */
-@Composable
-fun PoolRow(snapshot: Budget.Snapshot) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PoolCard(
-                title = "基础生存",
-                state = snapshot.base,
-                color = Palette.Base,
-                hint = "红线 · 日基准 ${Money.format(snapshot.baseDaily)}",
-                modifier = Modifier.weight(1f)
-            )
-            PoolCard(
-                title = "日常弹性",
-                state = snapshot.daily,
-                color = Palette.Flex,
-                hint = if (snapshot.daily.isExhausted) "已花光 · 下一档是享乐" else "奶茶零食，不摊日均",
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PoolCard(
-                title = "弹性享乐",
-                state = snapshot.pleasure,
-                color = Palette.Pleasure,
-                hint = when {
-                    snapshot.pleasure.total <= 0L -> "本账期没留这个额度"
-                    snapshot.pleasure.isExhausted -> "已花光 · 停用"
-                    else -> "最后一档 · 日用光才动"
-                },
-                modifier = Modifier.weight(1f)
-            )
-            PoolCard(
-                title = "固定必扣",
-                state = snapshot.fixed,
-                color = Palette.Fixed,
-                hint = "已预留，不进日均",
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-/** 池子中文名。 */
-fun poolLabel(pool: Pool): String = when (pool) {
-    Pool.FIXED -> "固定必扣池"
-    Pool.BASE -> "基础生存池"
-    Pool.DAILY -> "日常弹性池"
-    Pool.PLEASURE -> "弹性享乐池"
-}
-
-/** 池子的短名：芯片、下拉这类窄地方用它。 */
-fun poolShortLabel(pool: Pool): String = when (pool) {
-    Pool.FIXED -> "必扣"
-    Pool.BASE -> "基础生存"
-    Pool.DAILY -> "日常弹性"
-    Pool.PLEASURE -> "弹性享乐"
-}
-
-fun poolColor(pool: Pool): Color = when (pool) {
-    Pool.FIXED -> Palette.Fixed
-    Pool.BASE -> Palette.Base
-    Pool.DAILY -> Palette.Flex
-    Pool.PLEASURE -> Palette.Pleasure
 }
 
 /** 空状态：直接告诉用户下一步做什么。 */

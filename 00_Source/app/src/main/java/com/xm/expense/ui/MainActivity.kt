@@ -173,7 +173,7 @@ fun AppRoot(
     var showAddIntent by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showPeriodSummary by remember { mutableStateOf(false) }
-    var showMealPlan by remember { mutableStateOf(false) }
+    var showMealFloor by remember { mutableStateOf(false) }
     var updatePrompt by remember { mutableStateOf<UpdateChecker.Release?>(null) }
     var toast by remember { mutableStateOf("") }
 
@@ -402,7 +402,7 @@ fun AppRoot(
                                 onOpenReport = { page = AppPage.Report },
                                 onOpenCaptures = { tab = 2 },
                                 onEditBill = { editingBill = it },
-                                onEditMealPlan = { showMealPlan = true }
+                                onEditMealFloor = { showMealFloor = true }
                             )
                             1 -> FlowScreen(
                                 state = state,
@@ -464,7 +464,7 @@ fun AppRoot(
     }
 
     if (showAddBill) AddBillDialog(state = state, onDismiss = { showAddBill = false })
-    if (showMealPlan) MealPlanDialog(state = state, onDismiss = { showMealPlan = false })
+    if (showMealFloor) MealFloorDialog(state = state, onDismiss = { showMealFloor = false })
     draft?.let { d ->
         AddBillDialog(state = state, onDismiss = { draft = null }, draft = d)
     }

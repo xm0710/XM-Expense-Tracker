@@ -6,13 +6,10 @@ import com.xm.expense.data.DbHelper
 import com.xm.expense.data.Repo
 import com.xm.expense.data.Repository
 import com.xm.expense.domain.NeedType
-import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Tags
 import com.xm.expense.ui.AppState
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -25,8 +22,11 @@ import org.robolectric.annotation.Config
 /**
  * 改账单 / 标签落库 —— 用真 SQLite 跑。
  *
- * 为什么不用纯函数测：这里的风险全在「写得进去、读得出来、重算得对」。
+ * 为什么不用纯函数测：这里的风险全在「写得进去、读得出来、余额重算得对」。
  * 用假的内存仓库测，等于自己写两遍同样的 bug。
+ *
+ * v0.10 起多池废弃：改账单只影响余额（所有支出从同一个余额扣），
+ * 不再有池归属与破防重算。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -44,10 +44,7 @@ class BillEditTest {
             name = "12月账期",
             startDate = "2026-12-01",
             endDate = "2026-12-31",
-            incomeCents = 200000,
-            fixedCents = 0,
-            baseCents = 150000,
-            dailyCents = 50000
+            incomeCents = 200000
         )
         assertNull("账期应创建成功：$err", err)
     }
@@ -77,7 +74,6 @@ class BillEditTest {
             needType = NeedType.NEED,
             date = "2026-12-07",
             note = "食堂",
-            forceFromBase = false,
             tags = tags
         )
         assertNull(err)
@@ -109,9 +105,9 @@ class BillEditTest {
     // ---------------- 改账单 ----------------
 
     @Test
-    fun `改金额会立刻反映到账期合计与快照`() {
+    fun `改金额会立刻反映到余额`() {
         val id = addLunch(cents = 1200L)
-        assertEquals(1200L, state.snapshot!!.base.spent)
+        assertEquals(200000L - 1200L, state.snapshot!!.balanceCents)
 
         val err = state.updateBill(
             id = id,
@@ -123,7 +119,7 @@ class BillEditTest {
             tags = "加餐"
         )
         assertNull(err)
-        assertEquals("改完金额，池子用量必须跟着变", 2000L, state.snapshot!!.base.spent)
+        assertEquals("改完金额，余额必须跟着变", 200000L - 2000L, state.snapshot!!.balanceCents)
         val saved = state.allBills.first { it.id == id }
         assertEquals(2000L, saved.amountCents)
         assertEquals("加餐", saved.tags)
@@ -131,11 +127,8 @@ class BillEditTest {
     }
 
     @Test
-    fun `把刚需改成弹性会把钱从基础池挪到弹性池`() {
+    fun `改分类不再改池（多池废弃），只影响流水`() {
         val id = addLunch(cents = 3000L)
-        assertEquals(3000L, state.snapshot!!.base.spent)
-        assertEquals(0L, state.snapshot!!.daily.spent)
-
         val err = state.updateBill(
             id = id,
             amountCents = 3000L,
@@ -147,10 +140,8 @@ class BillEditTest {
         )
         assertNull(err)
         val saved = state.allBills.first { it.id == id }
-        assertEquals(Pool.DAILY, saved.pool)
         assertEquals(NeedType.FLEX, saved.needType)
-        assertEquals("基础池要退回这笔", 0L, state.snapshot!!.base.spent)
-        assertEquals(3000L, state.snapshot!!.daily.spent)
+        assertEquals("余额不变：池已废弃，所有支出从同一个余额扣", 200000L - 3000L, state.snapshot!!.balanceCents)
     }
 
     @Test
@@ -186,14 +177,10 @@ class BillEditTest {
     }
 
     @Test
-    fun `改小金额不会因为旧值被判成破防`() {
-        // 先把弹性池花掉一大半，再改一笔弹性消费：重算时必须先把它自己摘掉
-        state.addBill(40000, "c_shop", NeedType.FLEX, "2026-12-02", "", false)
+    fun `删除账单余额回补`() {
         val id = addLunch(cents = 1200L)
-        // 改成弹性且金额翻三倍，仍在弹性池剩余额度内
-        val err = state.updateBill(id, 3000L, "c_shop", NeedType.FLEX, "2026-12-07", "", "")
-        assertNull(err)
-        val saved = state.allBills.first { it.id == id }
-        assertFalse("额度够的时候不该被打上破防", saved.isBreach)
+        assertEquals(200000L - 1200L, state.snapshot!!.balanceCents)
+        state.deleteBill(id)
+        assertEquals("删掉后余额要回补", 200000L, state.snapshot!!.balanceCents)
     }
 }

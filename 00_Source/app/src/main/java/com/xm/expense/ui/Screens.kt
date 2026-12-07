@@ -51,12 +51,11 @@ import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureKind
-import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Dates
+import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
-import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Tags
 
@@ -174,7 +173,7 @@ fun HomeScreen(
     onOpenReport: () -> Unit,
     onOpenCaptures: () -> Unit,
     onEditBill: (Bill) -> Unit,
-    onEditMealPlan: () -> Unit = {}
+    onEditMealFloor: () -> Unit = {}
 ) {
     val period = state.period
     val snap = state.snapshot
@@ -295,8 +294,8 @@ fun HomeScreen(
                         Text("未设置", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "生活费到账后建一个账期：把要花的钱分成固定必扣、基础生存、弹性快乐三块，" +
-                                "之后每天能花多少就清楚了。",
+                            "生活费到账后建一个账期，填入到账总额和每日吃饭保底，" +
+                                "安全底线和可自由支配额度就都有了。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Palette.Muted
                         )
@@ -304,11 +303,22 @@ fun HomeScreen(
                         PrimaryButton("设置预算", onNewPeriod, modifier = Modifier.fillMaxWidth())
                     }
                 } else {
-                    BudgetModule(state, snap, onEditMealPlan)
+                    BudgetModule(state, snap, onEditMealFloor)
                 }
 
-                // 三级提醒
-                state.alert?.let { AlertBanner(it) }
+                // 底线风险提示：余额已低于安全底线（吃饭消耗或确认过的支出）
+                if (snap != null && snap.isBelowFloor) {
+                    BrutalCard(borderColor = Palette.Red) {
+                        Text("吃饭底线风险", style = LabelStyle, color = Palette.Red)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "余额已经低于安全底线，缺口 ${Money.formatYuan(snap.safeFloorCents - snap.balanceCents)}。" +
+                                "非吃饭消费会继续要确认，先把吃饭钱留出来。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.Ink
+                        )
+                    }
+                }
 
                 // 通知捕获只是一个入口卡片：明细集中在「待核对」页
                 //
@@ -411,20 +421,24 @@ fun HomeScreen(
     }
 }
 
-/** 首页的预算模块：今日可用 + 四池 + 未分配。 */
+/**
+ * 首页的预算模块（v0.10）：余额 + 吃饭安全底线 + 可自由支配。
+ *
+ * 只回答三个问题：还剩多少钱、其中多少要留给吃饭、多少能随便花。
+ * 多池时代的四张卡全部退场。
+ */
 @Composable
 private fun BudgetModule(
     state: AppState,
-    snap: com.xm.expense.domain.Budget.Snapshot,
-    onEditMealPlan: () -> Unit
+    snap: FloorBudget.Snapshot,
+    onEditMealFloor: () -> Unit
 ) {
     val period = snap.period
-    val over = snap.todayAvailable < 0
 
-    BrutalCard(borderColor = if (over) Palette.Red else Palette.Line) {
+    BrutalCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("今日可用（滚动预算）", style = LabelStyle, color = Palette.Muted)
+                Text("余额", style = LabelStyle, color = Palette.Muted)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     "${period.name} · ${period.startDate} ~ ${period.endDate}",
@@ -432,131 +446,46 @@ private fun BudgetModule(
                     color = Palette.Muted
                 )
             }
-            Tag("剩 ${snap.daysRemaining} 天")
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            Money.formatYuan(snap.todayAvailable),
-            style = MoneyStyle,
-            color = if (over) Palette.Red else Palette.Ink
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (over) "已透支 ${Money.formatYuan(-snap.todayAvailable)}，后面几天要省"
-            else "累计应得 ${Money.formatYuan(snap.cumulativeAllowance)} − 累计已花 ${Money.formatYuan(snap.cumulativeSpent)}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (over) Palette.Red else Palette.Muted
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Metric("每日基准", Money.formatYuan(snap.baseDaily))
-            Metric(
-                "剩余日均",
-                Money.formatYuan(snap.remainingDaily),
-                emphasize = if (snap.remainingDaily < period.floorDailyCents) Palette.Red else Palette.Ink,
-                hint = "保底 ${Money.formatYuan(period.floorDailyCents)}"
-            )
-            Metric("已过", "${snap.daysElapsed}/${snap.totalDays} 天")
-        }
-    }
-
-    PoolRow(snap)
-
-    state.meals?.let { meal -> MealCard(meal, onEditMealPlan) }
-
-    if (period.unallocated > 0) {
-        BrutalCard(borderColor = Palette.Muted) {
-            Text("未分配 ${Money.formatYuan(period.unallocated)}", style = MoneySmall)
-            Spacer(Modifier.height(4.dp))
             Text(
-                "到账 ${Money.formatYuan(period.incomeCents)} − 四池 ${Money.formatYuan(period.allocated)}。" +
-                    "这部分没进任何池子，花掉不会影响日均。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
-            )
-        }
-    }
-}
-
-/**
- * 吃饭双档位卡。
- *
- * 只回答一个问题：**这期吃饭花得算省还是算超**。
- * 所以它不做百分比、不画弧形，就一条横条 + 两个刻度：
- * 左边刻度是「按最低档该花多少」，右边是「按吃好档可以花多少」，
- * 实际花的钱落在哪一段一眼就看完。
- */
-@Composable
-private fun MealCard(meal: com.xm.expense.domain.MealBudget.Status, onEdit: () -> Unit) {
-    val plan = meal.plan
-    val accent: Color = when (meal.band) {
-        com.xm.expense.domain.MealBudget.Band.ABOVE_TARGET -> Palette.Red
-        com.xm.expense.domain.MealBudget.Band.WITHIN -> Palette.Base
-        com.xm.expense.domain.MealBudget.Band.BELOW_LOWEST -> Palette.Flex
-        com.xm.expense.domain.MealBudget.Band.DISABLED -> Palette.Muted
-    }
-
-    BrutalCard(borderColor = if (meal.band == com.xm.expense.domain.MealBudget.Band.ABOVE_TARGET) Palette.Red else Palette.Line) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("吃饭", style = LabelStyle, color = Palette.Muted, modifier = Modifier.weight(1f))
-            Text(
-                "改档位",
+                "改保底",
                 style = LabelStyle,
                 color = Palette.Muted,
                 modifier = Modifier
                     .border(1.dp, Palette.Line, RoundedCornerShape(2.dp))
-                    .clickable { onEdit() }
+                    .clickable { onEditMealFloor() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
+            Spacer(Modifier.width(6.dp))
+            Tag("剩 ${snap.daysRemaining} 天")
         }
         Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(Money.formatYuan(meal.spent), style = MoneySmall, color = accent)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                "已花 · 日均 ${Money.formatYuan(meal.dailyAverage)}",
-                style = LabelStyle,
-                color = Palette.Muted,
-                modifier = Modifier.padding(bottom = 3.dp)
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-
-        if (!meal.isEnabled) {
-            Text(
-                if (plan.totalDays <= 0) "账期日期异常，算不出吃饭档位"
-                else "最低档 ${Money.formatYuan(plan.lowestDaily)}/天。没设吃好档，只按最低档对照。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
-            )
-            return@BrutalCard
-        }
-
-        // 横条的满格 = 吃好档到今天为止的额度
-        val full = plan.targetElapsed.coerceAtLeast(1L)
-        val ratio = (meal.spent.toFloat() / full).coerceIn(0f, 1f)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-                .background(Palette.Line, RoundedCornerShape(2.dp))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(ratio)
-                    .height(10.dp)
-                    .background(accent, RoundedCornerShape(2.dp))
-            )
-        }
+        Text(Money.formatYuan(snap.balanceCents), style = MoneyStyle)
         Spacer(Modifier.height(6.dp))
         Text(
-            "最低 ${Money.formatYuan(plan.lowestDaily)}/天（到今天该花 ${Money.formatYuan(plan.lowestElapsed)}）" +
-                " · 吃好 ${Money.formatYuan(plan.targetDaily)}/天（到今天可花 ${Money.formatYuan(plan.targetElapsed)}）",
-            style = LabelStyle,
+            "到账 ${Money.formatYuan(period.incomeCents)} − 已计入支出 " +
+                Money.formatYuan(period.incomeCents - snap.balanceCents),
+            style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )
-        Spacer(Modifier.height(4.dp))
-        Text(meal.summary, style = MaterialTheme.typography.bodyMedium, color = accent)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Metric(
+                "安全底线",
+                Money.formatYuan(snap.safeFloorCents),
+                emphasize = if (snap.isBelowFloor) Palette.Red else Palette.Base,
+                hint = if (snap.protectEnabled) {
+                    "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天 · 已开保护"
+                } else {
+                    "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天 · 未保护"
+                }
+            )
+            Metric(
+                "可自由支配",
+                Money.formatYuan(snap.freeCents),
+                emphasize = if (snap.freeCents < 0) Palette.Red else Palette.Ink
+            )
+            Metric("已过", "${snap.daysElapsed}/${snap.totalDays} 天")
+        }
     }
 }
 
@@ -1210,12 +1139,12 @@ private fun CalendarCellView(
     }
 }
 
-// ======================= 汇总（意向缓冲 + 破防） =======================
+// ======================= 汇总（底线 + 意向缓冲） =======================
 
 /**
- * 破防与意向缓冲。
+ * 账期汇总：底线消耗与意向缓冲。
  *
- * 报表页按自然月回答「花了多少」，而破防和三池必须按账期回答「超没超」。
+ * 报表页按自然月回答「花了多少」，而底线必须按账期回答「留够没」。
  * 两套口径混在一起会互相污染，所以单独放一页，从首页抽屉进。
  */
 @Composable
@@ -1227,11 +1156,12 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
             modifier = Modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            EmptyHint("还没有账期", "建立账期后这里会显示四池消耗与破防汇总。")
+            EmptyHint("还没有账期", "建立账期后这里会显示余额、安全底线与意向缓冲。")
         }
         return
     }
 
+    // 历史破防标记只作展示（v0.10 起不再产生新标记）
     val breaches = state.bills.filter { it.isBreach }
     val byCategory = breaches.groupBy { it.categoryId }
         .map { (id, list) -> Triple(id, list.size, list.sumOf { it.amountCents }) }
@@ -1247,66 +1177,41 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
         Text("${period.name} · 账期汇总", style = MaterialTheme.typography.titleLarge)
 
         BrutalCard {
-            Text("四池消耗", style = LabelStyle, color = Palette.Muted)
+            Text("吃饭安全底线", style = LabelStyle, color = Palette.Muted)
             Spacer(Modifier.height(10.dp))
-            // 顺序取 Budget.ORDER：页面、报表、小组件必须看到同一个顺序，
-            // 否则用户会以为「享乐池跑到日常前面去了」。
-            Budget.ORDER.forEach { p ->
-                val s = snap.pool(p)
-                Column(Modifier.padding(vertical = 6.dp)) {
-                    Row {
-                        Text(poolLabel(p), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        Text("${(s.usedRatio * 100).toInt()}%", style = MoneySmall, color = poolColor(p))
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Bar(s.usedRatio, poolColor(p))
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "剩 ${Money.formatYuan(s.remaining)} / 共 ${Money.formatYuan(s.total)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Palette.Muted
-                    )
-                    // 必扣池的条目明细：让「为什么预留了这么多」看得见
-                    if (p == Pool.FIXED && state.fixedItems.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        state.fixedItems.forEach { item ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "· ${item.name}",
-                                    style = LabelStyle,
-                                    color = Palette.Muted,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    Money.formatYuan(item.amountCents),
-                                    style = LabelStyle,
-                                    color = Palette.Fixed
-                                )
-                            }
-                        }
-                    }
-                }
+            Row {
+                Text("安全底线", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text(Money.formatYuan(snap.safeFloorCents), style = MoneySmall, color = Palette.Base)
             }
+            Spacer(Modifier.height(4.dp))
+            Row {
+                Text("可自由支配", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text(
+                    Money.formatYuan(snap.freeCents),
+                    style = MoneySmall,
+                    color = if (snap.freeCents < 0) Palette.Red else Palette.Ink
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row {
+                Text("吃饭已花（本账期）", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text(Money.formatYuan(snap.mealSpentCents), style = MoneySmall)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "底线 = 剩余 ${snap.daysRemaining} 天 × 保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天；" +
+                    "保护开关${if (snap.protectEnabled) "已开启" else "已关闭"}。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
         }
 
-        BrutalCard(borderColor = if (breaches.isEmpty()) Palette.Line else Palette.Red) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("打破预算事件", style = LabelStyle, color = Palette.Red, modifier = Modifier.weight(1f))
-                Tag("${breaches.size} 次", if (breaches.isEmpty()) Palette.Muted else Palette.Red)
-            }
-            Spacer(Modifier.height(8.dp))
-            if (breaches.isEmpty()) {
+        if (breaches.isNotEmpty()) {
+            BrutalCard(borderColor = Palette.Muted) {
+                Text("历史破防标记（旧版）", style = LabelStyle, color = Palette.Muted)
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    "本账期还没有破防。弹性消费没有动到吃饭的钱。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.Muted
-                )
-            } else {
-                Text(
-                    "反复击穿的是这些类别——给它们单独设个月度上限，比调总预算有用。",
+                    "旧版本的破防统计已废弃，以下只是历史标记，不再新增。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
@@ -1317,7 +1222,7 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(state.categoryName(id), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        Tag("$count 次", Palette.Red)
+                        Tag("$count 次", Palette.Muted)
                         Spacer(Modifier.width(8.dp))
                         Text(Money.formatYuan(sum), style = MoneySmall)
                     }
@@ -1439,12 +1344,6 @@ fun BillRow(
                         if (b.needType == NeedType.NEED) "刚需" else "弹性",
                         if (b.needType == NeedType.NEED) Palette.Base else Palette.Flex
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Tag(poolLabel(b.pool), poolColor(b.pool))
-                    if (b.isBreach) {
-                        Spacer(Modifier.width(4.dp))
-                        Tag("破防", Palette.Red)
-                    }
                 }
             }
             // 不计入的原因（报销、跨账期）跟在条目下面，和备注同级展示
@@ -1464,10 +1363,6 @@ fun BillRow(
                     style = LabelStyle,
                     color = Palette.Base
                 )
-            }
-            if (b.isBreach && b.breachReason.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(b.breachReason, style = LabelStyle, color = Palette.Red)
             }
         }
         Text(

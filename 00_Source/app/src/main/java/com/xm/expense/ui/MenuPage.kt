@@ -29,7 +29,7 @@ import com.xm.expense.domain.Period
  * 「我的账本」：账期 + 账户与待还 + 账期汇总入口。
  *
  * 这一页回答的是「我现在有几个账本、欠着多少钱」，
- * 和首页「今天还能花多少」是两个问题，所以单独放一页，不往首页堆。
+ * 和首页「还剩多少钱」是两个问题，所以单独放一页，不往首页堆。
  *
  * 资产账户余额**故意不算**：没有转账 UI 就没有「钱从哪来」，
  * 算出来一定是错的。宁可只显示欠款，也不显示一个编出来的余额。
@@ -63,7 +63,7 @@ fun LedgerPage(
                     Text("还没有账期", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "生活费到账后建一个账期，三池预算才有地方算。",
+                        "生活费到账后建一个账期，安全底线才有地方算。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Palette.Muted
                     )
@@ -82,17 +82,13 @@ fun LedgerPage(
                         color = Palette.Muted
                     )
                     Spacer(Modifier.height(10.dp))
-                    // 五个数一行放不下：拆两行，第一行是「钱从哪来、锁住了多少」，
-                    // 第二行才是两个可花的弹性池——这比挤成一排小字好读得多。
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Metric("到账", Money.formatYuan(current.incomeCents))
-                        Metric("必扣", Money.formatYuan(current.fixedCents))
-                        Metric("基础", Money.formatYuan(current.baseCents))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Metric("日常弹性", Money.formatYuan(current.dailyCents))
-                        Metric("弹性享乐", Money.formatYuan(current.pleasureCents))
+                        Metric(
+                            "吃饭保底",
+                            "${Money.formatYuan(current.floorDailyCents)}/天",
+                            emphasize = Palette.Base
+                        )
                     }
                     if (current.configFromPeriodId.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))

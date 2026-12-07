@@ -31,14 +31,13 @@
     <string name="remind_text_detail">%1$s 等 %2$d 笔，点一下核对</string>
 
     <!-- 桌面小组件 · 每日视图 -->
-    <string name="widget_daily_desc">今天还能花多少：今日可用、刚需余额、日常弹性余额、享乐余额</string>
+    <string name="widget_daily_desc">今天还剩多少钱：余额、吃饭安全底线、可自由支配额度</string>
     <string name="widget_daily_label">XM记账 · 今日</string>
     <string name="widget_days_left">剩 %1$d 天</string>
-    <string name="widget_base_left">刚需 %1$s</string>
-    <string name="widget_flex_left">日常 %1$s</string>
-    <string name="widget_pleasure_left">享乐 %1$s</string>
-    <string name="widget_pleasure_hint">日常额度耗尽后方可使用</string>
-    <string name="widget_daily_foot">每日基准 %1$s · 本周视图开发中</string>
+    <string name="widget_floor_left">安全底线 %1$s</string>
+    <string name="widget_free_left">可自由支配 %1$s</string>
+    <string name="widget_risk_below">余额已低于吃饭底线</string>
+    <string name="widget_daily_foot">吃饭保底 %1$s/天</string>
     <string name="widget_no_period">还没有账期</string>
     <string name="widget_no_period_hint">打开 XM记账建一个账期</string>
     <string name="widget_add_title">添加到桌面</string>
@@ -48,5 +47,13 @@
 
     <!-- 小米超级岛 / 焦点通知 -->
     <string name="island_title">小米超级岛适配</string>
-    <string name="island_body">在澎湃 OS 上，核对提醒会以「焦点通知 / 超级岛」出现，别的机型没有影响。</string>
+    <string name="island_body">在澎湃 OS 上，核对提醒与预算上岛会以「焦点通知 / 超级岛」出现，别的机型没有影响。</string>
+
+    <!-- 预算提醒上岛 -->
+    <string name="budget_island_channel">预算提醒</string>
+    <string name="budget_island_channel_desc">每笔收支发生时推一次，展示金额、安全底线与可自由支配额度；无持续常驻告警。</string>
+    <string name="budget_island_title">%1$s %2$s</string>
+    <string name="budget_island_text">余额 %1$s · 安全底线 %2$s · 可自由支配 %3$s</string>
+    <string name="budget_island_text_no_floor">余额 %1$s（底线保护未开启）</string>
+    <string name="budget_island_risk">⚠️ 已触碰吃饭安全底线</string>
 </resources>

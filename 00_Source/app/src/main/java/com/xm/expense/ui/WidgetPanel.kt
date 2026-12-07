@@ -48,13 +48,13 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         Text("桌面小组件", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "每日视图：今日可用 + 刚需余额 + 弹性余额。账本一变组件就跟着变，不用手动刷新。",
+            "每日视图：余额 + 吃饭安全底线 + 可自由支配额度。账本一变组件就跟着变，不用手动刷新。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            "本周 / 本账期两个视图只留了位置，统计口径还没定，这一版不硬塞数字。",
+            "余额低于底线时，组件上会直接标注风险。",
             style = LabelStyle,
             color = Palette.Muted
         )

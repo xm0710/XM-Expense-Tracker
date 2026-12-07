@@ -39,21 +39,17 @@ class Repository(context: Context) {
 
     // ---------------- 账期 ----------------
 
+    /**
+     * 新建账期（v0.10）：只有到账总额、起止日期、每日吃饭保底。
+     * 四个池金额列仍写入（老库列 NOT NULL），但恒为 0，不参与任何计算。
+     */
     fun insertPeriod(
         name: String,
         startDate: String,
         endDate: String,
         incomeCents: Long,
-        fixedCents: Long,
-        baseCents: Long,
-        /** 日常弹性池。v0.8 之前叫 flexCents（弹性快乐池）。 */
-        dailyCents: Long,
-        /** 弹性享乐池。 */
-        pleasureCents: Long = 0L,
+        /** 每日吃饭保底（分/天）：安全底线 = 剩余天数 × 本值。 */
         floorDailyCents: Long,
-        mealTargetDailyCents: Long = 0L,
-        warnFlexRatio: Int = 70,
-        orangeStreakDays: Int = 2,
         noteTemplate: String = "",
         configFromPeriodId: String = ""
     ): Period {
@@ -63,14 +59,11 @@ class Repository(context: Context) {
             startDate = startDate,
             endDate = endDate,
             incomeCents = incomeCents,
-            fixedCents = fixedCents,
-            baseCents = baseCents,
-            dailyCents = dailyCents,
-            pleasureCents = pleasureCents,
+            fixedCents = 0L,
+            baseCents = 0L,
+            dailyCents = 0L,
+            pleasureCents = 0L,
             floorDailyCents = floorDailyCents,
-            mealTargetDailyCents = mealTargetDailyCents,
-            warnFlexRatio = warnFlexRatio,
-            orangeStreakDays = orangeStreakDays,
             noteTemplate = noteTemplate,
             configFromPeriodId = configFromPeriodId,
             createdAt = now(),
@@ -136,6 +129,7 @@ class Repository(context: Context) {
      *
      * 每一列都单独兜底：任何一列读不到都退化成安全默认值，
      * 绝不让一条脏数据把整个 App 拖崩——v0.3 的闪退就是从这里开始的。
+     * 池金额列读上来仅作展示兼容，计算层（FloorBudget）不使用。
      */
     private fun readPeriod(c: android.database.Cursor) = Period(
         id = c.str("id"),
@@ -351,30 +345,12 @@ class Repository(context: Context) {
         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
     )
 
-    // ---------------- 固定必扣池条目 ----------------
+    // ---------------- 固定必扣条目（遗留） ----------------
 
-    /** 覆盖式写入某个账期的必扣条目：新建账期时一次性落库。 */
-    fun replaceFixedItems(periodId: String, items: List<Pair<String, Long>>) {
-        val db = helper.writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("fixed_items", "period_id = ?", arrayOf(periodId))
-            items.forEachIndexed { i, (name, cents) ->
-                db.insertOrThrow("fixed_items", null, ContentValues().apply {
-                    put("id", newId("f"))
-                    put("period_id", periodId)
-                    put("name", name)
-                    put("amount_cents", cents)
-                    put("sort_order", i.toLong())
-                    put("created_at", now())
-                })
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-    }
-
+    /**
+     * 必扣池条目随多池废弃（v0.10）。表与历史数据保留，仅不再被界面使用；
+     * 只保留只读查询供排查，不再提供覆盖写入。
+     */
     fun fixedItems(periodId: String): List<FixedItem> {
         val out = mutableListOf<FixedItem>()
         if (periodId.isBlank()) return out

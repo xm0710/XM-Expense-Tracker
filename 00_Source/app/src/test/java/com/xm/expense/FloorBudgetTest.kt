@@ -1,0 +1,275 @@
+package com.xm.expense
+
+import com.xm.expense.domain.Bill
+import com.xm.expense.domain.BillType
+import com.xm.expense.domain.Dates
+import com.xm.expense.domain.FloorBudget
+import com.xm.expense.domain.NeedType
+import com.xm.expense.domain.Period
+import com.xm.expense.domain.Pool
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 吃饭安全底线模型（v0.10）的纯逻辑测试。
+ *
+ * 核心口径：
+ *  - 余额 = 到账 − 已计入支出（吃饭不吃饭都在内）；
+ *  - 安全底线 = 剩余天数（**含今天**）× 每日吃饭保底；
+ *  - 吃饭支出不受限制；非吃饭支出触线 → 风险确认；
+ *  - 保护关闭：不校验、不提醒；
+ *  - 日期坏掉：降级不抛异常。
+ */
+class FloorBudgetTest {
+
+    private fun period(
+        start: String = "2026-12-01",
+        end: String = "2026-12-10",
+        income: Long = 100_000L,
+        floorDaily: Long = 2_500L
+    ) = Period(
+        id = "p1", name = "测试账期", startDate = start, endDate = end,
+        incomeCents = income, floorDailyCents = floorDaily
+    )
+
+    private fun expense(
+        cents: Long,
+        date: String,
+        category: String = "c_shop",
+        type: BillType = BillType.EXPENSE,
+        imported: Boolean = false,
+        excluded: Boolean = false
+    ) = Bill(
+        id = "b-${date}-${cents}-${category}", periodId = "p1", date = date,
+        amountCents = cents, categoryId = category, needType = NeedType.NEED,
+        pool = Pool.BASE, type = type, imported = imported, excludedFromPeriod = excluded
+    )
+
+    // ---------------- 快照：余额 ----------------
+
+    @Test
+    fun `余额 = 到账减去已计入支出，吃饭不吃饭都在内`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(
+                expense(3_000L, "2026-12-01", "c_meal"),
+                expense(2_000L, "2026-12-02", "c_shop")
+            ),
+            "2026-12-02",
+            protectEnabled = true
+        )
+        assertEquals(95_000L, snap.balanceCents)
+    }
+
+    @Test
+    fun `收入不进余额`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(expense(3_000L, "2026-12-01", type = BillType.INCOME, category = "i_allowance")),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertEquals(100_000L, snap.balanceCents)
+    }
+
+    @Test
+    fun `导入账单与不计入的都不扣余额`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(
+                expense(3_000L, "2026-12-01", imported = true),
+                expense(2_000L, "2026-12-01", excluded = true),
+                expense(1_000L, "2026-12-01")
+            ),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertEquals(99_000L, snap.balanceCents)
+    }
+
+    @Test
+    fun `退款冲减支出，余额回升`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(
+                expense(5_000L, "2026-12-01"),
+                expense(2_000L, "2026-12-02", type = BillType.REFUND)
+            ),
+            "2026-12-02",
+            protectEnabled = true
+        )
+        assertEquals(97_000L, snap.balanceCents)
+    }
+
+    @Test
+    fun `未来的支出不提前扣余额`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(expense(5_000L, "2026-12-05")),
+            "2026-12-02",
+            protectEnabled = true
+        )
+        assertEquals(100_000L, snap.balanceCents)
+    }
+
+    // ---------------- 快照：安全底线 ----------------
+
+    @Test
+    fun `安全底线 = 剩余天数含今天 乘以 保底`() {
+        // 12-01 ~ 12-10 共 10 天；今天是 12-03 → 剩余 8 天（含今天）
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-03", protectEnabled = true)
+        assertEquals(10, snap.totalDays)
+        assertEquals(8, snap.daysRemaining)
+        assertEquals(20_000L, snap.safeFloorCents)
+        assertEquals(80_000L, snap.freeCents)
+    }
+
+    @Test
+    fun `每过完一天底线自动降一档`() {
+        val p = period(floorDaily = 2_500L)
+        val d1 = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = true)
+        val d2 = FloorBudget.snapshot(p, emptyList(), "2026-12-02", protectEnabled = true)
+        assertEquals(25_000L, d1.safeFloorCents)
+        assertEquals(22_500L, d2.safeFloorCents)
+    }
+
+    @Test
+    fun `吃饭浮动不影响底线，吃超直接扣余额`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(
+                expense(8_000L, "2026-12-01", "c_meal"),
+                expense(500L, "2026-12-02", "c_meal")
+            ),
+            "2026-12-02",
+            protectEnabled = true
+        )
+        // 今天 12-02，账期到 12-10：剩余 9 天（含今天）× 2500 = 22500，不因吃多吃少变化
+        assertEquals(22_500L, snap.safeFloorCents)
+        // 余额扣掉了全部吃饭支出（8500），这就是「吃超直接扣、吃少留缓冲」
+        assertEquals(91_500L, snap.balanceCents)
+        assertEquals(8_500L, snap.mealSpentCents)
+    }
+
+    @Test
+    fun `账期过完后底线归零，余额全部可自由支配`() {
+        val p = period(end = "2026-12-10")
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-15", protectEnabled = true)
+        assertEquals(0, snap.daysRemaining)
+        assertEquals(0L, snap.safeFloorCents)
+        assertEquals(100_000L, snap.freeCents)
+    }
+
+    @Test
+    fun `今天早于账期开始时底线按整期算`() {
+        val p = period(start = "2026-12-10", end = "2026-12-19")
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = true)
+        assertEquals(0, snap.daysElapsed)
+        assertEquals(10, snap.daysRemaining)
+        assertEquals(25_000L, snap.safeFloorCents)
+    }
+
+    // ---------------- 触线判定 ----------------
+
+    @Test
+    fun `非吃饭消费触线返回风险`() {
+        // 12-01~12-10 共 10 天 → 底线 25000；到账 30000，余额充足但一笔 8000 会压穿
+        val p = period(income = 30_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = true)
+        val risk = FloorBudget.checkExpense(snap, 8_000L, "c_shop")
+        assertNotNull(risk)
+        assertEquals(22_000L, risk!!.balanceAfterCents)
+        assertEquals(25_000L, risk.safeFloorCents)
+        assertEquals(3_000L, risk.shortfallCents)
+        assertFalse(risk.alreadyBelow)
+    }
+
+    @Test
+    fun `不触线的非吃饭消费不弹确认`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = true)
+        assertNull(FloorBudget.checkExpense(snap, 5_000L, "c_shop"))
+    }
+
+    @Test
+    fun `吃饭消费永不触发确认`() {
+        val p = period(income = 10_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = true)
+        // 余额 100 < 底线 25000，吃饭照吃、不弹确认
+        assertNull(FloorBudget.checkExpense(snap, 8_000L, "c_meal"))
+    }
+
+    @Test
+    fun `保护关闭时不校验底线`() {
+        val p = period(income = 10_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = false)
+        assertNull(FloorBudget.checkExpense(snap, 9_000L, "c_shop"))
+        assertFalse(snap.isBelowFloor)
+    }
+
+    @Test
+    fun `余额已在底线以下时，后续非吃饭每笔都要确认`() {
+        val p = period(income = 20_000L, floorDaily = 2_500L)
+        // 先花掉 18000：余额 2000 < 底线 25000
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(expense(18_000L, "2026-12-01")),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertTrue(snap.isBelowFloor)
+        val risk = FloorBudget.checkExpense(snap, 500L, "c_shop")
+        assertNotNull(risk)
+        assertTrue(risk!!.alreadyBelow)
+    }
+
+    @Test
+    fun `金额为零或负不触发确认`() {
+        val p = period(income = 10_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-01", protectEnabled = true)
+        assertNull(FloorBudget.checkExpense(snap, 0L, "c_shop"))
+        assertNull(FloorBudget.checkExpense(snap, -100L, "c_shop"))
+    }
+
+    // ---------------- 降级 ----------------
+
+    @Test
+    fun `坏日期账期降级不抛异常`() {
+        val p = period(start = "2026-1-5", end = "2026-2-4")
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-06", protectEnabled = true)
+        assertEquals(0, snap.totalDays)
+        assertEquals(0L, snap.safeFloorCents)
+        assertEquals(100_000L, snap.balanceCents)
+    }
+
+    @Test
+    fun `今天不是合法日期时降级`() {
+        val p = period()
+        val snap = FloorBudget.snapshot(p, emptyList(), "not-a-date", protectEnabled = true)
+        assertNotNull(snap)
+        assertEquals(0L, snap.safeFloorCents)
+    }
+
+    // ---------------- 吃饭分类 ----------------
+
+    @Test
+    fun `只有三餐算吃饭，咖啡奶茶不算`() {
+        assertTrue(FloorBudget.isMeal("c_meal"))
+        assertFalse(FloorBudget.isMeal("c_coffee"))
+        assertFalse(FloorBudget.isMeal("c_milktea"))
+        assertFalse(FloorBudget.isMeal("c_dine"))
+        assertFalse(FloorBudget.isMeal("c_water"))
+        assertFalse(FloorBudget.isMeal("c_shop"))
+    }
+}

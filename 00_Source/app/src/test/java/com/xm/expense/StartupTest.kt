@@ -114,8 +114,7 @@ class StartupTest {
     fun `正常账期与坏账期混在一起时，App 只展示正常那个`() {
         val good = Repo.get(ctx).insertPeriod(
             name = "正常", startDate = "2026-12-01", endDate = "2026-12-30",
-            incomeCents = 500000, fixedCents = 100000, baseCents = 300000,
-            dailyCents = 100000, floorDailyCents = 2500
+            incomeCents = 500000, floorDailyCents = 2500
         )
         DbHelper(ctx).writableDatabase.execSQL(
             """INSERT INTO periods
@@ -206,7 +205,8 @@ class StartupTest {
         val state = AppState(ctx)
         assertEquals(1, state.periods.size)
         assertEquals(0, state.brokenPeriods.size)
-        assertEquals(3550L, state.snapshot!!.base.spent)
+        // 余额 = 到账 500000 − 两笔吃饭支出 3550
+        assertEquals(496450L, state.snapshot!!.balanceCents)
     }
 
     @Test
@@ -228,13 +228,13 @@ class StartupTest {
         val state = AppState(ctx)
         val err = state.createPeriod(
             name = "12月", startDate = "2026-12-01", endDate = "2026-12-30",
-            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, dailyCents = 64600
+            incomeCents = 200000, mealFloorDailyCents = 3000
         )
         assertNull("合法输入必须成功", err)
         assertNotNull("账期要立刻出现在列表", state.period)
         assertNotNull("快照要立刻算出来", state.snapshot)
         assertEquals(30, state.snapshot!!.totalDays)
-        assertEquals(3000L, state.snapshot!!.baseDaily)
+        assertEquals(3000L, state.snapshot!!.mealFloorDailyCents)
         // 再 refresh 一次模拟切回前台，不许崩
         state.refresh()
         assertNotNull(state.snapshot)
@@ -246,7 +246,7 @@ class StartupTest {
         for (bad in listOf("2026-1-5", "2026/12/01", "2026-02-30", "", "abc")) {
             val err = state.createPeriod(
                 name = "x", startDate = bad, endDate = "2026-12-30",
-                incomeCents = 200000, fixedCents = 0, baseCents = 100000, dailyCents = 100000
+                incomeCents = 200000
             )
             assertNotNull("$bad 应被拒绝", err)
         }
@@ -258,7 +258,18 @@ class StartupTest {
         val state = AppState(ctx)
         val err = state.createPeriod(
             name = "x", startDate = "2026-12-30", endDate = "2026-12-01",
-            incomeCents = 200000, fixedCents = 0, baseCents = 100000, dailyCents = 100000
+            incomeCents = 200000
+        )
+        assertNotNull(err)
+        assertEquals(0, Repo.get(ctx).periods().size)
+    }
+
+    @Test
+    fun `保底金额不大于 0 时被拒绝`() {
+        val state = AppState(ctx)
+        val err = state.createPeriod(
+            name = "x", startDate = "2026-12-01", endDate = "2026-12-30",
+            incomeCents = 200000, mealFloorDailyCents = 0
         )
         assertNotNull(err)
         assertEquals(0, Repo.get(ctx).periods().size)
@@ -272,7 +283,7 @@ class StartupTest {
         // 11-30 到 12-31：11 月 1 天、12 月 31 天 → 12月账期
         val err = state.createPeriod(
             name = "", startDate = "2026-11-30", endDate = "2026-12-31",
-            incomeCents = 200000, fixedCents = 0, baseCents = 100000, dailyCents = 100000
+            incomeCents = 200000
         )
         assertNull(err)
         assertEquals("12月账期", state.period?.name)
@@ -283,7 +294,7 @@ class StartupTest {
         val state = AppState(ctx)
         state.createPeriod(
             name = "十二月吃饭", startDate = "2026-11-30", endDate = "2026-12-31",
-            incomeCents = 200000, fixedCents = 0, baseCents = 100000, dailyCents = 100000
+            incomeCents = 200000
         )
         assertEquals("十二月吃饭", state.period?.name)
     }
@@ -293,28 +304,24 @@ class StartupTest {
         val state = AppState(ctx)
         state.createPeriod(
             name = "", startDate = "2026-11-30", endDate = "2026-12-29",
-            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, dailyCents = 64600,
-            warnFlexRatio = 60, orangeStreakDays = 3, noteTemplate = "食堂"
+            incomeCents = 200000, noteTemplate = "食堂"
         )
         val first = state.period!!
         state.addBill(
             amountCents = 1550, categoryId = "c_meal", needType = com.xm.expense.domain.NeedType.NEED,
-            date = "2026-12-01", note = "午餐", forceFromBase = false
+            date = "2026-12-01", note = "午餐"
         )
         assertEquals(1, state.bills.size)
 
         // 建第二个账期，挂上继承来源
         state.createPeriod(
             name = "", startDate = "2026-12-30", endDate = "2027-01-28",
-            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, dailyCents = 64600,
-            warnFlexRatio = first.warnFlexRatio, orangeStreakDays = first.orangeStreakDays,
+            incomeCents = 200000,
             noteTemplate = first.noteTemplate, inheritFromId = first.id
         )
         val second = state.period!!
 
         assertEquals("继承来源要落库", first.id, second.configFromPeriodId)
-        assertEquals(60, second.warnFlexRatio)
-        assertEquals(3, second.orangeStreakDays)
         assertEquals("食堂", second.noteTemplate)
         assertEquals("新账期不许带上期流水", 0, state.bills.size)
         assertEquals("上期账单还在库里", 1, Repo.get(ctx).bills(first.id).size)
@@ -322,24 +329,22 @@ class StartupTest {
     }
 
     @Test
-    fun `必扣池条目随账期各自独立`() {
+    fun `吃饭保底随新账期沿用上期值`() {
         val state = AppState(ctx)
         state.createPeriod(
             name = "", startDate = "2026-11-30", endDate = "2026-12-29",
-            incomeCents = 200000, fixedCents = 25500, baseCents = 90000, dailyCents = 84500,
-            fixedItems = listOf("话费" to 5500L, "电费" to 20000L)
+            incomeCents = 200000, mealFloorDailyCents = 3000
         )
         val first = state.period!!
-        assertEquals(listOf("话费", "电费"), state.fixedItemsOf(first.id).map { it.name })
+        assertEquals(3000L, first.floorDailyCents)
 
-        // 新账期用不同的必扣项，上期明细不许被覆盖
+        // 新账期沿用同一个保底（沿用上期是弹窗层的预填，数据层各自独立）
         state.createPeriod(
             name = "", startDate = "2026-12-30", endDate = "2027-01-28",
-            incomeCents = 200000, fixedCents = 19900, baseCents = 90000, dailyCents = 90100,
-            fixedItems = listOf("开卡费" to 19900L)
+            incomeCents = 200000, mealFloorDailyCents = 2000
         )
-        assertEquals(listOf("开卡费"), state.fixedItems.map { it.name })
-        assertEquals("上期明细不能被改写", listOf("话费", "电费"), state.fixedItemsOf(first.id).map { it.name })
+        assertEquals(2000L, state.period!!.floorDailyCents)
+        assertEquals("上期保底不能被改写", 3000L, first.floorDailyCents)
     }
 
     // ---------------- 6. 反复启动 ----------------
@@ -349,7 +354,7 @@ class StartupTest {
         val first = AppState(ctx)
         first.createPeriod(
             name = "12月", startDate = "2026-12-01", endDate = "2026-12-30",
-            incomeCents = 200000, fixedCents = 0, baseCents = 100000, dailyCents = 100000
+            incomeCents = 200000
         )
         repeat(5) {
             val s = AppState(ctx)
