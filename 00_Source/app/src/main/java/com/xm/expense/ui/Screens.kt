@@ -891,6 +891,9 @@ private enum class CalendarMode(val label: String) {
     EXPENSE("支出")
 }
 
+/** 日历热力底色的方向：收入绿、支出红（与收支语义色一致）。 */
+private enum class HeatTone { INCOME, EXPENSE }
+
 @Composable
 fun CalendarScreen(
     state: AppState,
@@ -1023,6 +1026,14 @@ fun CalendarScreen(
                                     isSelected = cell.date == selectedDate,
                                     inScope = inScope,
                                     heat = if (inScope) heat.toFloat() / heatMax else 0f,
+                                    // 热力色按收支方向走：收入绿、支出/结余负红（与参考图一致）。
+                                    // 收&支混合档看净额方向：收>支偏绿，否则偏红。
+                                    tone = when (mode) {
+                                        CalendarMode.INCOME -> HeatTone.INCOME
+                                        CalendarMode.BALANCE -> if (cell.totals.balance >= 0L) HeatTone.INCOME else HeatTone.EXPENSE
+                                        CalendarMode.EXPENSE -> HeatTone.EXPENSE
+                                        CalendarMode.BOTH -> if (cell.totals.income > cell.totals.expense) HeatTone.INCOME else HeatTone.EXPENSE
+                                    },
                                     modifier = Modifier.weight(1f),
                                     onClick = { selectedDate = cell.date }
                                 )
@@ -1108,7 +1119,7 @@ fun CalendarScreen(
 /**
  * 日历里的一个格子：日期数字 + 热力底色 + 按当前口径显示的金额。
  *
- * 热力：底色随金额深浅变化（GitHub 贡献图那种观感），不再是「只有数字」的裸格子。
+ * 热力：底色按收支方向着色——收入绿、支出红，金额越大越深（GitHub 贡献图那种观感）。
  * 选中态用实心墨色盖过热力；界外日期灰显、不着色。
  */
 @Composable
@@ -1122,13 +1133,15 @@ private fun CalendarCellView(
     inScope: Boolean = true,
     /** 当前金额相对可见区间最大值的比例 0..1，驱动热力底色。 */
     heat: Float = 0f,
+    /** 热力方向：收入绿、支出红。 */
+    tone: HeatTone = HeatTone.EXPENSE,
     onClick: () -> Unit
 ) {
     val t = cell.totals
     val (text, rawColor) = when (mode) {
         CalendarMode.BOTH -> when {
             t.expense > 0L && t.income > 0L -> "收${Money.format(t.income)}" to Palette.Income
-            t.expense > 0L -> "-${Money.format(t.expense)}" to Palette.Ink
+            t.expense > 0L -> "-${Money.format(t.expense)}" to Palette.Red
             t.income > 0L -> "+${Money.format(t.income)}" to Palette.Income
             else -> "" to Palette.Muted
         }
@@ -1138,20 +1151,25 @@ private fun CalendarCellView(
             else -> Money.format(t.balance) to Palette.Red
         }
         CalendarMode.INCOME -> if (t.income > 0L) "+${Money.format(t.income)}" to Palette.Income else "" to Palette.Muted
-        CalendarMode.EXPENSE -> if (t.expense > 0L) "-${Money.format(t.expense)}" to Palette.Ink else "" to Palette.Muted
+        CalendarMode.EXPENSE -> if (t.expense > 0L) "-${Money.format(t.expense)}" to Palette.Red else "" to Palette.Muted
     }
     // 界外日期：金额收进灰色，跟「不计入本账期」的灰显同一个语义
     val color = if (inScope) rawColor else Palette.Muted
 
-    // 热力底色：从纸白到琥珀的 5 档插值，金额越高越深；无量则不着色。
+    // 热力底色：收入=绿、支出=红，金额越大颜色越深（参考收支语义色 Palette.Income / Red）。
+    // 用浅纸色起步而不是纯白，保证小额也看得出一点点色；无量则不着色。
     val heatSafe = heat.coerceIn(0f, 1f)
+    val (heatStart, heatEnd) = when (tone) {
+        HeatTone.INCOME -> Color(0xFFDCEDE3) to Palette.Income   // 浅绿 → 深绿
+        HeatTone.EXPENSE -> Color(0xFFF4DED9) to Palette.Red     // 浅红 → 深红
+    }
     val heatBg = if (inScope && cell.inMonth && heatSafe > 0f) {
-        lerp(Palette.Card, Palette.Orange, (0.12f + 0.72f * heatSafe).coerceIn(0f, 1f))
+        lerp(heatStart, heatEnd, (0.10f + 0.82f * heatSafe).coerceIn(0f, 1f))
     } else {
         Color.Transparent
     }
     // 深色热力底上文字改浅，保证可读（reduced-transparency 由系统主题兜底）
-    val onHeat = heatSafe > 0.55f
+    val onHeat = heatSafe > 0.52f
     val inkColor = if (isSelected) Palette.Paper
         else if (onHeat && inScope) Palette.Card
         else if (cell.inMonth) Palette.Ink

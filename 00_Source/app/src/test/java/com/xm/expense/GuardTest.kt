@@ -531,45 +531,88 @@ class GuardTest {
     }
 
     @Test
-    fun `收支岛与核对岛的默认开关都必须是开的`() {
-        // 两道开关任一默认关都会让「收支/核对上岛」开箱即失效：
-        //  budgetIslandEnabled 默认关 → 收支压根不推通知；
-        //  islandEnabled 默认关 → 通知不挂岛参数。
-        // v0.12 起两者都必须默认开（用户可在设置页关）。
+    fun `收支提醒总开关必须默认开`() {
+        // budgetIslandEnabled 现在语义是「收支提醒推送总开关」——默认关开箱就没提醒。
+        // islandEnabled 是遗留开关（v0.12.1 起不再影响通知），仅保留设置页兼容，不再断言。
         val prefs = src("data/Prefs.kt")
         assertTrue(
-            "预算提醒上岛必须默认开",
+            "预算提醒必须默认开",
             prefs.contains("getBoolean(\"budget_island_enabled\", true)")
         )
-        assertTrue(
-            "超级岛适配必须默认开",
-            prefs.contains("getBoolean(\"island_enabled\", true)")
-        )
     }
 
     @Test
-    fun `记账岛与核对岛的岛参数必须填真实内容`() {
-        // 空对象区域 + baseInfo.type=2 导致上版收支/核对都拉不起岛。
-        // 这里守的是 FocusNotification 的实现约定，FocusNotificationTest 守参数值本身。
+    fun `记账与核对通知绝不许塞岛参数`() {
+        // v0.12 事故：给通知塞 miui.focus.param → 个人包鉴权失败 → 通知被吞成轻提示，
+        // 用户既上不了岛也收不到普通通知。上岛改由用户侧 LSPosed/HyperIsland 模块接管。
+        // 这条守卫防止以后谁「好心」把 attach 调用加回来。
         val f = src("util/FocusNotification.kt")
-        assertTrue("大岛必须构造 textInfo", f.contains("\"textInfo\""))
-        assertTrue("attach 不许再用 isSupported 当门禁把自己挡掉",
-            !f.substring(f.indexOf("fun attach(")).contains("if (!isSupported(context)) return false"))
+        val attachBody = f.substring(f.indexOf("fun attach("))
+        assertTrue("attach 必须是 no-op：直接返回 false", attachBody.contains("): Boolean = false"))
+        assertTrue("attach 不许碰 notification.extras", !attachBody.contains("putString"))
+
+        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt")) {
+            val body = src(file)
+            // 允许出现「别加回来」的注释，但不允许真实调用
+            val codeOnly = body.lines().filter { !it.trim().startsWith("*") && !it.trim().startsWith("//") }.joinToString("\n")
+            assertTrue(
+                "$file 不许调用 FocusNotification.attach",
+                !codeOnly.contains("FocusNotification.attach")
+            )
+        }
     }
 
     @Test
-    fun `聚焦通知不许把提醒静默丢掉`() {
-        // filterWhenNoPermission=true 时，没开焦点权限的用户会彻底收不到提醒——
-        // 那比「没有岛」严重得多。这条守的是「失败也只能降级」。
-        val f = src("util/FocusNotification.kt")
-        assertTrue("键名必须是 miui.focus.param", f.contains("\"miui.focus.param\""))
+    fun `提醒通知必须是干净的标准通知`() {
+        // 两个提醒渠道都用 NotificationCompat.Builder 正常 build + notify，
+        // 不靠任何厂商私有 extra 才能投递——这是「通知一定能弹」的底线。
+        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt")) {
+            val body = src(file)
+            assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
+            assertTrue("$file 必须调用 notify 投递", body.contains("notify("))
+        }
+    }
+
+    // ---------------- v0.13：图表动效与热力图语义色 ----------------
+
+    @Test
+    fun `图表重播动效必须先归零且放慢`() {
+        // v0.12 事故：LaunchedEffect(replayKey) 重跑时 Animatable 停在 1f，
+        // animateTo(1f) 原地不动 → 用户「有时候点进去没有动效」。
+        // v0.13 修复：每次重播前 snapTo(0f)，并把 spring 放慢到肉眼可辨。
+        // 这条守卫锁住约定（不是写法）：只要重播路径还在，就必须先归零再起动画。
+        val charts = src("ui/Charts.kt")
+        val effectRaw = charts.substring(
+            charts.indexOf("LaunchedEffect(replayKey)")
+        ).substringBefore("\n    }")
+        // 只认真实代码行：注释掉的 snapTo 不算数（否则「注释掉修复」这种回归抓不到）
+        val effect = effectRaw.lines().filter {
+            val t = it.trim()
+            !t.startsWith("//") && !t.startsWith("*")
+        }.joinToString("\n")
+        assertTrue("重播必须先 snapTo(0f) 归零，否则停在 1f 时动画不播", effect.contains("snapTo(0f)"))
+        assertTrue("重播必须 animateTo(1f) 走到终点", effect.contains("animateTo("))
+        val snapAt = effect.indexOf("snapTo(0f)")
+        val animateAt = effect.indexOf("animateTo(")
+        assertTrue("snapTo(0f) 必须排在 animateTo 之前", snapAt in 0 until animateAt)
+        assertTrue("动效必须放慢：StiffnessLow（MediumLow 太快，用户看不清）", charts.contains("Spring.StiffnessLow"))
+    }
+
+    @Test
+    fun `日历热力图必须是收入绿支出红`() {
+        // v0.12 热力图用琥珀单色，且支出金额用 Ink 色，用户反馈「收支颜色反了/太丑」。
+        // v0.13 改为收支语义色：收入绿、支出红，金额越大底越深。
+        // 守卫锁约定：两条语义色都存在、tone 按收支方向分流、支出文字用 Red 而非 Ink。
+        val screens = src("ui/Screens.kt")
+        assertTrue("热力方向枚举必须区分收入/支出", screens.contains("enum class HeatTone"))
+        assertTrue("HeatTone 必须含 INCOME", screens.contains("HeatTone.INCOME"))
+        assertTrue("HeatTone 必须含 EXPENSE", screens.contains("HeatTone.EXPENSE"))
+        assertTrue("收入热力必须落到语义绿 Palette.Income", screens.contains("HeatTone.INCOME -> Color"))
+        assertTrue("支出热力必须落到语义红 Palette.Red", screens.contains("HeatTone.EXPENSE -> Color"))
+        val cell = screens.substring(screens.indexOf("private fun CalendarCellView("))
         assertTrue(
-            "必须显式写 false",
-            f.contains("""put("filterWhenNoPermission", false)""")
+            "支出金额文字必须用 Palette.Red，不许退回 Palette.Ink",
+            cell.contains("to Palette.Red") && !cell.contains("t.expense > 0L -> \"-\${Money.format(t.expense)}\" to Palette.Ink")
         )
-        // 调用侧必须包在容错里，且要在通知已 build 之后才挂参数
-        val reminder = src("util/CheckReminder.kt")
-        assertTrue("提醒必须挂岛参数", reminder.contains("FocusNotification.attach"))
-        assertTrue("attach 必须在 build() 之后", reminder.indexOf("FocusNotification.attach") > reminder.indexOf(".build()"))
     }
 }

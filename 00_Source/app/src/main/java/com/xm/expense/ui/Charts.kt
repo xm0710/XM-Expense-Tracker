@@ -41,9 +41,14 @@ import kotlin.math.max
  * 图表进入动效的进度 0→1。
  *
  * 借鉴 Apple「动画从当前值开始、用弹簧而非定时曲线」的做法：用 Animatable 从 0
- * 弹到 1，数据变化时（换账期/换筛选）通过 replayKey 重新播放，用户切口径能立刻
- * 看到曲线/扇区「长出来」的过程，而不是硬切。
+ * 弹到 1，数据变化时（换账期/换筛选）通过 replayKey 重新播放。
  *
+ * 「每次点进去都要有动效」：数据变化时 replayKey 改变，LaunchedEffect 随之重跑。
+ * 关键在于重跑时先 snapTo(0) 再 animateTo(1)：v0.12 漏了这步，Animatable 停在 1f，
+ * animateTo(1f) 原地不动，这就是「有时候点进去不播」的根因。离开页面再回来，
+ * composable 重新进入 composition、remember 清空，Animatable 从 0 起，同样会重播。
+ *
+ * 动效刻意放慢：StiffnessLow + 无过冲，约 0.7~1 秒走完，肉眼能看清「长出来」。
  * reduced-motion：系统把动画时长缩放设为 0 时直接给 1，不播动画——保留信息、
  * 去掉动效，符合无障碍约定。
  */
@@ -61,6 +66,7 @@ private fun rememberEnterProgress(replayKey: Any): Float {
     }
     val anim = remember { Animatable(0f) }
     LaunchedEffect(replayKey) {
+        // 每次都从 0 起步，否则 Animatable 停在 1f 时 animateTo(1f) 什么都不做
         anim.snapTo(0f)
         if (reducedMotion) {
             anim.snapTo(1f)
@@ -69,7 +75,7 @@ private fun rememberEnterProgress(replayKey: Any): Float {
                 targetValue = 1f,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+                    stiffness = Spring.StiffnessLow
                 )
             )
         }
