@@ -65,10 +65,44 @@ object BillImporter {
         val (kind, payload) = unwrap(fileName, bytes, password)
         val table = when (kind) {
             "xlsx" -> Xlsx.readSheet(payload)
-            "csv" -> Csv.parse(String(payload, Charsets.UTF_8))
+            "csv" -> Csv.parse(decodeText(payload))
             else -> throw ImportException("认不出这个文件格式：$kind")
         }
         return fromTable(table, kind)
+    }
+
+    /**
+     * 文本解码：UTF-8 与 GBK 自动判别。
+     *
+     * ⚠️ 支付宝导出的 CSV 是 **GBK**，微信导出的是 UTF-8。
+     * 早先这里写死 `String(bytes, UTF_8)`，支付宝文件的表头一进内存就是乱码，
+     * `scoreHeader` 一个字都认不出来 → 报「没找到表头」。
+     * 文件没错，是解码错了。
+     *
+     * 判别方法：先按 UTF-8 **严格**解码（非法字节直接报错，不做替换）。
+     * GBK 的双字节高位落在 0x81–0xFE，几乎不可能构成合法 UTF-8 序列，
+     * 所以「严格 UTF-8 能过」基本等价于「这确实是 UTF-8」。
+     */
+    fun decodeText(bytes: ByteArray): String {
+        // 带 BOM 的 UTF-8 直接确定，别让 BOM 跑进第一个表头单元格
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+
+        val strictUtf8 = runCatching {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes))
+                .toString()
+        }.getOrNull()
+        if (strictUtf8 != null) return strictUtf8
+
+        // 退到 GB18030（GBK 的超集，覆盖支付宝导出里的生僻字）
+        runCatching { return String(bytes, java.nio.charset.Charset.forName("GB18030")) }
+        return String(bytes, Charsets.ISO_8859_1)
     }
 
     // ======================= 容器拆解 =======================
@@ -118,7 +152,13 @@ object BillImporter {
 
         val headerIdx = table.indexOfFirst { row -> scoreHeader(row) >= 2 }
         if (headerIdx < 0) {
-            throw ImportException("没找到表头。请确认这是账单明细导出文件（应含「日期」「金额」等列）")
+            // 失败时把读到的内容摊给用户看：不然「没找到表头」等于让人自己猜
+            val preview = table.take(4).mapIndexed { i, r ->
+                "第 ${i + 1} 行： " + r.joinToString(" | ").take(160)
+            }.joinToString("\n")
+            throw ImportException(
+                "没找到表头（应该含「日期」「金额」「收/支」等列）。\n读取到的前几行是：\n$preview"
+            )
         }
         val header = table[headerIdx]
         val cols = Columns(header)
@@ -134,6 +174,15 @@ object BillImporter {
             }
             val raw = table[i]
             if (raw.all { it.isBlank() }) continue
+
+            // 交易状态先过一遍：支付宝里「交易关闭」「交易失败」的行钱根本没花出去，
+            // 金额却不是 0。放进账本会让支出合计凭空变大，也会占掉三池额度。
+            val statusText = cols.status?.let { raw.getOrEmpty(it) }.orEmpty()
+            if (statusText.contains("关闭") || statusText.contains("失败")) {
+                skipped++
+                if (warnings.size < 5) warnings += "第 ${i + 1} 行交易未成立（$statusText），已跳过"
+                continue
+            }
 
             val dateText = cols.date?.let { raw.getOrEmpty(it) }.orEmpty()
             val amountText = cols.amount?.let { raw.getOrEmpty(it) }.orEmpty()
@@ -212,6 +261,7 @@ object BillImporter {
         val category: Int?
         val subCategory: Int?
         val note: Int?
+        val status: Int?
 
         init {
             // ⚠️ 按「关键字优先级」找列，不是按「单元格顺序」。
@@ -230,6 +280,9 @@ object BillImporter {
             category = find("记账分类", "交易分类", "分类", "类型")
             direction = find("收支类型", "收/支", "收支", "方向")
             amount = find("金额(元)", "金额（元）", "金额", "amount")
+            // 「交易状态」要排在「状态」前面：微信那列叫「当前状态」，
+            // 先匹配「状态」也能命中，但先试更长更精确的写法更稳。
+            status = find("交易状态", "当前状态", "状态")
             note = find("商品说明", "商品", "备注", "商户", "交易对方", "说明", "note")
         }
     }
@@ -338,9 +391,10 @@ object BillImporter {
     // ======================= CSV =======================
 
     object Csv {
-        /** 极简 CSV：支持引号包裹、字段内逗号/换行、UTF-8 BOM。 */
+        /** 极简 CSV：支持引号包裹、字段内逗号/换行、UTF-8 BOM、Tab 分隔。 */
         fun parse(text: String): List<List<String>> {
             val s = text.removePrefix("\uFEFF")
+            val delim = detectDelimiter(s)
             val rows = mutableListOf<List<String>>()
             var cur = mutableListOf<String>()
             val field = StringBuilder()
@@ -353,7 +407,7 @@ object BillImporter {
                         field.append('"'); i++
                     }
                     c == '"' -> inQuotes = !inQuotes
-                    !inQuotes && c == ',' -> { cur += field.toString(); field.setLength(0) }
+                    !inQuotes && c == delim -> { cur += field.toString(); field.setLength(0) }
                     !inQuotes && (c == '\n' || c == '\r') -> {
                         if (c == '\r' && i + 1 < s.length && s[i + 1] == '\n') i++
                         cur += field.toString(); field.setLength(0)
@@ -368,6 +422,26 @@ object BillImporter {
                 rows += cur
             }
             return rows
+        }
+
+        /**
+         * 判别分隔符：Tab 还是逗号。
+         *
+         * 支付宝、微信导出都是逗号 CSV，但部分银行流水与旧版导出工具用 Tab。
+         * 只看前 20 个非空行，谁出现得多用谁——数据行里引号内的逗号会被算进去，
+         * 但表头行不带引号，整体上 Tab 表与逗号表很容易分开。
+         */
+        private fun detectDelimiter(text: String): Char {
+            var tabs = 0
+            var commas = 0
+            var lines = 0
+            for (line in text.lineSequence()) {
+                if (line.isBlank()) continue
+                tabs += line.count { it == '\t' }
+                commas += line.count { it == ',' }
+                if (++lines >= 20) break
+            }
+            return if (tabs > commas) '\t' else ','
         }
     }
 

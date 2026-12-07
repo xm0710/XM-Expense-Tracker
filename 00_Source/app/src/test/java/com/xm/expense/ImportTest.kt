@@ -62,6 +62,86 @@ class ImportTest {
         }
     }
 
+    // ---------------- 支付宝（GBK） ----------------
+
+    /** 支付宝真实导出的形状：前面几行说明 + 12 列表头 + GBK 编码。 */
+    private val alipayGbk: ByteArray by lazy {
+        """
+            支付宝交易记录明细查询
+            账号:[test@example.com]
+            起始日期:[2026-11-30 00:00:00]    终止日期:[2026-12-06 23:59:59]
+            ---------------------------------交易记录明细列表------------------------------------
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+            2026-11-30 08:12:34,餐饮美食,肯德基,,肯德基早餐,支出,12.00,余额宝,交易成功,20261130001,,,
+            2026-12-01 12:30:00,餐饮美食,某食堂,,午餐,支出,15.50,余额宝,交易成功,20261201001,,,
+            2026-12-02 20:00:00,日用百货,某超市,,洗发水,支出,19.00,花呗,交易关闭,20261202001,,,
+            2026-12-03 10:00:00,转账红包,妈妈,,生活费,收入,1500.00,余额,交易成功,20261203001,,,
+            2026-12-04 09:00:00,其他,,,不计收支,不计收支,373.85,,交易成功,20261204001,,,
+        """.trimIndent().toByteArray(charset("GBK"))
+    }
+
+    @Test
+    fun `支付宝 GBK 编码账单能识别`() {
+        val r = BillImporter.parse("alipay.csv", alipayGbk)
+        // 5 笔数据里：1 笔交易关闭 + 1 笔不计收支被跳过，留 3 笔
+        assertEquals("应解析出 3 笔有效账单", 3, r.rows.size)
+        assertEquals("关闭与不计收支共跳过 2 笔", 2, r.skipped)
+        assertEquals("支出 12.00 + 15.50", 2750L, r.expenseCents)
+        assertEquals("收入 1500.00", 150000L, r.incomeCents)
+
+        assertEquals("2026-11-30", r.rows[0].date)
+        assertEquals("08:12:34", r.rows[0].time)
+        assertEquals(BillType.EXPENSE, r.rows[0].type)
+        assertEquals("c_meal", r.rows[0].categoryId)
+        assertEquals(BillType.INCOME, r.rows[2].type)
+        assertEquals("i_allowance", r.rows[2].categoryId)
+    }
+
+    @Test
+    fun `GBK 文本解码后表头是可读中文`() {
+        // 这一条直接钉死「按 UTF-8 解 GBK 会变乱码」这个错
+        val text = BillImporter.decodeText(alipayGbk)
+        assertTrue("GBK 解码失败，表头是：$text", text.contains("交易时间"))
+        assertTrue(text.contains("交易分类"))
+        assertTrue(text.contains("商品说明"))
+    }
+
+    @Test
+    fun `UTF-8 账单解码不受影响`() {
+        val utf8 = "交易时间,收/支,金额(元)\n2026-12-06 10:00:00,支出,8.80\n".toByteArray()
+        assertTrue(BillImporter.decodeText(utf8).contains("交易时间"))
+        val r = BillImporter.parse("u.csv", utf8)
+        assertEquals(1, r.rows.size)
+    }
+
+    @Test
+    fun `带 BOM 的 UTF-8 不会把 BOM 混进第一个表头`() {
+        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        val body = "交易时间,收/支,金额(元)\n2026-12-06 10:00:00,支出,8.80\n".toByteArray()
+        val r = BillImporter.parse("bom.csv", bom + body)
+        assertEquals(1, r.rows.size)
+    }
+
+    @Test
+    fun `交易关闭的行不计入支出`() {
+        val csv = """
+            交易时间,交易分类,商品说明,收/支,金额,交易状态
+            2026-12-02 20:00:00,日用百货,洗发水,支出,19.00,交易关闭
+            2026-12-03 20:00:00,日用百货,毛巾,支出,9.00,交易成功
+        """.trimIndent()
+        val r = BillImporter.parse("a.csv", csv.toByteArray())
+        assertEquals("关闭的 19.00 必须剔除", 1, r.rows.size)
+        assertEquals(900L, r.expenseCents)
+    }
+
+    @Test
+    fun `Tab 分隔的流水也能识别`() {
+        val tsv = "交易时间\t收/支\t金额(元)\t商品\n2026-12-06 10:00:00\t支出\t8.80\t地铁\n"
+        val r = BillImporter.parse("bank.csv", tsv.toByteArray())
+        assertEquals(1, r.rows.size)
+        assertEquals(880L, r.rows[0].amountCents)
+    }
+
     // ---------------- 字段归一化 ----------------
 
     @Test
