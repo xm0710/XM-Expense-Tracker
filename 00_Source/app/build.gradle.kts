@@ -40,8 +40,11 @@ android {
         // v0.13.2：小组件重做——规格从 4×2 改为 2×2，版面重排为
         //       账期/余额（主角）/底线/可花 四级；触线靠三处转红 + 右上角「已触线」表达，
         //       不再占一整行文案。DB 无结构变更
-        versionCode = 19
-        versionName = "0.13.2"
+        // v0.13.3：上岛掐网加 root 兜底——Shizuku 只有 shell 身份，setUidFirewallRule 在部分
+        //       HyperOS 上要系统级权限（SecurityException）；改用 KernelSU/Magisk 的 su + iptables
+        //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
+        versionCode = 20
+        versionName = "0.13.3"
     }
 
     testOptions {

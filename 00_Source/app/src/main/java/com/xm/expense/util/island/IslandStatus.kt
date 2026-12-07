@@ -54,30 +54,6 @@ object IslandStatus {
                 false
             )
         }
-        if (!ShizukuGrant.isInstalled(app)) {
-            return State(
-                Level.NEED_INSTALL,
-                "还没装 Shizuku",
-                "装 Shizuku 后启动服务（root 或无线调试），回来点授权；没装就只能发普通通知",
-                false
-            )
-        }
-        if (!ShizukuGrant.isAvailable()) {
-            return State(
-                Level.NEED_SERVICE,
-                "Shizuku 服务没在运行",
-                "打开 Shizuku 应用，点「启动服务」，再回来看这一步",
-                false
-            )
-        }
-        if (!ShizukuGrant.hasPermission()) {
-            return State(
-                Level.NEED_PERMISSION,
-                "Shizuku 还没授权本应用",
-                "点下面的「授予 Shizuku 权限」，在弹窗里选「允许」",
-                true
-            )
-        }
         if (XmsfGate.xmsfUid(app) == null) {
             return State(
                 Level.NOT_SUPPORTED,
@@ -86,11 +62,43 @@ object IslandStatus {
                 false
             )
         }
+        if (XmsfGate.isShizukuReady()) {
+            return State(
+                Level.READY,
+                "已就绪（Shizuku）",
+                "记账 / 捕获时会先掐断小米服务框架的网络、挂参数、再恢复；失败自动退回普通通知",
+                false
+            )
+        }
+        if (runCatching { com.xm.expense.data.Prefs(app).islandRootGate }.getOrDefault(false)) {
+            return State(
+                Level.READY,
+                "已就绪（root 掐网）",
+                "iptables 按 uid 丢包 → 挂参数 → 恢复；失败自动退回普通通知",
+                false
+            )
+        }
+        if (!ShizukuGrant.isInstalled(app)) {
+            return State(
+                Level.NEED_INSTALL,
+                "没有 Shizuku，但可以走 root",
+                "点下面的「自检上岛链路」会弹一次 su 授权；成功一次之后就一直走 root 掐网",
+                false
+            )
+        }
+        if (!ShizukuGrant.isAvailable()) {
+            return State(
+                Level.NEED_SERVICE,
+                "Shizuku 服务没在运行",
+                "打开 Shizuku 点「启动服务」；或者直接点「自检上岛链路」用 root 兜底",
+                false
+            )
+        }
         return State(
-            Level.READY,
-            "已就绪：可以试着上岛",
-            "记账 / 捕获时会先掐断小米服务框架的网络、挂参数、再恢复；失败自动退回普通通知",
-            false
+            Level.NEED_PERMISSION,
+            "Shizuku 还没授权本应用",
+            "点「授予 Shizuku 权限」在弹窗里选允许；不想用 Shizuku 就直接点「自检上岛链路」走 root",
+            true
         )
     }
 
@@ -120,12 +128,22 @@ object IslandStatus {
         lines += "小米服务框架 UID：" + (uid?.toString() ?: "未找到")
         if (uid == null) return lines.joinToString("\n")
 
+        lines += "Shizuku 掐网权限：" + if (XmsfGate.isShizukuReady()) "有" else "无（只能走 root）"
+
         val blocked = runCatching { XmsfGate.block(app) }.getOrDefault(false)
         lines += "掐网：" + if (blocked) "成功（后端 ${XmsfGate.lastBackend ?: "?"}）" else "失败"
-        if (blocked) {
+        if (!blocked) {
+            lines += "失败原因：" + XmsfGate.lastError.ifBlank { "未知" }
+            lines += "root 探测：" + if (RootShell.available()) {
+                "su 可用，但 iptables 规则没落地"
+            } else {
+                "su 不可用（${RootShell.lastError.ifBlank { "未授权或没有 su" }}）"
+            }
+        } else {
             val restored = runCatching { XmsfGate.restore(app) }.getOrDefault(false)
             lines += "恢复：" + if (restored) "成功" else "失败（重启手机或开关飞行模式即可复位）"
-        } else {
+        }
+        if (!blocked) {
             lines += "结论：掐网没走通 → 现在只会发普通通知，岛不会出现"
         }
         if (!allowed) {

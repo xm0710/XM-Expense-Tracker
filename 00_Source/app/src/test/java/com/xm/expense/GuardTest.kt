@@ -594,6 +594,21 @@ class GuardTest {
     }
 
     @Test
+    fun `掐网必须有 root 兜底且失败要能说清原因`() {
+        // v0.13.2 真机事故：Shizuku 只能拿 shell 身份，setUidFirewallRule 在部分 HyperOS
+        // 上要系统级权限，抛 SecurityException → 掐网永远失败，而界面只说「失败」两个字，
+        // 用户和我都无从判断卡在哪。现在要求：有 root 兜底 + 失败原因必须留痕。
+        val gate = src("util/island/XmsfGate.kt")
+        assertTrue("Shizuku 之外必须有 root 兜底", gate.contains("RootShell.run("))
+        assertTrue("root 兜底必须用 iptables 按 uid 丢包", gate.contains("--uid-owner"))
+        assertTrue("规则必须用 -C 反查确认真落地了", gate.contains("-C OUTPUT"))
+        assertTrue("失败原因必须留痕", gate.contains("var lastError"))
+
+        val status = src("util/island/IslandStatus.kt")
+        assertTrue("自检必须把失败原因摊给用户", status.contains("XmsfGate.lastError"))
+    }
+
+    @Test
     fun `待确认卡片必须与收支卡片用不同通知 id`() {
         // 共用一个 id 会被系统当成同一条通知刷新：记账回执和待确认会互相顶掉，
         // 用户永远只能看到后到的那一类。

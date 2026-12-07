@@ -167,6 +167,17 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("island_enabled", true)
         set(value) = sp.edit().putBoolean("island_enabled", value).apply()
 
+    /**
+     * root 掐网是否已经验证成功过（KernelSU / Magisk）。
+     *
+     * Shizuku 只能拿 shell 身份，`setUidFirewallRule` 在部分 HyperOS 上要系统级权限，
+     * 所以 v0.13.3 加了 iptables 兜底。su 会弹授权，不能在每次投递前探测，
+     * 只在第一次真正掐网成功后置真，之后 [com.xm.expense.util.island.XmsfGate.canAttempt] 认这个值。
+     */
+    var islandRootGate: Boolean
+        get() = sp.getBoolean("island_root_gate", false)
+        set(value) = sp.edit().putBoolean("island_root_gate", value).apply()
+
     // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
 
     var pendingTag: String
