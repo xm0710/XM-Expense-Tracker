@@ -49,12 +49,30 @@ object Reports {
     fun onDate(bills: List<Bill>, date: String): List<Bill> =
         bills.filter { it.date == date }
 
+    /**
+     * **计入统计的唯一口径**（v0.5 起）。
+     *
+     * 「不计本账期」的账单（报销、他人代付、一次性支出）钱确实出去了，所以流水里留着，
+     * 但**金额和笔数都不算进合计**——否则报销一笔就等于自掏腰包两次。
+     *
+     * ⚠️ 任何页面都不许自己写 `filter`：三个页面各写一套，条数和金额必然对不上，
+     * 这是记账应用最伤信任的 bug。所有聚合入口都从这里过。
+     */
+    fun countable(bills: List<Bill>): List<Bill> = bills.filter { !it.excludedFromPeriod }
+
+    /** 计入统计的笔数。验收里「52 笔」就是它。 */
+    fun count(bills: List<Bill>): Int = countable(bills).size
+
+    /** 账期区间内的账单（含首尾）。归属以日期为准，不看 periodId。 */
+    fun inPeriod(bills: List<Bill>, period: Period): List<Bill> =
+        bills.filter { it.date >= period.startDate && it.date <= period.endDate }
+
     // ---------------- 合计 ----------------
 
     fun totals(bills: List<Bill>): Totals {
         var income = 0L
         var expense = 0L
-        for (b in bills) {
+        for (b in countable(bills)) {
             if (b.type == BillType.INCOME) income += b.amountCents else expense += b.amountCents
         }
         return Totals(income, expense)
@@ -91,7 +109,7 @@ object Reports {
 
     /** 按分类聚合，只统计指定方向（支出 / 收入）。金额大的排前面。 */
     fun byCategory(bills: List<Bill>, type: BillType): List<CategoryStat> =
-        bills.filter { it.type == type }
+        countable(bills).filter { it.type == type }
             .groupBy { it.categoryId }
             .map { (id, list) ->
                 CategoryStat(id, list.sumOf { it.amountCents }, list.size)

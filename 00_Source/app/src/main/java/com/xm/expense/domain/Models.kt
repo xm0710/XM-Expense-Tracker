@@ -46,6 +46,19 @@ data class Period(
     val flexCents: Long,
     /** 保底吃饭线（分/天），可配置，默认 2500 = 25 元/天 */
     val floorDailyCents: Long = 2500L,
+    /**
+     * 黄色预警：弹性池消耗到多少百分比就提醒。
+     *
+     * v0.5 起从硬编码常量搬到账期配置上——文档 1.3 要求「三池阈值 / 破防规则」
+     * 随新账期从上期继承，硬编码就没法继承。
+     */
+    val warnFlexRatio: Int = 70,
+    /** 橙色预警：基础池连续累计超支多少天。 */
+    val orangeStreakDays: Int = 2,
+    /** 备注模板：新建账单时预填，空 = 不用模板。 */
+    val noteTemplate: String = "",
+    /** 配置从哪个账期继承来的（仅用于「沿用自 X」提示，不影响计算）。 */
+    val configFromPeriodId: String = "",
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 ) {
@@ -115,7 +128,185 @@ data class Bill(
      * 所以导入的账单默认只出现在流水/报表/日历，不参与三池与提醒。
      */
     val imported: Boolean = false,
+
+    // ---- v0.5 记账口径 ----
+
+    /**
+     * 不计入本账期（报销 / 垫付 / 他人代付 / 一次性支出）。
+     *
+     * 语义边界要拎清：**钱确实从账户出去了，所以流水里留着**，
+     * 但它不算进本账期的支出合计、日均、趋势、饼图，也不占任何池额度。
+     * 只影响「统计」，不影响「记录」——记账应用最忌讳把用户记过的东西藏起来。
+     */
+    val excludedFromPeriod: Boolean = false,
+    /** 排除原因：已报销 / 待报销 / 他人代付 / 一次性支出。自由文本，见 [ExcludeReasons]。 */
+    val excludeReason: String = "",
+    /** 付款账户（花呗、银行卡……）；空 = 未指定，不参与账户余额计算。 */
+    val accountId: String = "",
+    /** 结算状态：花呗这类负债账户消费为 PENDING，还款后置 SETTLED。 */
+    val settleStatus: SettleStatus = SettleStatus.SETTLED,
+    /** 被哪次还款结算；删除还款时据此回滚为 PENDING。 */
+    val repaymentId: String = "",
+    /** 报销收入指向的原支出 id。 */
+    val reimburseRefId: String = "",
+    /** 交易订单号：导入去重的唯一键，同时用于「重复导入全部跳过」。 */
+    val sourceOrderNo: String = "",
+    /** 导入批次 id：用于「撤销本次导入」。 */
+    val importBatchId: String = "",
+    /** 精确时间 `yyyy-MM-dd HH:mm:ss`；[date] 仍是唯一归因日，这个只用于同日排序与展示。 */
+    val dateTime: String = "",
+    /** 导入时日期不在所属账期区间内（兜底塞入），用于提示与排查，不参与计算。 */
+    val periodMismatch: Boolean = false,
+
     val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/** 结算状态：花呗这类「消费挂账、还款结算」的账户专用。 */
+enum class SettleStatus {
+    /** 已消费未还款：欠款已形成，预算池已受影响。 */
+    PENDING,
+
+    /** 已结算：对应还款已发生。 */
+    SETTLED
+}
+
+/** 排除原因的固定选项（自由文本仍可写别的，这四项是常用。 */
+object ExcludeReasons {
+    const val REIMBURSED = "已报销"
+    const val PENDING_REIMBURSE = "待报销"
+    const val PAID_BY_OTHER = "他人代付"
+    const val ONE_OFF = "一次性支出"
+
+    val ALL = listOf(REIMBURSED, PENDING_REIMBURSE, PAID_BY_OTHER, ONE_OFF)
+}
+
+/** 账户类型：资产（余额、银行卡）/ 负债（花呗、白条、信用卡）。 */
+enum class AccountKind {
+    /** 正数 = 可用余额。 */
+    ASSET,
+
+    /** 正数 = 欠款。 */
+    LIABILITY
+}
+
+/**
+ * 账户。
+ *
+ * 为什么有它：花呗消费当场看不出钱少了，等到还款那天才肉疼。
+ * 把「消费挂账」和「还款结算」拆成两件事，才不会出现「本期支出 456 却显示还了 354.85」这种账。
+ *
+ * 余额不落冗余字段，实时由流水算（见 [Ledger]）：多存一份余额就多一处会不一致的地方。
+ */
+data class Account(
+    val id: String,
+    val name: String,
+    val kind: AccountKind = AccountKind.ASSET,
+    /** 期初余额；负债账户表示期初欠款。 */
+    val initialCents: Long = 0L,
+    val sortOrder: Int = 0,
+    val archived: Boolean = false,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/**
+ * 一次还款。
+ *
+ * **还款本身不是支出**——钱是还欠款，不是新消费。把它算进支出会让本期金额凭空涨一截，
+ * 而且下个月导入上期账单时会再算一次，重复计数。
+ */
+data class Repayment(
+    val id: String,
+    val periodId: String,
+    /** 被还的负债账户。 */
+    val accountId: String,
+    val date: String,
+    val amountCents: Long,
+    /** 还款额 − 被结算消费合计。只还最低、含分期手续费时不为 0。 */
+    val diffCents: Long = 0L,
+    /** 差额原因：最低还款 / 分期手续费 / 上期尾款。 */
+    val diffReason: String = "",
+    val note: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+) {
+    /** 差额是否为「多还」——多还的部分其实是预付下期，提示文案要不一样。 */
+    val isOverpaid: Boolean get() = diffCents > 0L
+}
+
+/** 分类规则的适用方向：支出规则和收入规则不混用。 */
+enum class RuleDirection { EXPENSE, INCOME }
+
+/**
+ * 关键词 → 分类 的映射规则。
+ *
+ * v0.4 把映射写死在代码里，害处很直接：用户永远改不了，且匹配顺序靠源码顺序，
+ * 「库迪咖啡」会被「咖啡」抢先判成刚需三餐。所以搬进表、给显式优先级：
+ * **priority 小的先匹配**，先写具体词，再写泛词。
+ */
+data class CategoryRule(
+    val id: String,
+    val keyword: String,
+    val categoryId: String,
+    val needType: NeedType = NeedType.NEED,
+    val pool: Pool = Pool.BASE,
+    val direction: RuleDirection = RuleDirection.EXPENSE,
+    /** 越小越先匹配。具体词（库迪咖啡）必须小于泛词（咖啡）。 */
+    val priority: Int = 100,
+    val enabled: Boolean = true,
+    /** 内置规则：用户可停用，但重置时能恢复。 */
+    val builtin: Boolean = true,
+    /** 命中次数：「记住这笔」时用来判断哪条规则更该保留。 */
+    val hitCount: Int = 0,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/**
+ * 一次导入的批次记录。
+ *
+ * 存在的唯一目的：**能撤销**。导入最怕「手滑选了错文件」，而一次性写进去几百笔
+ * 靠人手删是灾难。按 batchId 一条 DELETE 就全撤了。
+ */
+data class ImportBatch(
+    val id: String,
+    val fileName: String,
+    /** wxpay / alipay / appcsv / unknown */
+    val sourceKind: String,
+    /** 表头在第几行（1-based），排查「没找到表头」时第一眼要看这个。 */
+    val headerRow: Int = 0,
+    val totalRows: Int = 0,
+    val importedRows: Int = 0,
+    val skipZero: Int = 0,
+    val skipDup: Int = 0,
+    val skipClosed: Int = 0,
+    val skipOther: Int = 0,
+    val expenseCents: Long = 0L,
+    val incomeCents: Long = 0L,
+    val periodId: String = "",
+    val undone: Boolean = false,
+    val createdAt: Long = 0L
+)
+
+enum class DocKind { ANNOUNCEMENT, HELP }
+
+/**
+ * 本地 Markdown 长文：更新公告、帮助说明。
+ *
+ * 存 md 原文而不是渲染结果：渲染规则会变（字号、深浅色），原文不该跟着变。
+ * 也不存 HTML——HTML 一旦能存进来，就等于给 XSS 开了门。
+ */
+data class DocPage(
+    val id: String,
+    val kind: DocKind = DocKind.ANNOUNCEMENT,
+    val title: String,
+    val bodyMd: String = "",
+    /** 归属版本，如 v0.5；用于幂等写入与「这条公告看过没」。 */
+    val versionTag: String = "",
+    val sortOrder: Int = 0,
+    val isRead: Boolean = false,
+    val publishedAt: Long = 0L,
     val updatedAt: Long = 0L
 )
 

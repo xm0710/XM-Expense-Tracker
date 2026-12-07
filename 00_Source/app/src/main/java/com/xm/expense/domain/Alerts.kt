@@ -21,19 +21,21 @@ object Alerts {
         val message: String
     )
 
-    /** 弹性池黄色预警阈值。 */
+    /** 弹性池黄色预警阈值（默认值；v0.5 起实际阈值取 `period.warnFlexRatio`）。 */
     const val FLEX_YELLOW_RATIO = 0.70
 
-    /** 橙色预警需要连续超支的天数。 */
+    /** 橙色预警需要连续超支的天数（默认值；v0.5 起实际取 `period.orangeStreakDays`）。 */
     const val ORANGE_STREAK_DAYS = 2
 
     /**
-     * 黄色预警：弹性池消耗达到 70%。
+     * 黄色预警：弹性池消耗达到阈值（默认 70%，可按账期配置）。
      * 弹性池已花光时升级措辞（不是「快用完」而是「已用完」）。
      */
     fun yellow(snapshot: Budget.Snapshot): Alert? {
         val flex = snapshot.flex
         if (flex.total <= 0L) return null
+        // 账期没配置就退回默认值：老账期升级上来是 70，行为不变
+        val ratio = snapshot.period.warnFlexRatio.coerceIn(1, 100) / 100.0
         return when {
             flex.isExhausted -> Alert(
                 Level.YELLOW,
@@ -41,7 +43,7 @@ object Alerts {
                 "本账期网购、聚餐、加餐这类消费已全部停用。" +
                     "想继续花只能从基础伙食费里挪——那会直接压缩吃饭的钱。"
             )
-            flex.usedRatio >= FLEX_YELLOW_RATIO -> Alert(
+            flex.usedRatio >= ratio -> Alert(
                 Level.YELLOW,
                 "娱乐额度快用完",
                 "弹性池已用 ${(flex.usedRatio * 100).toInt()}%，" +
@@ -59,7 +61,8 @@ object Alerts {
      * 那是滚动预算允许的「花之前省下来的」。
      */
     fun orange(snapshot: Budget.Snapshot, overrunDays: Int): Alert? {
-        if (overrunDays < ORANGE_STREAK_DAYS) return null
+        val need = snapshot.period.orangeStreakDays.coerceAtLeast(1)
+        if (overrunDays < need) return null
         val over = -snapshot.todayAvailable
         return Alert(
             Level.ORANGE,

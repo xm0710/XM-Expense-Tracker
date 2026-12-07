@@ -125,8 +125,12 @@ object Budget {
         val spentByPool = mutableMapOf<Pool, Long>()
         for (b in bills) {
             if (b.type != BillType.EXPENSE) continue
+            // 导入的是历史事实，不参与本期的预算决策（v0.4 起的口径，v0.5 保留）
             if (b.imported) continue
-            if (b.date > today) continue
+            // 不计本账期的（报销/垫付）不占任何池
+            if (b.excludedFromPeriod) continue
+            // 上界：未来的不提前扣；下界：被兜底归入相邻账期的旧账不算进本期
+            if (b.date < period.startDate || b.date > today) continue
             spentByPool[b.pool] = (spentByPool[b.pool] ?: 0L) + b.amountCents
         }
 
@@ -203,7 +207,7 @@ object Budget {
         val spentByDate = mutableMapOf<String, Long>()
         for (b in bills) {
             if (b.type != BillType.EXPENSE || b.pool != Pool.BASE) continue
-            if (b.imported) continue
+            if (b.imported || b.excludedFromPeriod) continue
             if (b.date < period.startDate || b.date > lastDay) continue
             spentByDate[b.date] = (spentByDate[b.date] ?: 0L) + b.amountCents
         }

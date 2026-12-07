@@ -18,7 +18,16 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     companion object {
         const val DB_NAME = "xmexpense.db"
-        const val DB_VERSION = 4
+
+        /**
+         * 版本历史：
+         *  2  captures（通知待确认）
+         *  3  categories.is_income（收入分类）
+         *  4  fixed_items + bills.imported
+         *  5  periods 阈值/模板、bills 记账口径 10 列、accounts / repayments /
+         *     category_rules / import_batches / documents 五张新表
+         */
+        const val DB_VERSION = 5
     }
 
     /**
@@ -44,6 +53,10 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 base_cents integer NOT NULL,
                 flex_cents integer NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                warn_flex_ratio integer DEFAULT 70 NOT NULL,
+                orange_streak_days integer DEFAULT 2 NOT NULL,
+                note_template text DEFAULT '' NOT NULL,
+                config_from_period_id text DEFAULT '' NOT NULL,
                 created_at integer NOT NULL,
                 updated_at integer NOT NULL
             )"""
@@ -62,6 +75,16 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 is_breach integer DEFAULT 0 NOT NULL,
                 breach_reason text DEFAULT '' NOT NULL,
                 imported integer DEFAULT 0 NOT NULL,
+                excluded_from_period integer DEFAULT 0 NOT NULL,
+                exclude_reason text DEFAULT '' NOT NULL,
+                account_id text DEFAULT '' NOT NULL,
+                settle_status text DEFAULT 'SETTLED' NOT NULL,
+                repayment_id text DEFAULT '' NOT NULL,
+                reimburse_ref_id text DEFAULT '' NOT NULL,
+                source_order_no text DEFAULT '' NOT NULL,
+                import_batch_id text DEFAULT '' NOT NULL,
+                date_time text DEFAULT '' NOT NULL,
+                period_mismatch integer DEFAULT 0 NOT NULL,
                 created_at integer NOT NULL,
                 updated_at integer NOT NULL,
                 FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
@@ -94,6 +117,8 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         seedCategories(db)
         createCaptures(db)
         createFixedItems(db)
+        createV5Tables(db)
+        seedV5(db)
     }
 
     /** 固定必扣池的条目明细：话费、电费、开卡费……合计就是必扣池总额。 */
@@ -138,6 +163,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 2) createCaptures(db)
         if (oldVersion < 3) addIncomeCategories(db)
         if (oldVersion < 4) addV4Columns(db)
+        if (oldVersion < 5) addV5(db)
     }
 
     /**
@@ -153,6 +179,303 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
             db.execSQL("ALTER TABLE bills ADD COLUMN imported integer DEFAULT 0 NOT NULL")
         }
     }
+
+    /**
+     * v5：账期阈值/模板 + 账单记账口径 + 五张新表。
+     *
+     * 一律「先问再加」：ALTER TABLE 重复执行会抛 duplicate column，
+     * 而升级被触发两次在真机上并非不可能（清数据失败、进程被杀）。
+     */
+    private fun addV5(db: SQLiteDatabase) {
+        addV5PeriodColumns(db)
+        addV5BillColumns(db)
+        createV5Tables(db)
+        seedV5(db)
+    }
+
+    private fun addV5PeriodColumns(db: SQLiteDatabase) {
+        val cols = listOf(
+            Triple("warn_flex_ratio", "integer", "70"),
+            Triple("orange_streak_days", "integer", "2"),
+            Triple("note_template", "text", "''"),
+            Triple("config_from_period_id", "text", "''")
+        )
+        for ((name, type, def) in cols) {
+            if (!hasColumn(db, "periods", name)) {
+                db.execSQL("ALTER TABLE periods ADD COLUMN $name $type DEFAULT $def NOT NULL")
+            }
+        }
+    }
+
+    private fun addV5BillColumns(db: SQLiteDatabase) {
+        val cols = listOf(
+            Triple("excluded_from_period", "integer", "0"),
+            Triple("exclude_reason", "text", "''"),
+            Triple("account_id", "text", "''"),
+            Triple("settle_status", "text", "'SETTLED'"),
+            Triple("repayment_id", "text", "''"),
+            Triple("reimburse_ref_id", "text", "''"),
+            Triple("source_order_no", "text", "''"),
+            Triple("import_batch_id", "text", "''"),
+            Triple("date_time", "text", "''"),
+            Triple("period_mismatch", "integer", "0")
+        )
+        for ((name, type, def) in cols) {
+            if (!hasColumn(db, "bills", name)) {
+                db.execSQL("ALTER TABLE bills ADD COLUMN $name $type DEFAULT $def NOT NULL")
+            }
+        }
+    }
+
+    private fun createV5Tables(db: SQLiteDatabase) {
+        createAccounts(db)
+        createRepayments(db)
+        createCategoryRules(db)
+        createImportBatches(db)
+        createDocuments(db)
+        db.execSQL("CREATE INDEX IF NOT EXISTS bills_batch_idx ON bills(import_batch_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS bills_order_idx ON bills(source_order_no)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS bills_settle_idx ON bills(account_id, settle_status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS repayments_period_idx ON repayments(period_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS category_rules_priority_idx ON category_rules(priority)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS documents_kind_idx ON documents(kind, sort_order)")
+    }
+
+    private fun createAccounts(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS accounts (
+                id text PRIMARY KEY NOT NULL,
+                name text NOT NULL,
+                kind text DEFAULT 'ASSET' NOT NULL,
+                initial_cents integer DEFAULT 0 NOT NULL,
+                sort_order integer DEFAULT 0 NOT NULL,
+                archived integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+    }
+
+    private fun createRepayments(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS repayments (
+                id text PRIMARY KEY NOT NULL,
+                period_id text NOT NULL,
+                account_id text NOT NULL,
+                date text NOT NULL,
+                amount_cents integer NOT NULL,
+                diff_cents integer DEFAULT 0 NOT NULL,
+                diff_reason text DEFAULT '' NOT NULL,
+                note text DEFAULT '' NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL,
+                FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
+            )"""
+        )
+    }
+
+    private fun createCategoryRules(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS category_rules (
+                id text PRIMARY KEY NOT NULL,
+                keyword text NOT NULL,
+                category_id text NOT NULL,
+                need_type text DEFAULT 'NEED' NOT NULL,
+                pool text DEFAULT 'BASE' NOT NULL,
+                direction text DEFAULT 'EXPENSE' NOT NULL,
+                priority integer DEFAULT 100 NOT NULL,
+                enabled integer DEFAULT 1 NOT NULL,
+                builtin integer DEFAULT 1 NOT NULL,
+                hit_count integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+    }
+
+    private fun createImportBatches(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS import_batches (
+                id text PRIMARY KEY NOT NULL,
+                file_name text NOT NULL,
+                source_kind text NOT NULL,
+                header_row integer DEFAULT 0 NOT NULL,
+                total_rows integer DEFAULT 0 NOT NULL,
+                imported_rows integer DEFAULT 0 NOT NULL,
+                skip_zero integer DEFAULT 0 NOT NULL,
+                skip_dup integer DEFAULT 0 NOT NULL,
+                skip_closed integer DEFAULT 0 NOT NULL,
+                skip_other integer DEFAULT 0 NOT NULL,
+                expense_cents integer DEFAULT 0 NOT NULL,
+                income_cents integer DEFAULT 0 NOT NULL,
+                period_id text DEFAULT '' NOT NULL,
+                undone integer DEFAULT 0 NOT NULL,
+                created_at integer NOT NULL
+            )"""
+        )
+    }
+
+    private fun createDocuments(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS documents (
+                id text PRIMARY KEY NOT NULL,
+                kind text DEFAULT 'ANNOUNCEMENT' NOT NULL,
+                title text NOT NULL,
+                body_md text DEFAULT '' NOT NULL,
+                version_tag text DEFAULT '' NOT NULL,
+                sort_order integer DEFAULT 0 NOT NULL,
+                is_read integer DEFAULT 0 NOT NULL,
+                published_at integer NOT NULL,
+                updated_at integer NOT NULL
+            )"""
+        )
+    }
+
+    // ---------------- v5 种子数据 ----------------
+
+    /**
+     * 种子只在**空表**时写入。
+     *
+     * 不能一路 INSERT OR IGNORE：用户删掉「现金」这个账户、或删掉一条误判的规则后，
+     * 下次升级又被塞回来，等于 App 跟用户对着干。只在空表播种，才叫「默认值」。
+     */
+    private fun seedV5(db: SQLiteDatabase) {
+        seedAccounts(db)
+        seedCategoryRules(db)
+        seedDocuments(db)
+    }
+
+    private fun seedAccounts(db: SQLiteDatabase) {
+        if (countOf(db, "accounts") > 0) return
+        val now = System.currentTimeMillis()
+        val seeds = listOf(
+            Triple("a_cash", "现金", "ASSET") to 0,
+            Triple("a_bank", "银行卡", "ASSET") to 1,
+            Triple("a_huabei", "花呗", "LIABILITY") to 2
+        )
+        val stmt = db.compileStatement(
+            "INSERT OR IGNORE INTO accounts(id, name, kind, initial_cents, sort_order, archived, created_at, updated_at) " +
+                "VALUES (?,?,?,?,?,0,?,?)"
+        )
+        for ((meta, order) in seeds) {
+            val (id, name, kind) = meta
+            stmt.clearBindings()
+            stmt.bindString(1, id)
+            stmt.bindString(2, name)
+            stmt.bindString(3, kind)
+            stmt.bindLong(4, 0L)
+            stmt.bindLong(5, order.toLong())
+            stmt.bindLong(6, now)
+            stmt.bindLong(7, now)
+            stmt.executeInsert()
+        }
+    }
+
+    /**
+     * 默认分类规则。
+     *
+     * 用 `priority` 消解「具体词 vs 泛词」的冲突——这是 v0.4 最实的一个 bug：
+     * 当时按表头顺序匹配，「库迪咖啡」被「咖啡」抢先判成刚需三餐，
+     * 结果加餐金额全跑进三餐池，基础池虚高、弹性池虚低。
+     */
+    private fun seedCategoryRules(db: SQLiteDatabase) {
+        if (countOf(db, "category_rules") > 0) return
+        val now = System.currentTimeMillis()
+
+        val expense = listOf(
+            Triple(10, "c_snack", listOf("库迪咖啡", "爆款金奖", "奶茶", "蛋糕", "糖水")),
+            Triple(
+                20, "c_meal",
+                listOf(
+                    "食堂", "饭堂", "餐饮", "麦当劳", "金拱门", "盒马", "水果", "货柜",
+                    "超市", "小面", "排骨", "广府菜", "美式", "拿铁", "咖啡", "luckin"
+                )
+            ),
+            Triple(30, "c_daily", listOf("电费", "水费", "燃气", "话费", "电信", "直饮水", "充值缴费")),
+            Triple(40, "c_fun", listOf("会员", "游戏", "电影", "演出", "星光")),
+            Triple(50, "c_shop", listOf("抖音", "淘宝", "拼多多", "京东", "商城", "同程", "蓝桥"))
+        )
+        val income = listOf(
+            Triple(10, "i_refund", listOf("退款")),
+            Triple(20, "i_scholarship", listOf("奖学金", "助学金", "补助", "国奖")),
+            Triple(30, "i_parttime", listOf("兼职", "工资", "日结", "劳务", "实习")),
+            Triple(40, "i_allowance", listOf("生活费", "家用", "生活补贴")),
+            Triple(50, "i_gift", listOf("红包", "礼金", "人情", "随礼"))
+        )
+
+        val stmt = db.compileStatement(
+            "INSERT OR IGNORE INTO category_rules" +
+                "(id, keyword, category_id, need_type, pool, direction, priority, enabled, builtin, hit_count, created_at, updated_at) " +
+                "VALUES (?,?,?,?,?,?,?,1,1,0,?,?)"
+        )
+        var seq = 0
+        fun insert(dir: String, pri: Int, cat: String, kw: String) {
+            // 刚需/池跟着分类走：加餐、娱乐、网购都是弹性，吃饭和日用是刚需
+            val (need, pool) = when (cat) {
+                "c_snack", "c_fun", "c_shop" -> "FLEX" to "FLEX"
+                else -> "NEED" to "BASE"
+            }
+            seq++
+            stmt.clearBindings()
+            stmt.bindString(1, "r-" + dir.lowercase() + "-" + seq)
+            stmt.bindString(2, kw)
+            stmt.bindString(3, cat)
+            stmt.bindString(4, need)
+            stmt.bindString(5, pool)
+            stmt.bindString(6, dir)
+            stmt.bindLong(7, pri.toLong())
+            stmt.bindLong(8, now)
+            stmt.bindLong(9, now)
+            stmt.executeInsert()
+        }
+        expense.forEach { (pri, cat, kws) -> kws.forEach { insert("EXPENSE", pri, cat, it) } }
+        income.forEach { (pri, cat, kws) -> kws.forEach { insert("INCOME", pri, cat, it) } }
+    }
+
+    /**
+     * 内置公告：v0.5 更新说明。
+     *
+     * 幂等键是 `(kind, version_tag)`，不是 id——这样同一版公告重复升级也不会插两条，
+     * 而且不会覆盖用户已经点过的「已读」。
+     */
+    private fun seedDocuments(db: SQLiteDatabase) {
+        val now = System.currentTimeMillis()
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.5', 0, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.5-announce",
+                "v0.5 更新公告",
+                """
+                # v0.5 更新公告
+                > 更新日期：2026-12-07
+
+                ## 新增
+                - 首页口径改为「本账期」，不再按自然月
+                - 账期自动命名（如「12月账期」）与上期配置继承
+                - 菜单按「账本与数据 / 规划 / 其他」重新分组
+                - 公告与帮助支持 Markdown 排版
+
+                ## 修复
+                - 支付宝 / 微信账单导入：GBK 编码、表头不在首行、日期单元格
+                - 分类映射改为可编辑的关键词表，兜底不再一律进「网购」
+                - 支持「不计入本账期」（报销、垫付）
+
+                ## 说明
+                - 本应用纯离线，账本只存在这台手机上
+                - 导入的账单不参与预算池，只进流水与统计
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+    }
+
+    private fun countOf(db: SQLiteDatabase, table: String): Int =
+        db.rawQuery("SELECT COUNT(*) FROM $table", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
 
     /** 列是否存在。ALTER TABLE ADD COLUMN 重复执行会抛异常，升级路径必须先问一句。 */
     private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {

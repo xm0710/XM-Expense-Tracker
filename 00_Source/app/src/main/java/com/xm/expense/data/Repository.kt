@@ -2,19 +2,28 @@ package com.xm.expense.data
 
 import android.content.ContentValues
 import android.content.Context
+import com.xm.expense.domain.Account
+import com.xm.expense.domain.AccountKind
 import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
+import com.xm.expense.domain.CategoryRule
 import com.xm.expense.domain.Dates
+import com.xm.expense.domain.DocKind
+import com.xm.expense.domain.DocPage
 import com.xm.expense.domain.FixedItem
+import com.xm.expense.domain.ImportBatch
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Pool
+import com.xm.expense.domain.Repayment
+import com.xm.expense.domain.RuleDirection
+import com.xm.expense.domain.SettleStatus
 import java.util.UUID
 
 /** 账本读写：全部走本地 SQLite，无网络。 */
@@ -36,7 +45,11 @@ class Repository(context: Context) {
         fixedCents: Long,
         baseCents: Long,
         flexCents: Long,
-        floorDailyCents: Long
+        floorDailyCents: Long,
+        warnFlexRatio: Int = 70,
+        orangeStreakDays: Int = 2,
+        noteTemplate: String = "",
+        configFromPeriodId: String = ""
     ): Period {
         val p = Period(
             id = newId("p"),
@@ -48,6 +61,10 @@ class Repository(context: Context) {
             baseCents = baseCents,
             flexCents = flexCents,
             floorDailyCents = floorDailyCents,
+            warnFlexRatio = warnFlexRatio,
+            orangeStreakDays = orangeStreakDays,
+            noteTemplate = noteTemplate,
+            configFromPeriodId = configFromPeriodId,
             createdAt = now(),
             updatedAt = now()
         )
@@ -93,6 +110,10 @@ class Repository(context: Context) {
         put("base_cents", p.baseCents)
         put("flex_cents", p.flexCents)
         put("floor_daily_cents", p.floorDailyCents)
+        put("warn_flex_ratio", p.warnFlexRatio)
+        put("orange_streak_days", p.orangeStreakDays)
+        put("note_template", p.noteTemplate)
+        put("config_from_period_id", p.configFromPeriodId)
         put("created_at", p.createdAt)
         put("updated_at", p.updatedAt)
     }
@@ -113,6 +134,10 @@ class Repository(context: Context) {
         baseCents = c.long("base_cents"),
         flexCents = c.long("flex_cents"),
         floorDailyCents = c.long("floor_daily_cents", 2500L).coerceAtLeast(1L),
+        warnFlexRatio = c.int("warn_flex_ratio", 70).coerceIn(1, 100),
+        orangeStreakDays = c.int("orange_streak_days", 2).coerceAtLeast(1),
+        noteTemplate = c.str("note_template"),
+        configFromPeriodId = c.str("config_from_period_id"),
         createdAt = c.long("created_at"),
         updatedAt = c.long("updated_at")
     )
@@ -122,6 +147,12 @@ class Repository(context: Context) {
 
     private fun android.database.Cursor.long(col: String, fallback: Long = 0L): Long =
         runCatching { getLong(getColumnIndexOrThrow(col)) }.getOrDefault(fallback)
+
+    private fun android.database.Cursor.int(col: String, fallback: Int = 0): Int =
+        runCatching { getInt(getColumnIndexOrThrow(col)) }.getOrDefault(fallback)
+
+    private fun android.database.Cursor.bool(col: String, fallback: Boolean = false): Boolean =
+        runCatching { getInt(getColumnIndexOrThrow(col)) == 1 }.getOrDefault(fallback)
 
     // ---------------- 账单 ----------------
 
@@ -136,7 +167,17 @@ class Repository(context: Context) {
         isBreach: Boolean = false,
         breachReason: String = "",
         type: BillType = BillType.EXPENSE,
-        imported: Boolean = false
+        imported: Boolean = false,
+        excludedFromPeriod: Boolean = false,
+        excludeReason: String = "",
+        accountId: String = "",
+        settleStatus: SettleStatus = SettleStatus.SETTLED,
+        repaymentId: String = "",
+        reimburseRefId: String = "",
+        sourceOrderNo: String = "",
+        importBatchId: String = "",
+        dateTime: String = "",
+        periodMismatch: Boolean = false
     ): Bill {
         val b = Bill(
             id = newId("b"),
@@ -151,6 +192,16 @@ class Repository(context: Context) {
             isBreach = isBreach,
             breachReason = breachReason,
             imported = imported,
+            excludedFromPeriod = excludedFromPeriod,
+            excludeReason = excludeReason,
+            accountId = accountId,
+            settleStatus = settleStatus,
+            repaymentId = repaymentId,
+            reimburseRefId = reimburseRefId,
+            sourceOrderNo = sourceOrderNo,
+            importBatchId = importBatchId,
+            dateTime = dateTime,
+            periodMismatch = periodMismatch,
             createdAt = now(),
             updatedAt = now()
         )
@@ -221,6 +272,16 @@ class Repository(context: Context) {
         put("is_breach", if (b.isBreach) 1 else 0)
         put("breach_reason", b.breachReason)
         put("imported", if (b.imported) 1 else 0)
+        put("excluded_from_period", if (b.excludedFromPeriod) 1 else 0)
+        put("exclude_reason", b.excludeReason)
+        put("account_id", b.accountId)
+        put("settle_status", b.settleStatus.name)
+        put("repayment_id", b.repaymentId)
+        put("reimburse_ref_id", b.reimburseRefId)
+        put("source_order_no", b.sourceOrderNo)
+        put("import_batch_id", b.importBatchId)
+        put("date_time", b.dateTime)
+        put("period_mismatch", if (b.periodMismatch) 1 else 0)
         put("created_at", b.createdAt)
         put("updated_at", b.updatedAt)
     }
@@ -247,6 +308,18 @@ class Repository(context: Context) {
         imported = runCatching {
             c.getInt(c.getColumnIndexOrThrow("imported")) == 1
         }.getOrDefault(false),
+        excludedFromPeriod = c.bool("excluded_from_period"),
+        excludeReason = c.str("exclude_reason"),
+        accountId = c.str("account_id"),
+        settleStatus = runCatching {
+            SettleStatus.valueOf(c.getString(c.getColumnIndexOrThrow("settle_status")))
+        }.getOrDefault(SettleStatus.SETTLED),
+        repaymentId = c.str("repayment_id"),
+        reimburseRefId = c.str("reimburse_ref_id"),
+        sourceOrderNo = c.str("source_order_no"),
+        importBatchId = c.str("import_batch_id"),
+        dateTime = c.str("date_time"),
+        periodMismatch = c.bool("period_mismatch"),
         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
     )
@@ -465,6 +538,395 @@ class Repository(context: Context) {
         }.getOrDefault(CaptureStatus.PENDING)
     )
 
+    // ---------------- 账户 ----------------
+
+    fun accounts(includeArchived: Boolean = false): List<Account> {
+        val out = mutableListOf<Account>()
+        val sql = if (includeArchived) {
+            "SELECT * FROM accounts ORDER BY sort_order ASC, name ASC"
+        } else {
+            "SELECT * FROM accounts WHERE archived = 0 ORDER BY sort_order ASC, name ASC"
+        }
+        helper.readableDatabase.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) out += readAccount(c)
+        }
+        return out
+    }
+
+    fun account(id: String): Account? {
+        if (id.isBlank()) return null
+        helper.readableDatabase.rawQuery("SELECT * FROM accounts WHERE id = ?", arrayOf(id))
+            .use { c -> return if (c.moveToNext()) readAccount(c) else null }
+    }
+
+    fun insertAccount(name: String, kind: AccountKind, initialCents: Long = 0L): Account {
+        val db = helper.writableDatabase
+        val order = db.rawQuery("SELECT IFNULL(MAX(sort_order), -1) + 1 FROM accounts", null)
+            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        val a = Account(
+            id = newId("a"), name = name, kind = kind, initialCents = initialCents,
+            sortOrder = order, archived = false, createdAt = now(), updatedAt = now()
+        )
+        db.insertOrThrow("accounts", null, accountValues(a))
+        return a
+    }
+
+    fun updateAccount(a: Account) {
+        helper.writableDatabase.update(
+            "accounts", accountValues(a.copy(updatedAt = now())), "id = ?", arrayOf(a.id)
+        )
+    }
+
+    /** 账户不物理删除：账本里可能已经有它的流水，删了会留下悬空引用。归档即可。 */
+    fun archiveAccount(id: String, archived: Boolean = true) {
+        helper.writableDatabase.update(
+            "accounts",
+            ContentValues().apply {
+                put("archived", if (archived) 1 else 0)
+                put("updated_at", now())
+            },
+            "id = ?", arrayOf(id)
+        )
+    }
+
+    private fun accountValues(a: Account) = ContentValues().apply {
+        put("id", a.id)
+        put("name", a.name)
+        put("kind", a.kind.name)
+        put("initial_cents", a.initialCents)
+        put("sort_order", a.sortOrder)
+        put("archived", if (a.archived) 1 else 0)
+        put("created_at", a.createdAt)
+        put("updated_at", a.updatedAt)
+    }
+
+    private fun readAccount(c: android.database.Cursor) = Account(
+        id = c.str("id"),
+        name = c.str("name"),
+        kind = runCatching { AccountKind.valueOf(c.str("kind")) }.getOrDefault(AccountKind.ASSET),
+        initialCents = c.long("initial_cents"),
+        sortOrder = c.int("sort_order"),
+        archived = c.bool("archived"),
+        createdAt = c.long("created_at"),
+        updatedAt = c.long("updated_at")
+    )
+
+    // ---------------- 还款 ----------------
+
+    /**
+     * 记一次还款。
+     *
+     * 三步必须在一个事务里，否则中途崩了会出现「还款存在但账单还是欠款」的中间态：
+     * ① 落还款记录；② 把该账户截至还款日的 PENDING 账单置 SETTLED；③ 结算差额。
+     *
+     * 还款**不是支出**，所以它只改负债，不进 bills、不进任何收支统计。
+     */
+    fun insertRepayment(
+        periodId: String,
+        accountId: String,
+        date: String,
+        amountCents: Long,
+        note: String = "",
+        diffReason: String = ""
+    ): Repayment {
+        val db = helper.writableDatabase
+        val id = newId("rp")
+        var settled = 0L
+        db.beginTransaction()
+        try {
+            db.insertOrThrow(
+                "repayments", null, ContentValues().apply {
+                    put("id", id)
+                    put("period_id", periodId)
+                    put("account_id", accountId)
+                    put("date", date)
+                    put("amount_cents", amountCents)
+                    put("diff_cents", 0L)
+                    put("diff_reason", diffReason)
+                    put("note", note)
+                    put("created_at", now())
+                    put("updated_at", now())
+                }
+            )
+            // 结算：该账户在还款日（含）之前所有未结算的支出
+            db.rawQuery(
+                "SELECT IFNULL(SUM(amount_cents), 0) FROM bills " +
+                    "WHERE account_id = ? AND settle_status = ? AND type = 'EXPENSE' AND date <= ?",
+                arrayOf(accountId, SettleStatus.PENDING.name, date)
+            ).use { c -> if (c.moveToFirst()) settled = c.getLong(0) }
+
+            db.execSQL(
+                "UPDATE bills SET settle_status = ?, repayment_id = ?, updated_at = ? " +
+                    "WHERE account_id = ? AND settle_status = ? AND type = 'EXPENSE' AND date <= ?",
+                arrayOf(
+                    SettleStatus.SETTLED.name, id, now(),
+                    accountId, SettleStatus.PENDING.name, date
+                )
+            )
+            // 差额：还款额 − 被结算消费合计。只还最低/含手续费时不为 0，单独记，不摊回消费
+            val diff = amountCents - settled
+            if (diff != 0L) {
+                db.update(
+                    "repayments",
+                    ContentValues().apply { put("diff_cents", diff) },
+                    "id = ?", arrayOf(id)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return Repayment(
+            id = id, periodId = periodId, accountId = accountId, date = date,
+            amountCents = amountCents, diffCents = amountCents - settled,
+            diffReason = diffReason, note = note, createdAt = now(), updatedAt = now()
+        )
+    }
+
+    /** 删除还款：关联账单回滚为 PENDING，欠款重新挂上。 */
+    fun deleteRepayment(id: String) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "UPDATE bills SET settle_status = ?, repayment_id = '', updated_at = ? WHERE repayment_id = ?",
+                arrayOf(SettleStatus.PENDING.name, now(), id)
+            )
+            db.delete("repayments", "id = ?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun repayments(): List<Repayment> {
+        val out = mutableListOf<Repayment>()
+        helper.readableDatabase.rawQuery(
+            "SELECT * FROM repayments ORDER BY date DESC, created_at DESC", null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += Repayment(
+                    id = c.str("id"),
+                    periodId = c.str("period_id"),
+                    accountId = c.str("account_id"),
+                    date = c.str("date"),
+                    amountCents = c.long("amount_cents"),
+                    diffCents = c.long("diff_cents"),
+                    diffReason = c.str("diff_reason"),
+                    note = c.str("note"),
+                    createdAt = c.long("created_at"),
+                    updatedAt = c.long("updated_at")
+                )
+            }
+        }
+        return out
+    }
+
+    // ---------------- 分类规则 ----------------
+
+    fun categoryRules(direction: RuleDirection? = null): List<CategoryRule> {
+        val out = mutableListOf<CategoryRule>()
+        val sql = if (direction == null) {
+            "SELECT * FROM category_rules ORDER BY direction ASC, priority ASC, keyword ASC"
+        } else {
+            "SELECT * FROM category_rules WHERE direction = ? ORDER BY priority ASC, keyword ASC"
+        }
+        val args = direction?.let { arrayOf(it.name) }
+        helper.readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out += readRule(c)
+        }
+        return out
+    }
+
+    fun insertRule(r: CategoryRule): CategoryRule {
+        val rule = r.copy(id = if (r.id.isBlank()) newId("r") else r.id, createdAt = now(), updatedAt = now())
+        helper.writableDatabase.insertOrThrow("category_rules", null, ruleValues(rule))
+        return rule
+    }
+
+    fun updateRule(r: CategoryRule) {
+        helper.writableDatabase.update(
+            "category_rules", ruleValues(r.copy(updatedAt = now())), "id = ?", arrayOf(r.id)
+        )
+    }
+
+    fun deleteRule(id: String) {
+        helper.writableDatabase.delete("category_rules", "id = ?", arrayOf(id))
+    }
+
+    /** 命中计数：用户在导入预览里确认一条分类时调用，用于「记住这笔」。 */
+    fun bumpRuleHit(id: String) {
+        if (id.isBlank()) return
+        helper.writableDatabase.execSQL(
+            "UPDATE category_rules SET hit_count = hit_count + 1, updated_at = ? WHERE id = ?",
+            arrayOf(now(), id)
+        )
+    }
+
+    private fun ruleValues(r: CategoryRule) = ContentValues().apply {
+        put("id", r.id)
+        put("keyword", r.keyword)
+        put("category_id", r.categoryId)
+        put("need_type", r.needType.name)
+        put("pool", r.pool.name)
+        put("direction", r.direction.name)
+        put("priority", r.priority)
+        put("enabled", if (r.enabled) 1 else 0)
+        put("builtin", if (r.builtin) 1 else 0)
+        put("hit_count", r.hitCount)
+        put("created_at", r.createdAt)
+        put("updated_at", r.updatedAt)
+    }
+
+    private fun readRule(c: android.database.Cursor) = CategoryRule(
+        id = c.str("id"),
+        keyword = c.str("keyword"),
+        categoryId = c.str("category_id"),
+        needType = runCatching { NeedType.valueOf(c.str("need_type")) }.getOrDefault(NeedType.NEED),
+        pool = runCatching { Pool.valueOf(c.str("pool")) }.getOrDefault(Pool.BASE),
+        direction = runCatching { RuleDirection.valueOf(c.str("direction")) }
+            .getOrDefault(RuleDirection.EXPENSE),
+        priority = c.int("priority", 100),
+        enabled = c.bool("enabled", true),
+        builtin = c.bool("builtin", true),
+        hitCount = c.int("hit_count"),
+        createdAt = c.long("created_at"),
+        updatedAt = c.long("updated_at")
+    )
+
+    // ---------------- 导入批次 ----------------
+
+    fun insertBatch(b: ImportBatch): ImportBatch {
+        val batch = b.copy(id = if (b.id.isBlank()) newId("imp") else b.id, createdAt = now())
+        helper.writableDatabase.insertOrThrow(
+            "import_batches", null, ContentValues().apply {
+                put("id", batch.id)
+                put("file_name", batch.fileName)
+                put("source_kind", batch.sourceKind)
+                put("header_row", batch.headerRow)
+                put("total_rows", batch.totalRows)
+                put("imported_rows", batch.importedRows)
+                put("skip_zero", batch.skipZero)
+                put("skip_dup", batch.skipDup)
+                put("skip_closed", batch.skipClosed)
+                put("skip_other", batch.skipOther)
+                put("expense_cents", batch.expenseCents)
+                put("income_cents", batch.incomeCents)
+                put("period_id", batch.periodId)
+                put("undone", if (batch.undone) 1 else 0)
+                put("created_at", batch.createdAt)
+            }
+        )
+        return batch
+    }
+
+    fun batches(): List<ImportBatch> {
+        val out = mutableListOf<ImportBatch>()
+        helper.readableDatabase.rawQuery(
+            "SELECT * FROM import_batches ORDER BY created_at DESC", null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += ImportBatch(
+                    id = c.str("id"),
+                    fileName = c.str("file_name"),
+                    sourceKind = c.str("source_kind"),
+                    headerRow = c.int("header_row"),
+                    totalRows = c.int("total_rows"),
+                    importedRows = c.int("imported_rows"),
+                    skipZero = c.int("skip_zero"),
+                    skipDup = c.int("skip_dup"),
+                    skipClosed = c.int("skip_closed"),
+                    skipOther = c.int("skip_other"),
+                    expenseCents = c.long("expense_cents"),
+                    incomeCents = c.long("income_cents"),
+                    periodId = c.str("period_id"),
+                    undone = c.bool("undone"),
+                    createdAt = c.long("created_at")
+                )
+            }
+        }
+        return out
+    }
+
+    /** 撤销一次导入：删掉该批次写入的账单，批次标记 undone。 */
+    fun undoImport(batchId: String) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("bills", "import_batch_id = ?", arrayOf(batchId))
+            db.update(
+                "import_batches",
+                ContentValues().apply { put("undone", 1) },
+                "id = ?", arrayOf(batchId)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 去重用：这批订单号里哪些已经入过库。 */
+    fun existingOrderNos(orderNos: List<String>): Set<String> {
+        if (orderNos.isEmpty()) return emptySet()
+        val out = mutableSetOf<String>()
+        val chunks = orderNos.chunked(500) // SQLite 变量上限 999，分批查
+        for (chunk in chunks) {
+            val marks = chunk.joinToString(",") { "?" }
+            helper.readableDatabase.rawQuery(
+                "SELECT source_order_no FROM bills WHERE source_order_no IN ($marks)",
+                chunk.toTypedArray()
+            ).use { c -> while (c.moveToNext()) out += c.getString(0) }
+        }
+        return out
+    }
+
+    // ---------------- 公告 / 帮助 ----------------
+
+    fun documents(kind: DocKind? = null): List<DocPage> {
+        val out = mutableListOf<DocPage>()
+        val sql = if (kind == null) {
+            "SELECT * FROM documents ORDER BY sort_order ASC, published_at DESC"
+        } else {
+            "SELECT * FROM documents WHERE kind = ? ORDER BY sort_order ASC, published_at DESC"
+        }
+        val args = kind?.let { arrayOf(it.name) }
+        helper.readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out += readDoc(c)
+        }
+        return out
+    }
+
+    fun document(id: String): DocPage? {
+        helper.readableDatabase.rawQuery("SELECT * FROM documents WHERE id = ?", arrayOf(id))
+            .use { c -> return if (c.moveToNext()) readDoc(c) else null }
+    }
+
+    fun markDocRead(id: String) {
+        helper.writableDatabase.update(
+            "documents",
+            ContentValues().apply { put("is_read", 1); put("updated_at", now()) },
+            "id = ?", arrayOf(id)
+        )
+    }
+
+    fun unreadDocCount(kind: DocKind = DocKind.ANNOUNCEMENT): Int =
+        helper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM documents WHERE kind = ? AND is_read = 0",
+            arrayOf(kind.name)
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    private fun readDoc(c: android.database.Cursor) = DocPage(
+        id = c.str("id"),
+        kind = runCatching { DocKind.valueOf(c.str("kind")) }.getOrDefault(DocKind.ANNOUNCEMENT),
+        title = c.str("title"),
+        bodyMd = c.str("body_md"),
+        versionTag = c.str("version_tag"),
+        sortOrder = c.int("sort_order"),
+        isRead = c.bool("is_read"),
+        publishedAt = c.long("published_at"),
+        updatedAt = c.long("updated_at")
+    )
+
     // ---------------- 导出 / 清空 ----------------
 
     fun clearAll() {
@@ -474,6 +936,8 @@ class Repository(context: Context) {
             db.delete("bills", null, null)
             db.delete("intents", null, null)
             db.delete("captures", null, null)
+            db.delete("repayments", null, null)
+            db.delete("import_batches", null, null)
             db.delete("periods", null, null)
             db.setTransactionSuccessful()
         } finally {
