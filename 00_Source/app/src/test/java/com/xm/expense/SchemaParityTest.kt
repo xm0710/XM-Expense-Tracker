@@ -91,6 +91,91 @@ class SchemaParityTest {
         }
     }
 
+    /**
+     * 带数据升级：v4 的账本升到 v5 后必须一条不丢，且新列默认值不能改写历史语义。
+     *
+     * 结构一致只保证「列都在」，不保证「值还对」。这里专盯两个会静默出错的默认值：
+     *  - `settle_status` 若默认成 PENDING，所有历史账单都会变成「待还」，
+     *    `Ledger` 会算出巨额欠款 —— 用户打开就是「你欠了三千」。
+     *  - `excluded_from_period` 若默认成 1，历史账单会被统计口径整片排除，
+     *    收支合计直接归零。
+     */
+    @Test
+    fun `从 v4 带数据升级后账本一条不丢且负债不凭空出现`() {
+        resetDb()
+        createLegacyDb(4)
+
+        val file = ctx.getDatabasePath(DbHelper.DB_NAME)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL(
+                "INSERT INTO periods (id,name,start_date,end_date,income_cents,fixed_cents," +
+                    "base_cents,flex_cents,floor_daily_cents,created_at,updated_at) " +
+                    "VALUES ('p1','11月账期','2026-11-06','2026-12-05',200000,45400,90000,64600,2500,1,1)"
+            )
+            // 一笔正常消费 + 一笔导入的历史账单（imported=1，升级后仍要保住这个标记）
+            db.execSQL(
+                "INSERT INTO bills (id,period_id,date,amount_cents,category_id,type,need_type," +
+                    "pool,note,is_breach,breach_reason,imported,created_at,updated_at) " +
+                    "VALUES ('b1','p1','2026-11-10',1250,'c1','EXPENSE','NEED','BASE','午饭',0,'',0,1,1)"
+            )
+            db.execSQL(
+                "INSERT INTO bills (id,period_id,date,amount_cents,category_id,type,need_type," +
+                    "pool,note,is_breach,breach_reason,imported,created_at,updated_at) " +
+                    "VALUES ('b2','p1','2026-11-11',16583,'c2','EXPENSE','FLEX','FLEX','花呗',0,'',1,1,1)"
+            )
+            db.execSQL(
+                "INSERT INTO fixed_items (id,period_id,name,amount_cents,sort_order,created_at) " +
+                    "VALUES ('f1','p1','话费',5500,0,1)"
+            )
+        }
+
+        // 触发 onUpgrade（DbHelper 的版本是 5，库里是 4）
+        val db = helperDb()
+        assertEquals("升级后版本号应为 5", 5, db.version)
+
+        fun count(sql: String): Int =
+            db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else -1 }
+
+        // 1. 账期与账单一条不丢
+        assertEquals("账期不能丢", 1, count("SELECT COUNT(*) FROM periods"))
+        assertEquals("账单不能丢", 2, count("SELECT COUNT(*) FROM bills"))
+        assertEquals("必扣项不能丢", 1, count("SELECT COUNT(*) FROM fixed_items"))
+
+        // 2. 原始金额与名称原样保留
+        db.rawQuery("SELECT name, income_cents FROM periods WHERE id='p1'", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("11月账期", it.getString(0))
+            assertEquals(200000L, it.getLong(1))
+        }
+        db.rawQuery("SELECT SUM(amount_cents) FROM bills WHERE period_id='p1'", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("两笔合计 1250+16583", 17833L, it.getLong(0))
+        }
+
+        // 3. imported 标记不能被迁移抹掉
+        db.rawQuery("SELECT imported FROM bills WHERE id='b2'", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("导入标记丢失会让历史账单开始吃预算", 1, it.getInt(0))
+        }
+
+        // 4. 新列默认值必须「不改变历史语义」
+        db.rawQuery("SELECT DISTINCT settle_status FROM bills", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("历史账单一律视为已结算，否则会凭空变成待还负债", "SETTLED", it.getString(0))
+            assertTrue("不该出现第二种结算状态", !it.moveToNext())
+        }
+        db.rawQuery("SELECT SUM(excluded_from_period) FROM bills", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("历史账单默认要计入统计，不被排除", 0L, it.getLong(0))
+        }
+
+        // 5. 新表建好并写入种子
+        assertEquals("账户种子应为 现金/银行卡/花呗", 3, count("SELECT COUNT(*) FROM accounts"))
+        assertTrue("未发生导入却有导入批次，说明种子逻辑跑偏", count("SELECT COUNT(*) FROM import_batches") == 0)
+
+        resetDb()
+    }
+
     // ---------------- 结构快照 ----------------
 
     /** 全新安装（v = DB_VERSION）的结构。 */
