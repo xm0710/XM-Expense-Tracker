@@ -30,8 +30,10 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  7  periods.meal_target_daily_cents（吃饭双档位的「吃好档」）
          *  8  弹性快乐池拆成 日常弹性 + 弹性享乐（periods.daily_cents / pleasure_cents），
          *     bills.refund_of_bill_id（退款指向原消费）
+         *  9  饮品四分类（咖啡/奶茶/饮料/水）+ category_rules 关键词表重排 +
+         *     period_config_log（账期配置修改留痕）
          */
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
     }
 
     /**
@@ -127,6 +129,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         createCaptures(db)
         createFixedItems(db)
         createV5Tables(db)
+        createPeriodConfigLog(db)
         seedV5(db)
     }
 
@@ -176,6 +179,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 6) addV6(db)
         if (oldVersion < 7) addV7(db)
         if (oldVersion < 8) addV8(db)
+        if (oldVersion < 9) addV9(db)
     }
 
     /**
@@ -208,6 +212,71 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         db.execSQL("UPDATE bills SET pool = 'DAILY' WHERE pool = 'FLEX'")
         db.execSQL("UPDATE category_rules SET pool = 'DAILY' WHERE pool = 'FLEX'")
         seedDocuments(db)
+    }
+
+    /**
+     * 账期配置修改留痕表（v0.9）。
+     *
+     * 「预算为什么变了」必须能回答：每次改账期配置，写一条改前值 → 改后值。
+     * 不用 documents 表凑——留痕是高频结构化数据，且要按账期+时间查。
+     */
+    private fun createPeriodConfigLog(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS period_config_log (
+                id text PRIMARY KEY NOT NULL,
+                period_id text NOT NULL,
+                field text NOT NULL,
+                old_value text NOT NULL,
+                new_value text NOT NULL,
+                changed_at integer NOT NULL,
+                FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade)"""
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS period_config_log_period_idx ON period_config_log(period_id, changed_at)"
+        )
+    }
+
+    /**
+     * v9：饮品四分类 + 规则关键词重排 + 配置留痕表。
+     *
+     * 三件事各自幂等：
+     *  1. 新分类走 `INSERT OR IGNORE`——老库补上 4 行，重复执行不再插；
+     *  2. 规则手术只动 `builtin=1` 的种子行：把「美式/拿铁/咖啡/luckin」从三餐挪走、
+     *     「直饮水」从日用挪走、「奶茶/蛋糕/糖水」从加餐挪走，再补上饮品四分类的词。
+     *     用户自己加的规则一行不碰；
+     *  3. 留痕表 `CREATE TABLE IF NOT EXISTS`。
+     *
+     * 历史账单**不在迁移里重映射**（用户拍板：手动分）。新规则只影响
+     * 之后的导入预选与手动记账，旧账保持原样——自动改历史等于改账。
+     */
+    private fun addV9(db: SQLiteDatabase) {
+        seedCategories(db)
+        createPeriodConfigLog(db)
+
+        // 只删种子行：keyword + category + builtin 三个条件都命中才删，
+        // 用户后来自己建的同关键词规则不受影响。
+        val moved = listOf(
+            "美式" to "c_meal", "拿铁" to "c_meal", "咖啡" to "c_meal", "luckin" to "c_meal",
+            "直饮水" to "c_daily",
+            "库迪咖啡" to "c_snack", "爆款金奖" to "c_snack",
+            "奶茶" to "c_snack", "蛋糕" to "c_snack", "糖水" to "c_snack"
+        )
+        val del = db.compileStatement(
+            "DELETE FROM category_rules WHERE keyword = ? AND category_id = ? AND builtin = 1"
+        )
+        for ((kw, cat) in moved) {
+            del.bindString(1, kw)
+            del.bindString(2, cat)
+            del.executeUpdateDelete()
+        }
+        del.close()
+
+        // v9 规则集：只在「还没有饮品分类的规则」时补种——这样删掉后的重复执行
+        // 不会复活用户特意删掉的行。
+        val hasCoffee = db.rawQuery(
+            "SELECT 1 FROM category_rules WHERE category_id = 'c_coffee' LIMIT 1", null
+        ).use { it.moveToFirst() }
+        if (!hasCoffee) seedCategoryRules(db)
     }
 
     /**
@@ -449,23 +518,43 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
      * 用 `priority` 消解「具体词 vs 泛词」的冲突——这是 v0.4 最实的一个 bug：
      * 当时按表头顺序匹配，「库迪咖啡」被「咖啡」抢先判成刚需三餐，
      * 结果加餐金额全跑进三餐池，基础池虚高、弹性池虚低。
+     *
+     * v0.9 关键词表整体重排（需求文档第十节）：
+     *  - 饮品四分：咖啡/奶茶/饮料走日常弹性，水是刚需进基础生存池。
+     *    「拿铁」不再混进三餐、「直饮水」不再混进日用——这两类混着，
+     *    是样本里「三餐虚高 66 元、吃饭红线失真」的直接原因。
+     *  - 娱乐走享乐池（v0.8 的决定保留）。
+     *  - 兜底永远落「其他」，不落「网购」。
      */
     private fun seedCategoryRules(db: SQLiteDatabase) {
         if (countOf(db, "category_rules") > 0) return
+        insertCategoryRules(db)
+    }
+
+    /**
+     * v9 关键词表的实际写入。空库播种（onCreate）与 v9 迁移手术共用同一份，
+     * 保证「全新安装」和「老库升级」拿到的默认规则完全一致。
+     */
+    private fun insertCategoryRules(db: SQLiteDatabase) {
         val now = System.currentTimeMillis()
 
         val expense = listOf(
-            Triple(10, "c_snack", listOf("库迪咖啡", "爆款金奖", "奶茶", "蛋糕", "糖水")),
-            Triple(
-                20, "c_meal",
-                listOf(
-                    "食堂", "饭堂", "餐饮", "麦当劳", "金拱门", "盒马", "水果", "货柜",
-                    "超市", "小面", "排骨", "广府菜", "美式", "拿铁", "咖啡", "luckin"
-                )
-            ),
-            Triple(30, "c_daily", listOf("电费", "水费", "燃气", "话费", "电信", "直饮水", "充值缴费")),
-            Triple(40, "c_fun", listOf("会员", "游戏", "电影", "演出", "星光")),
-            Triple(50, "c_shop", listOf("抖音", "淘宝", "拼多多", "京东", "商城", "同程", "蓝桥"))
+            Triple(10, "c_meal", listOf(
+                "食堂", "饭堂", "餐饮", "麦当劳", "金拱门", "盒马", "水果", "货柜",
+                "超市", "小面", "排骨", "广府菜"
+            )),
+            Triple(15, "c_snack", listOf("零食", "糕点", "零食有鸣")),
+            Triple(20, "c_coffee", listOf(
+                "库迪", "luckin", "瑞幸", "美式", "拿铁", "铂金", "金杯", "金奖", "咖啡", "espresso"
+            )),
+            Triple(25, "c_milktea", listOf(
+                "奶茶", "果茶", "糖水", "蛋糕", "奶冻", "芝士蛋糕", "甜品"
+            )),
+            Triple(30, "c_drink", listOf("汽水", "可乐", "雪碧", "果汁", "瓶装饮料")),
+            Triple(35, "c_water", listOf("直饮水", "饮用水", "桶装水", "饮水充值")),
+            Triple(40, "c_daily", listOf("电费", "水费", "燃气", "话费", "电信", "充值缴费")),
+            Triple(50, "c_fun", listOf("会员", "游戏", "电影", "演出", "星光")),
+            Triple(60, "c_shop", listOf("抖音", "淘宝", "拼多多", "京东", "商城", "同程", "蓝桥"))
         )
         val income = listOf(
             Triple(10, "i_refund", listOf("退款")),
@@ -482,12 +571,12 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         )
         var seq = 0
         fun insert(dir: String, pri: Int, cat: String, kw: String) {
-            // 刚需/池跟着分类走：加餐网购是日常弹性，娱乐是享乐档，吃饭和日用是刚需。
-            // v0.8 拆池后这里要分开：把「娱乐」默认塞进日常弹性，
-            // 等于让看电影这种大额消费随时可以花掉奶茶的一半额度。
+            // 刚需/池跟着分类走。v0.9 起「分类 → 池」的默认映射集中在这一个 when：
+            // 吃饭/日用/水/通勤类刚需进基础生存池；加餐/咖啡/奶茶/饮料/网购是日常弹性；
+            // 娱乐是享乐档，不许提前吃。
             val (need, pool) = when (cat) {
                 "c_fun" -> "FLEX" to "PLEASURE"
-                "c_snack", "c_dine", "c_shop" -> "FLEX" to "DAILY"
+                "c_snack", "c_coffee", "c_milktea", "c_drink", "c_dine", "c_shop", "c_cloth" -> "FLEX" to "DAILY"
                 else -> "NEED" to "BASE"
             }
             seq++

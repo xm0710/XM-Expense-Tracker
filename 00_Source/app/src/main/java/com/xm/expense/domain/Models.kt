@@ -519,7 +519,14 @@ object DefaultCategories {
         Category("c_snack", "加餐", NeedType.FLEX, 7),
         Category("c_fun", "娱乐", NeedType.FLEX, 8),
         Category("c_cloth", "服饰", NeedType.FLEX, 9),
-        Category("c_other", "其他", NeedType.FLEX, 10)
+        Category("c_other", "其他", NeedType.FLEX, 10),
+        // v0.9 饮品四分：咖啡/奶茶/饮料走日常弹性，水是刚需进基础生存池。
+        // 拆出来的原因：拿铁 8.9 混进三餐会把吃饭红线撑虚高，直饮水混进日用
+        // 又让「家里交的水费」和「喝的水」分不开。口径见需求文档第十节。
+        Category("c_coffee", "咖啡", NeedType.FLEX, 11),
+        Category("c_milktea", "奶茶", NeedType.FLEX, 12),
+        Category("c_drink", "饮料", NeedType.FLEX, 13),
+        Category("c_water", "水", NeedType.NEED, 14)
     )
 
     /**
@@ -545,6 +552,21 @@ object DefaultCategories {
 
     fun isIncome(id: String): Boolean = ALL.firstOrNull { it.id == id }?.isIncome ?: false
 }
+
+/**
+ * 账期配置的修改留痕（v0.9）。
+ *
+ * 「预算为什么变了」必须能回答：改了哪个字段、从多少改成多少、什么时候改的。
+ * 值统一存字符串——金额是元、日期是 yyyy-MM-dd、比例是整数，字段名说明一切。
+ */
+data class ConfigLogEntry(
+    val id: String,
+    val periodId: String,
+    val field: String,
+    val oldValue: String,
+    val newValue: String,
+    val changedAt: Long
+)
 
 /** 日期工具：全部基于 yyyy-MM-dd 字符串，零时区风险。 */
 object Dates {

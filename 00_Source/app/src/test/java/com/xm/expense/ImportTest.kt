@@ -35,8 +35,9 @@ class ImportTest {
         assertEquals("2026-12-06", r.rows[0].date)
         assertEquals(BillType.INCOME, r.rows[1].type)
         assertEquals(190000L, r.rows[1].amountCents)
-        // 「咖啡奶茶」必须落到加餐（弹性），不能被「餐饮」抢成刚需
-        assertEquals("c_snack", r.rows[2].categoryId)
+        // v0.9 饮品四分：「咖啡奶茶」命中咖啡规则（细则优先），
+        // 不能被「餐饮」抢成刚需，也不再挤进加餐
+        assertEquals("c_coffee", r.rows[2].categoryId)
         assertEquals(NeedType.FLEX, r.rows[2].needType)
     }
 
@@ -171,10 +172,17 @@ class ImportTest {
     }
 
     @Test
-    fun `分类映射餐饮加咖啡奶茶判为弹性加餐`() {
+    fun `分类映射饮品四分与兜底`() {
         val (id, need) = BillImporter.CategoryMapper.map(BillType.EXPENSE, "餐饮", "咖啡奶茶")
-        assertEquals("c_snack", id)
+        assertEquals("c_coffee", id)
         assertEquals(NeedType.FLEX, need)
+        // 直饮水归「水」·刚需，不再混进日用
+        val (wid, wneed) = BillImporter.CategoryMapper.map(BillType.EXPENSE, "商户消费", "直饮水充值")
+        assertEquals("c_water", wid)
+        assertEquals(NeedType.NEED, wneed)
+        // 家里交的水费仍是日用
+        val (did, _) = BillImporter.CategoryMapper.map(BillType.EXPENSE, "充值缴费", "水费")
+        assertEquals("c_daily", did)
     }
 
     @Test

@@ -150,9 +150,14 @@ class BudgetTest {
     @Test
     fun `剩余日均随余额下降`() {
         val p = period()
-        // 12-01：剩余 30 天，基础池 30000 → 1000/天
+        // v0.9 口径：剩余天数 = 总天数 − 已过天数（不含今天）。
+        // 12-01 已过 1 天，剩 29 天，基础池 30000 → 30000/29 = 1034/天
         val snap = Budget.snapshot(p, emptyList(), "2026-12-01")
-        assertEquals(1000L, snap.remainingDaily)
+        assertEquals(1034L, snap.remainingDaily)
+        assertEquals(29, snap.daysRemaining)
+        // 期末前一天：已过 29 天，剩 1 天，剩余日均 = 余额 ÷ 1
+        val end = Budget.snapshot(p.copy(baseCents = 30000L), emptyList(), "2026-12-29")
+        assertEquals(1, end.daysRemaining)
     }
 
     // ---------------- 连续超支 ----------------

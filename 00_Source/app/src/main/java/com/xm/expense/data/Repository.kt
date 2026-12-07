@@ -5,6 +5,7 @@ import android.content.Context
 import com.xm.expense.domain.Account
 import com.xm.expense.domain.AccountKind
 import com.xm.expense.domain.Bill
+import com.xm.expense.domain.ConfigLogEntry
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureKind
@@ -780,6 +781,51 @@ class Repository(context: Context) {
         helper.writableDatabase.delete("category_rules", "id = ?", arrayOf(id))
     }
 
+    /**
+     * 学习闭环：用户手动改过某笔的分类后，记住「关键词 → 分类」。
+     *
+     * 学习规则 `builtin=0`、`priority=5`（永远排在内置规则前面——
+     * 用户亲手教的，比猜测更可信）。同关键词已存在就改写分类，
+     * 不无限堆积。
+     */
+    fun upsertLearnedRule(keyword: String, categoryId: String): CategoryRule? {
+        if (keyword.isBlank() || categoryId.isBlank()) return null
+        val kw = keyword.trim().take(20)
+        val existing = categoryRules(RuleDirection.EXPENSE)
+            .firstOrNull { !it.builtin && it.keyword == kw }
+        val (need, pool) = defaultNeedPoolOf(categoryId)
+        return if (existing != null) {
+            val updated = existing.copy(
+                categoryId = categoryId, needType = need, pool = pool, updatedAt = now()
+            )
+            updateRule(updated)
+            updated
+        } else {
+            insertRule(
+                CategoryRule(
+                    id = newId("r"),
+                    keyword = kw,
+                    categoryId = categoryId,
+                    needType = need,
+                    pool = pool,
+                    direction = RuleDirection.EXPENSE,
+                    priority = 5,
+                    enabled = true,
+                    builtin = false
+                )
+            )
+        }
+    }
+
+    /** 分类 → 默认刚需/池。与 Database.seedCategoryRules 的内置映射同一份口径。 */
+    private fun defaultNeedPoolOf(categoryId: String): Pair<NeedType, Pool> = when (categoryId) {
+        "c_fun" -> NeedType.FLEX to Pool.PLEASURE
+        "c_snack", "c_coffee", "c_milktea", "c_drink", "c_dine", "c_shop", "c_cloth" ->
+            NeedType.FLEX to Pool.DAILY
+        "c_meal", "c_daily", "c_water", "c_commute", "c_study", "c_phone" -> NeedType.NEED to Pool.BASE
+        else -> NeedType.FLEX to Pool.DAILY
+    }
+
     /** 命中计数：用户在导入预览里确认一条分类时调用，用于「记住这笔」。 */
     fun bumpRuleHit(id: String) {
         if (id.isBlank()) return
@@ -902,6 +948,50 @@ class Repository(context: Context) {
                 "SELECT source_order_no FROM bills WHERE source_order_no IN ($marks)",
                 chunk.toTypedArray()
             ).use { c -> while (c.moveToNext()) out += c.getString(0) }
+        }
+        return out
+    }
+
+    // ---------------- 账期配置留痕（v0.9） ----------------
+
+    /**
+     * 记一条配置修改。新旧值相同就不写——留痕回答的是「为什么变了」，
+     * 没变的东西不产生噪音。
+     */
+    fun logPeriodConfig(periodId: String, field: String, oldValue: String, newValue: String) {
+        if (oldValue == newValue) return
+        helper.writableDatabase.insertOrThrow(
+            "period_config_log", null,
+            ContentValues().apply {
+                put("id", newId("pcl"))
+                put("period_id", periodId)
+                put("field", field)
+                put("old_value", oldValue)
+                put("new_value", newValue)
+                put("changed_at", now())
+            }
+        )
+    }
+
+    /** 某账期的修改记录，最新的在前。 */
+    fun periodConfigLog(periodId: String, limit: Int = 100): List<ConfigLogEntry> {
+        val out = mutableListOf<ConfigLogEntry>()
+        helper.readableDatabase.rawQuery(
+            "SELECT id, period_id, field, old_value, new_value, changed_at " +
+                "FROM period_config_log WHERE period_id = ? " +
+                "ORDER BY changed_at DESC LIMIT ?",
+            arrayOf(periodId, limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += ConfigLogEntry(
+                    id = c.getString(0),
+                    periodId = c.getString(1),
+                    field = c.getString(2),
+                    oldValue = c.getString(3),
+                    newValue = c.getString(4),
+                    changedAt = c.getLong(5)
+                )
+            }
         }
         return out
     }

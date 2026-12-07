@@ -45,7 +45,9 @@ fun CapturesScreen(
     onOpenDrawer: () -> Unit,
     onConfirm: (Capture) -> Unit,
     onOpenSettings: () -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    /** 点一笔导入待核对的账单时打开编辑弹窗；null = 不显示该区。 */
+    onEditBill: ((com.xm.expense.domain.Bill) -> Unit)? = null
 ) {
     val pending = state.pendingCaptures
     val handled = state.captures.filter { it.status != CaptureStatus.PENDING }
@@ -191,6 +193,52 @@ fun CapturesScreen(
                             style = LabelStyle,
                             color = Palette.Muted
                         )
+                    }
+                }
+            }
+
+            // ---------- 导入待核对 ----------
+            // 导入时解析器没认出来的账单（落「其他」）挂这个标签进来。
+            // 它们已经入账、已经占池——这里只是提醒「这笔是我猜的，你来定案」。
+            val toVerify = state.billsToVerify()
+            if (toVerify.isNotEmpty() && onEditBill != null) {
+                BrutalCard(borderColor = Palette.Orange) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "导入待核对",
+                            style = LabelStyle,
+                            color = Palette.Orange,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Tag("${toVerify.size} 笔", Palette.Orange)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "这些账单导入时没认出分类，先归了「其他」。点一笔改分类，改完标记自动摘掉。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Muted
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    toVerify.take(30).forEach { b ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onEditBill(b) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(b.note.ifBlank { "备注为空" }, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "${b.date} · 当前归「其他」",
+                                    style = LabelStyle, color = Palette.Muted
+                                )
+                            }
+                            Text(Money.formatYuan(b.amountCents), style = MoneySmall)
+                        }
+                    }
+                    if (toVerify.size > 30) {
+                        Text("只显示最近 30 笔", style = LabelStyle, color = Palette.Muted)
                     }
                 }
             }

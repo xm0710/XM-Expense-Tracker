@@ -39,6 +39,7 @@ fun LedgerPage(
     state: AppState,
     onBack: () -> Unit,
     onNewPeriod: () -> Unit,
+    onEditPeriod: () -> Unit = {},
     onOpenPeriodSummary: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -105,6 +106,7 @@ fun LedgerPage(
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GhostButton("账期汇总", onOpenPeriodSummary, modifier = Modifier.weight(1f))
+                        GhostButton("编辑账期", onEditPeriod, modifier = Modifier.weight(1f))
                         GhostButton("新建账期", onNewPeriod, modifier = Modifier.weight(1f))
                     }
                 }

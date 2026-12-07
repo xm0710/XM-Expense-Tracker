@@ -140,7 +140,11 @@ object Budget {
             today > period.endDate -> totalDays
             else -> Dates.daysInclusiveOrNull(period.startDate, today)?.coerceIn(1, totalDays) ?: 0
         }
-        val daysRemaining = (totalDays - daysElapsed + 1).coerceAtLeast(0)
+        // 剩余天数 = 总天数 − 已过天数（v0.9 口径，用户拍板）。
+        // 旧口径 `+1` 把今天也算进剩余，33 天账期过 8 天会算出 26 天，
+        // 日均被摊薄——但今天的钱已经在「已过」里算过一遍了，再占一次等于重复计。
+        // 今天还能花多少由 todayAvailable 单独回答，不依赖这个数。
+        val daysRemaining = (totalDays - daysElapsed).coerceAtLeast(0)
 
         // 只统计「已发生」的账单：未来的日期不提前占用额度
         val spentByPool = mutableMapOf<Pool, Long>()

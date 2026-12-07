@@ -30,6 +30,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -132,7 +135,10 @@ private fun DrawerGroup(title: String, content: @Composable () -> Unit) {
         style = LabelStyle,
         color = Palette.Muted,
         fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+        // TalkBack 里这是一级路牌：单独可朗读，也能快速跳到下一组
+        modifier = Modifier
+            .padding(start = 4.dp, bottom = 2.dp)
+            .semantics { heading() }
     )
     content()
     Spacer(Modifier.height(20.dp))
@@ -157,11 +163,19 @@ private fun DrawerItem(
     val contentColor = if (enabled) Palette.Ink else Palette.Muted.copy(alpha = 0.45f)
     val subColor = if (enabled) Palette.Muted else Palette.Muted.copy(alpha = 0.45f)
 
+    // 朗读 = 标题 + 说明 + 状态，一次念全。TalkBack 用户不用先听标题
+    // 再找说明文字——菜单项就是一个完整的「我能去哪」。
+    val spokenText = if (enabled) {
+        if (badge > 0) "$title，$subtitle，$badge 条未读" else "$title，$subtitle"
+    } else {
+        "$title，暂未开放"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .clickable(enabled = enabled && onClick != null) { onClick?.invoke() }
+            .semantics { contentDescription = spokenText }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -193,7 +207,8 @@ private fun DrawerItem(
         }
         Icon(
             imageVector = Icons.Outlined.ChevronRight,
-            contentDescription = if (enabled) "进入$title" else "$title 暂未开放",
+            // 朗读已由整行的 contentDescription 承担，箭头本身不发音
+            contentDescription = null,
             tint = if (enabled) Palette.Muted else Palette.Muted.copy(alpha = 0.25f),
             modifier = Modifier.size(18.dp)
         )

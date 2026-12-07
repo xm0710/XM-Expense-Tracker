@@ -169,6 +169,7 @@ fun AppRoot(
     /** 非空 = 正在修改这笔已记下的账单。 */
     var editingBill by remember { mutableStateOf<com.xm.expense.domain.Bill?>(null) }
     var showNewPeriod by remember { mutableStateOf(false) }
+    var showEditPeriod by remember { mutableStateOf(false) }
     var showAddIntent by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showPeriodSummary by remember { mutableStateOf(false) }
@@ -323,6 +324,7 @@ fun AppRoot(
                         state = state,
                         onBack = { page = AppPage.Main },
                         onNewPeriod = { showNewPeriod = true },
+                        onEditPeriod = { showEditPeriod = true },
                         onOpenPeriodSummary = {
                             page = AppPage.Main
                             showPeriodSummary = true
@@ -426,7 +428,8 @@ fun AppRoot(
                                     )
                                 },
                                 onOpenSettings = { page = AppPage.Settings },
-                                onMessage = { toast = it }
+                                onMessage = { toast = it },
+                                onEditBill = { editingBill = it }
                             )
                         }
                     }
@@ -469,6 +472,7 @@ fun AppRoot(
         AddBillDialog(state = state, onDismiss = { editingBill = null }, editing = b)
     }
     if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
+    if (showEditPeriod) EditPeriodDialog(state) { showEditPeriod = false }
     if (showAddIntent) AddIntentDialog(state) { showAddIntent = false }
     importFile?.let { (name, data) ->
         ImportDialog(

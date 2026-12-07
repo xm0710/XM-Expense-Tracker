@@ -17,6 +17,7 @@ import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Category
+import com.xm.expense.domain.ConfigLogEntry
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.DocKind
 import com.xm.expense.domain.DocPage
@@ -309,6 +310,96 @@ class AppState(context: Context) {
         refresh()
         return null
     }
+
+    /**
+     * 修改当期账期的全部配置（v0.9）。
+     *
+     * 三条纪律：
+     *  1. **只改配置，不碰流水**。已入账账单的金额、分类一律不回溯；
+     *     日期范围调整后，落在新范围外的账单标「错期」，等用户决定挪去哪，
+     *     绝不静默删掉或搬走。
+     *  2. **每个变化的字段都留痕**（改前值 → 改后值 → 时间），
+     *     「预算为什么变了」必须能从记录里查出来。
+     *  3. 校验与新建账期同一套：日期 STRICT、四池合计不超到账、吃饭档位合法。
+     *
+     * @param nameEdited true = 用户这次手动改了名字。自动命名只在新建时算一次，
+     *        之后永远尊重用户起的名字，所以这里只留参数位、不改行为。
+     */
+    fun updatePeriodConfig(
+        periodId: String,
+        name: String,
+        startDate: String,
+        endDate: String,
+        incomeCents: Long,
+        fixedCents: Long,
+        baseCents: Long,
+        dailyCents: Long,
+        pleasureCents: Long,
+        floorDailyCents: Long,
+        mealTargetDailyCents: Long,
+        warnFlexRatio: Int,
+        orangeStreakDays: Int,
+        nameEdited: Boolean = false
+    ): String? {
+        val old = periods.firstOrNull { it.id == periodId } ?: return "找不到这个账期"
+        if (name.isBlank()) return "账期名不能为空"
+        if (!Dates.isValid(startDate)) return "起始日格式不对，应为 yyyy-MM-dd（例如 2026-12-06）"
+        if (!Dates.isValid(endDate)) return "结束日格式不对，应为 yyyy-MM-dd（例如 2027-01-05）"
+        if (endDate <= startDate) return "结束日必须晚于起始日"
+        Budget.validateSplit(incomeCents, fixedCents, baseCents, dailyCents, pleasureCents)?.let { return it }
+        MealBudget.validate(floorDailyCents, mealTargetDailyCents)?.let { return it }
+
+        val next = old.copy(
+            name = name.trim(),
+            startDate = startDate,
+            endDate = endDate,
+            incomeCents = incomeCents,
+            fixedCents = fixedCents,
+            baseCents = baseCents,
+            dailyCents = dailyCents,
+            pleasureCents = pleasureCents,
+            floorDailyCents = floorDailyCents,
+            mealTargetDailyCents = mealTargetDailyCents,
+            warnFlexRatio = warnFlexRatio,
+            orangeStreakDays = orangeStreakDays
+        )
+
+        repo.updatePeriod(next)
+
+        // 逐字段留痕。金额类字段写人类可读的「¥x」——这份记录是给人核对用的，
+        // 不是给程序对账用的，格式优先选看得懂。
+        fun money(c: Long) = Money.formatYuan(c)
+        repo.logPeriodConfig(periodId, "账期名", old.name, next.name)
+        repo.logPeriodConfig(periodId, "起始日", old.startDate, next.startDate)
+        repo.logPeriodConfig(periodId, "结束日", old.endDate, next.endDate)
+        repo.logPeriodConfig(periodId, "到账总额", money(old.incomeCents), money(next.incomeCents))
+        repo.logPeriodConfig(periodId, "固定必扣池", money(old.fixedCents), money(next.fixedCents))
+        repo.logPeriodConfig(periodId, "基础生存池", money(old.baseCents), money(next.baseCents))
+        repo.logPeriodConfig(periodId, "日常弹性池", money(old.dailyCents), money(next.dailyCents))
+        repo.logPeriodConfig(periodId, "弹性享乐池", money(old.pleasureCents), money(next.pleasureCents))
+        repo.logPeriodConfig(periodId, "吃饭最低档", money(old.floorDailyCents), money(next.floorDailyCents))
+        repo.logPeriodConfig(periodId, "吃饭吃好档", money(old.mealTargetDailyCents), money(next.mealTargetDailyCents))
+        repo.logPeriodConfig(periodId, "弹性预警阈值", "${old.warnFlexRatio}%", "${next.warnFlexRatio}%")
+        repo.logPeriodConfig(periodId, "连续超支天数", "${old.orangeStreakDays}天", "${next.orangeStreakDays}天")
+
+        // 日期范围变了：范围外的账单不再「假装在账期内」，标错期等用户处理。
+        if (startDate != old.startDate || endDate != old.endDate) {
+            val bills = runCatching { repo.bills(periodId) }.getOrDefault(emptyList())
+            for (b in bills) {
+                val mismatch = b.date < startDate || b.date > endDate
+                if (mismatch != b.periodMismatch) {
+                    repo.updateBill(b.copy(periodMismatch = mismatch))
+                }
+            }
+        }
+
+        refresh()
+        return null
+    }
+
+    /** 当期账期的配置修改记录（编辑弹窗里展示），最新的在前。 */
+    fun periodConfigLog(periodId: String): List<ConfigLogEntry> =
+        runCatching { repo.periodConfigLog(periodId) }.getOrDefault(emptyList())
 
     /** 删掉一个日期坏掉的账期（连同它的账单）。修数据的兜底出口。 */    fun deleteBrokenPeriod(id: String) {
         repo.deletePeriod(id)
@@ -632,6 +723,8 @@ class AppState(context: Context) {
                 excludedFromPeriod = newExcluded,
                 excludeReason = newReason,
                 accountId = newAccount,
+                // 用户改对了导入账单的分类，就是教了一次映射：记住商户 → 分类，
+                // 下次同类账单自动套用（学习闭环）。手动记账没「纠正」一说，不学习。
                 settleStatus = when {
                     newAccount != old.accountId && isLiability -> SettleStatus.PENDING
                     newAccount != old.accountId -> SettleStatus.SETTLED
@@ -639,6 +732,9 @@ class AppState(context: Context) {
                 }
             )
         )
+        if (old.imported && old.categoryId != categoryId) {
+            learnRule(note.ifBlank { old.note }, categoryId)
+        }
         refresh()
         return null
     }
@@ -991,27 +1087,56 @@ class AppState(context: Context) {
      *   导入的是历史事实，不该把本期基础池瞬间吃穿。
      * @return 失败原因；null = 成功
      */
+    /** 核对标记：导入时谁也没认出来的账单挂这个标签，等用户逐笔定案。 */
+    private val verifyTag = "待核对"
+
+    private fun hasVerifyTag(tags: String): Boolean = Tags.list(tags).contains(verifyTag)
+
+    /**
+     * 导入入库（v0.9 增强）。
+     *
+     * 两个新行为：
+     *  1. **学习规则优先**：用户改账单时教过的「商户 → 分类」先于静态映射生效——
+     *     教一次就别再问第二遍。
+     *  2. **低置信度打「待核对」**：解析器谁也没认出来的行（落「其他」），
+     *     挂上标记留在待核对队列里，不假装自己猜对了。
+     */
     fun importBills(rows: List<BillImporter.Row>, countInBudget: Boolean): String? {
         if (rows.isEmpty()) return "没有可导入的账单"
         val cur = period ?: return "先创建一个账期，导入的账单需要挂在一个账期上"
+        val learned = runCatching {
+            repo.categoryRules(com.xm.expense.domain.RuleDirection.EXPENSE).filter { !it.builtin }
+        }.getOrDefault(emptyList())
 
         val bills = rows.map { r ->
             // 优先挂到覆盖该日期的账期；没有就挂当前账期（bills 表有外键，不能悬空）
             val host = periodCovering(r.date) ?: cur
+            // 学习规则：命中即覆盖静态映射的结论
+            val hit = learned.firstOrNull { r.note.contains(it.keyword) }
+            val categoryId = hit?.categoryId ?: r.categoryId
+            val needType = hit?.needType ?: r.needType
+            val pool = when {
+                r.type == BillType.INCOME -> Pool.BASE
+                hit != null -> hit.pool
+                needType == NeedType.NEED -> Pool.BASE
+                else -> Pool.DAILY
+            }
+            val lowConfidence = r.confidence == BillImporter.Confidence.LOW && hit == null
+            val baseTags = if (lowConfidence) verifyTag else ""
             Bill(
                 id = "b-${java.util.UUID.randomUUID()}",
                 periodId = host.id,
                 date = r.date,
                 amountCents = r.amountCents,
-                categoryId = r.categoryId,
+                categoryId = categoryId,
                 type = r.type,
-                needType = r.needType,
-                pool = if (r.type == BillType.INCOME) Pool.BASE
-                else if (r.needType == NeedType.NEED) Pool.BASE else Pool.DAILY,
+                needType = needType,
+                pool = pool,
                 note = r.note,
                 isBreach = false,
                 breachReason = "",
-                imported = !countInBudget
+                imported = !countInBudget,
+                tags = baseTags
             )
         }
         runCatching { repo.insertBills(bills) }
@@ -1019,6 +1144,34 @@ class AppState(context: Context) {
         refresh()
         return null
     }
+
+    /**
+     * 学习闭环：手动改账单分类时记住「商户 → 分类」。
+     * 只对导入账单生效——手动从零记的账，分类本来就是用户选的，没有「纠正」可言。
+     * 导入预览里逐笔改分类也走这里。
+     */
+    fun learnRule(note: String, categoryId: String) {
+        if (note.isBlank()) return
+        // 导入备注是「商户 · 商品」结构，商户是第一段；普通备注直接整段截断当关键词
+        val keyword = note.split(" · ").first().trim()
+        runCatching { repo.upsertLearnedRule(keyword, categoryId) }
+    }
+
+    /**
+     * 手动记账的分类预选：按备注文本查学习规则。
+     * 命中返回分类 id，没命中返回 null（弹窗保持默认，不猜）。
+     */
+    fun suggestCategory(text: String): String? {
+        if (text.isBlank()) return null
+        val learned = runCatching {
+            repo.categoryRules(com.xm.expense.domain.RuleDirection.EXPENSE).filter { !it.builtin }
+        }.getOrDefault(emptyList())
+        return learned.firstOrNull { text.contains(it.keyword) }?.categoryId
+    }
+
+    /** 待核对队列里的导入账单（打了「待核对」标签的），最新的在前。 */
+    fun billsToVerify(): List<Bill> =
+        allBills.filter { hasVerifyTag(it.tags) }.sortedByDescending { it.date }
 
     // ---------------- 故障报告 ----------------
 

@@ -49,6 +49,7 @@ import com.xm.expense.domain.Money
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
+import com.xm.expense.domain.PeriodNaming
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Tags
 
@@ -191,6 +192,12 @@ fun AddBillDialog(
         // 分类只给默认值，用户可以逐笔改
         needType = c.defaultNeed
         pool = if (c.defaultNeed == NeedType.NEED) Pool.BASE else Pool.DAILY
+    }
+
+    /** 按 id 预选（学习规则命中时用）。分类不存在就忽略，绝不因预选报错。 */
+    fun pickCategoryById(id: String) {
+        val c = DefaultCategories.ALL.firstOrNull { it.id == id } ?: return
+        pickCategory(c)
     }
 
     /** 四档池。选弹性两档时把 needType 归成「弹性」，选前两档归成「刚需」。 */
@@ -456,11 +463,25 @@ fun AddBillDialog(
             )
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { note = it; error = "" },
                 label = { Text("备注（可选）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            // 学习预选：备注里认出教过的商户/关键词，自动预选分类。
+            // 只是预选——用户随时可以改，改了也会被记住（v0.9 学习闭环）。
+            if (!isIncome && editing == null && note.isNotBlank()) {
+                state.suggestCategory(note)?.let { suggested ->
+                    if (suggested != categoryId) {
+                        Text(
+                            "根据备注猜这是「${DefaultCategories.name(suggested)}」，点分类芯片可改",
+                            style = LabelStyle,
+                            color = Palette.Muted
+                        )
+                        LaunchedEffect(suggested) { pickCategoryById(suggested) }
+                    }
+                }
+            }
 
             // ---------- 标签 ----------
             // 用逗号/空格/顿号都能分隔，落库前统一归一化（见 Tags）。
@@ -1201,6 +1222,9 @@ fun ImportDialog(
     var countInBudget by remember { mutableStateOf(false) }
     /** 0 元流水：默认丢（保持旧行为），想拿它对账的人可以打开。 */
     var keepZero by remember { mutableStateOf(state.keepZeroImports) }
+    // 预览里的可编辑副本：逐笔改分类只改这里，重新解析（改 0 元开关）时整个重置
+    var editRows by remember(result) { mutableStateOf(result?.rows ?: emptyList()) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
 
     fun run() {
         error = ""
@@ -1286,8 +1310,8 @@ fun ImportDialog(
                     Text("识别为：${r.source}", style = LabelStyle, color = Palette.Muted)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "${r.rows.size} 笔 · 支出 ${Money.formatYuan(r.expenseCents)} · " +
-                            "收入 ${Money.formatYuan(r.incomeCents)}",
+                        "${editRows.size} 笔 · 支出 ${Money.formatYuan(editRows.filter { it.type == BillType.EXPENSE }.sumOf { it.amountCents })} · " +
+                            "收入 ${Money.formatYuan(editRows.filter { it.type == BillType.INCOME }.sumOf { it.amountCents })}",
                         style = MoneySmall
                     )
                     if (r.skipped > 0) {
@@ -1299,30 +1323,39 @@ fun ImportDialog(
                     }
                 }
 
-                Text("分类映射预览", style = LabelStyle, color = Palette.Muted)
-                r.rows.groupBy { it.categoryId to it.needType }
-                    .entries.sortedByDescending { it.value.sumOf { row -> row.amountCents } }
-                    .take(12)
-                    .forEach { (key, list) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                Text("逐笔核对（点一笔可改分类）", style = LabelStyle, color = Palette.Muted)
+                editRows.forEachIndexed { i, row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editingIndex = i }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                DefaultCategories.name(key.first),
+                                row.note.ifBlank { "（无备注）" },
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
+                                maxLines = 1
                             )
-                            Tag(if (key.second == NeedType.NEED) "刚需" else "弹性", Palette.Muted)
-                            Spacer(Modifier.width(6.dp))
-                            Text("${list.size} 笔", style = LabelStyle, color = Palette.Muted)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                Money.formatYuan(list.sumOf { it.amountCents }),
-                                style = MoneySmall
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${row.date} · ${DefaultCategories.name(row.categoryId)}",
+                                    style = LabelStyle, color = Palette.Muted
+                                )
+                                if (row.manuallySet) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Tag("已改", Palette.Base)
+                                } else if (row.confidence == BillImporter.Confidence.LOW) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Tag("待核对", Palette.Orange)
+                                }
+                            }
                         }
+                        Spacer(Modifier.width(8.dp))
+                        Text(Money.formatYuan(row.amountCents), style = MoneySmall)
                     }
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -1342,7 +1375,7 @@ fun ImportDialog(
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "让这些账单参与三池预算（会占用本期额度）",
+                        "让这些账单参与预算（会占用本期额度）",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
@@ -1360,13 +1393,69 @@ fun ImportDialog(
                 }
 
                 PrimaryButton(
-                    "导入 ${r.rows.size} 笔",
+                    "导入 ${editRows.size} 笔",
                     onClick = {
-                        val err = state.importBills(r.rows, countInBudget)
-                        if (err != null) error = err else onDone("已导入 ${r.rows.size} 笔")
+                        val err = state.importBills(editRows, countInBudget)
+                        if (err != null) {
+                            error = err
+                        } else {
+                            // 用户在预览里亲手改过的分类，就是教过一次的映射：记下来
+                            editRows.filter { it.manuallySet }.forEach {
+                                state.learnRule(it.note, it.categoryId)
+                            }
+                            onDone("已导入 ${editRows.size} 笔")
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+    }
+
+    // ---------- 分类选择器 ----------
+    editingIndex?.let { idx ->
+        val row = editRows.getOrNull(idx)
+        if (row != null) {
+            val choices = if (row.type == BillType.INCOME) {
+                DefaultCategories.INCOME_SEED.map { it.id to it.name }
+            } else {
+                DefaultCategories.SEED.map { it.id to it.name }
+            }
+            DialogShell("改成哪个分类", onDismiss = { editingIndex = null }) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    choices.forEach { (id, label) ->
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (id == row.categoryId) Palette.Base else Palette.Ink,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val cat = DefaultCategories.ALL.firstOrNull { it.id == id }
+                                    if (cat != null) {
+                                        editRows = editRows.toMutableList().apply {
+                                            set(
+                                                idx,
+                                                row.copy(
+                                                    categoryId = id,
+                                                    needType = cat.defaultNeed,
+                                                    confidence = BillImporter.Confidence.HIGH,
+                                                    manuallySet = true
+                                                )
+                                            )
+                                        }
+                                    }
+                                    editingIndex = null
+                                }
+                                .padding(vertical = 8.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1569,7 +1658,7 @@ fun YearMonthPickerDialog(ym: String, onDismiss: () -> Unit, onPick: (String) ->
                 }
             }
 
-            GhostButton("回到本月", {
+            GhostButton("回到本账期", {
                 onPick(Dates.currentYearMonth())
             }, modifier = Modifier.fillMaxWidth())
         }
@@ -1719,6 +1808,220 @@ fun CalendarMoreDialog(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("回到今天", onJumpToday, modifier = Modifier.fillMaxWidth())
             GhostButton("回到首页", onJumpHome, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+// ======================= 账期编辑（v0.9） =======================
+
+/**
+ * 编辑当期账期的全部配置。
+ *
+ * 只改配置、不碰流水：保存后预算剩余、日均、池进度按新值重算，
+ * 已入账账单金额与分类一律不回溯。起止日改小后落在外面的账单会标「错期」，
+ * 在流水里看得到、改得回，绝不静默删。
+ *
+ * 每个变化的字段都写留痕（改前 → 改后 → 时间），弹窗底部可以直接翻记录。
+ */
+@Composable
+fun EditPeriodDialog(state: AppState, onDismiss: () -> Unit) {
+    val p = state.period
+    if (p == null) {
+        DialogShell("编辑账期", onDismiss) {
+            Text("还没有账期。先建一个账期再谈编辑。", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
+        }
+        return
+    }
+
+    var name by remember { mutableStateOf(p.name) }
+    var nameTouched by remember { mutableStateOf(false) }
+    var start by remember { mutableStateOf(p.startDate) }
+    var end by remember { mutableStateOf(p.endDate) }
+    var income by remember { mutableStateOf(Money.toPlain(p.incomeCents)) }
+    var fixed by remember { mutableStateOf(Money.toPlain(p.fixedCents)) }
+    var base by remember { mutableStateOf(Money.toPlain(p.baseCents)) }
+    var daily by remember { mutableStateOf(Money.toPlain(p.dailyCents)) }
+    var pleasure by remember { mutableStateOf(Money.toPlain(p.pleasureCents)) }
+    var mealLow by remember { mutableStateOf(Money.toPlain(p.floorDailyCents)) }
+    var mealTarget by remember {
+        mutableStateOf(p.mealTargetDailyCents.takeIf { it > 0L }?.let { Money.toPlain(it) } ?: "")
+    }
+    var warnRatio by remember { mutableStateOf(p.warnFlexRatio.toString()) }
+    var orangeDays by remember { mutableStateOf(p.orangeStreakDays.toString()) }
+    var error by remember { mutableStateOf("") }
+    var showLog by remember { mutableStateOf(false) }
+
+    val incomeCents = Money.parseYuan(income) ?: 0L
+    val fixedCents = Money.parseYuan(fixed) ?: 0L
+    val baseCents = Money.parseYuan(base) ?: 0L
+    val dailyCents = Money.parseYuan(daily) ?: 0L
+    val pleasureCents = Money.parseYuan(pleasure) ?: 0L
+    val left = incomeCents - fixedCents - baseCents - dailyCents - pleasureCents
+    // 自动命名只是新建时算一次；这里一旦用户动过名字就不再自动同步，
+    // 名字永远是用户说了算。
+    val autoName = remember(start, end) { PeriodNaming.suggest(start, end).ifBlank { "账期" } }
+
+    DialogShell("编辑账期 · ${p.name}", onDismiss) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 540.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                "只改预算配置，不改已记的流水。保存后剩余额度、日均、池进度立刻按新值重算。",
+                style = LabelStyle, color = Palette.Muted
+            )
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it; nameTouched = true; error = "" },
+                label = { Text("账期名") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (!nameTouched && name == p.name && autoName != p.name) {
+                Text(
+                    "按新日期范围自动命名是「$autoName」，点进名字栏改即可。",
+                    style = LabelStyle, color = Palette.Muted
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = start, onValueChange = { start = it; error = "" },
+                    label = { Text("起始日") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = end, onValueChange = { end = it; error = "" },
+                    label = { Text("结束日") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                "改小范围后落在外面的账单会标「错期」，不会被删，也不会被搬走。",
+                style = LabelStyle, color = Palette.Muted
+            )
+
+            OutlinedTextField(
+                value = income, onValueChange = { income = it; error = "" },
+                label = { Text("到账总额（元）") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = fixed, onValueChange = { fixed = it; error = "" },
+                    label = { Text("固定必扣池") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = base, onValueChange = { base = it; error = "" },
+                    label = { Text("基础生存池") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = daily, onValueChange = { daily = it; error = "" },
+                    label = { Text("日常弹性池") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = pleasure, onValueChange = { pleasure = it; error = "" },
+                    label = { Text("弹性享乐池") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                when {
+                    left > 0L -> "未分配 ${Money.formatYuan(left)}（可以留作机动）"
+                    left == 0L -> "四池合计正好等于到账"
+                    else -> "⚠️ 四池合计超过到账 ${Money.formatYuan(-left)}"
+                },
+                style = LabelStyle,
+                color = if (left < 0L) Palette.Red else Palette.Muted
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = mealLow, onValueChange = { mealLow = it; error = "" },
+                    label = { Text("吃饭最低档(元/天)") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = mealTarget, onValueChange = { mealTarget = it; error = "" },
+                    label = { Text("吃饭吃好档(可空)") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = warnRatio,
+                    onValueChange = { v -> warnRatio = v.filter { it.isDigit() }.take(3); error = "" },
+                    label = { Text("弹性预警 %") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = orangeDays,
+                    onValueChange = { v -> orangeDays = v.filter { it.isDigit() }.take(2); error = "" },
+                    label = { Text("连续超支天数") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (error.isNotBlank()) {
+                Text(error, style = LabelStyle, color = Palette.Red)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton("取消", onDismiss, modifier = Modifier.weight(1f))
+                PrimaryButton(
+                    label = "保存并重算",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val err = state.updatePeriodConfig(
+                            periodId = p.id,
+                            name = name,
+                            startDate = start.trim(),
+                            endDate = end.trim(),
+                            incomeCents = incomeCents,
+                            fixedCents = fixedCents,
+                            baseCents = baseCents,
+                            dailyCents = dailyCents,
+                            pleasureCents = pleasureCents,
+                            floorDailyCents = Money.parseYuan(mealLow) ?: 0L,
+                            mealTargetDailyCents = Money.parseYuan(mealTarget) ?: 0L,
+                            warnFlexRatio = warnRatio.trim().toIntOrNull() ?: 70,
+                            orangeStreakDays = orangeDays.trim().toIntOrNull() ?: 2,
+                            nameEdited = nameTouched
+                        )
+                        if (err == null) onDismiss() else error = err
+                    }
+                )
+            }
+
+            // ---------- 修改留痕 ----------
+            Text(
+                "修改记录",
+                style = LabelStyle, color = Palette.Muted,
+                modifier = Modifier
+                    .clickable { showLog = !showLog }
+                    .padding(vertical = 4.dp)
+            )
+            if (showLog) {
+                val log = state.periodConfigLog(p.id)
+                if (log.isEmpty()) {
+                    Text("这个账期还没改过配置。", style = LabelStyle, color = Palette.Muted)
+                } else {
+                    log.take(20).forEach { e ->
+                        Text(
+                            "${e.field}：${e.oldValue} → ${e.newValue}",
+                            style = LabelStyle, color = Palette.Muted
+                        )
+                    }
+                    if (log.size > 20) Text("……只显示最近 20 条", style = LabelStyle, color = Palette.Muted)
+                }
+            }
         }
     }
 }

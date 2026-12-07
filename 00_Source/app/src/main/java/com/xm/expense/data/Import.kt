@@ -41,8 +41,18 @@ object BillImporter {
         val note: String,
         /** 原始分类文字，导入预览里显示，方便用户核对映射对不对。 */
         val rawCategory: String,
-        val rawSubCategory: String
+        val rawSubCategory: String,
+        /**
+         * 分类置信度（v0.9）：HIGH=关键词精确命中；MEDIUM=仅靠平台原生分类兜底；
+         * LOW=谁也没认出来，落了「其他」。LOW 的一律打「待核对」标记，
+         * 不直接定稿——猜错的账比没记的账更麻烦。
+         */
+        val confidence: Confidence = Confidence.HIGH,
+        /** 用户在预览里手动改过分类（学习闭环的信号源）。 */
+        val manuallySet: Boolean = false
     )
+
+    enum class Confidence { HIGH, MEDIUM, LOW }
 
     data class Result(
         val rows: List<Row>,
@@ -241,7 +251,8 @@ object BillImporter {
                 needType = mapped.second,
                 note = note,
                 rawCategory = cat,
-                rawSubCategory = sub
+                rawSubCategory = sub,
+                confidence = mapped.third
             )
         }
 
@@ -366,13 +377,24 @@ object BillImporter {
         private data class Rule(val keys: List<String>, val categoryId: String, val need: NeedType)
 
         private val EXPENSE_RULES = listOf(
-            Rule(listOf("咖啡", "奶茶", "甜品", "零食", "加餐", "饮料"), "c_snack", NeedType.FLEX),
+            // v0.9 饮品四分，排在最前：细则先命中，避免被「餐饮」抢成三餐、
+            // 被「水电」抢成日用。水是刚需（喝的水），家里交的水费仍归日用。
+            Rule(listOf("库迪", "luckin", "瑞幸", "美式", "拿铁", "铂金", "金杯", "金奖", "咖啡", "espresso"), "c_coffee", NeedType.FLEX),
+            Rule(listOf("奶茶", "果茶", "糖水", "蛋糕", "奶冻", "芝士蛋糕", "甜品"), "c_milktea", NeedType.FLEX),
+            Rule(listOf("汽水", "可乐", "雪碧", "果汁", "瓶装饮料", "饮料"), "c_drink", NeedType.FLEX),
+            Rule(listOf("直饮水", "饮用水", "桶装水", "饮水充值"), "c_water", NeedType.NEED),
+            // 「储值」必须排在「会员」前面：遇见小面 会员储值 80 是吃饭钱，
+            // 被娱乐规则抢先就是 80 元凭空变成娱乐支出。储值后到店不再产生支付记录，
+            // 此刻不记账这笔钱在账里永远悬空——所以当场按最终用途归三餐（文档 8.5）。
+            Rule(listOf("储值"), "c_meal", NeedType.NEED),
+            Rule(listOf("零食", "糕点", "加餐", "零食有鸣"), "c_snack", NeedType.FLEX),
             Rule(listOf("聚餐", "火锅", "烧烤", "外卖", "夜宵"), "c_dine", NeedType.FLEX),
             Rule(listOf("餐饮", "早中晚餐", "早餐", "午餐", "晚餐", "吃饭", "食堂", "伙食"), "c_meal", NeedType.NEED),
             Rule(listOf("交通", "通勤", "公交", "地铁", "打车", "单车"), "c_commute", NeedType.NEED),
-            Rule(listOf("话费", "通讯", "流量", "宽带"), "c_phone", NeedType.NEED),
+            Rule(listOf("通讯", "流量", "宽带"), "c_phone", NeedType.NEED),
             Rule(listOf("学习", "教材", "书", "课程", "考试", "教育"), "c_study", NeedType.NEED),
-            Rule(listOf("住房", "房租", "水电", "电费", "水费", "物业", "维修", "清洁", "日用", "生活用品"), "c_daily", NeedType.NEED),
+            // 文档第十节口径：话费/电信/充值缴费/燃气都归日用·刚需（与 DB 种子同表）
+            Rule(listOf("住房", "房租", "水电", "电费", "水费", "燃气", "话费", "电信", "充值缴费", "物业", "维修", "清洁", "日用", "生活用品"), "c_daily", NeedType.NEED),
             Rule(listOf("服饰", "衣服", "鞋", "穿搭"), "c_cloth", NeedType.FLEX),
             Rule(listOf("娱乐", "游戏", "电影", "会员", "演出"), "c_fun", NeedType.FLEX),
             Rule(listOf("消费", "购物", "网购", "淘宝", "京东", "拼多多", "超市"), "c_shop", NeedType.FLEX)
@@ -391,15 +413,20 @@ object BillImporter {
             category: String,
             sub: String = "",
             note: String = ""
-        ): Pair<String, NeedType> {
+        ): Triple<String, NeedType, Confidence> {
             val hay = "$category $sub $note"
             val rules = if (type == BillType.INCOME) INCOME_RULES else EXPENSE_RULES
             // 先按「分类+子类+备注」整体匹配，再退化到只看分类：
             // 「餐饮/咖啡奶茶」必须命中加餐，而不是被「餐饮」抢先判成刚需。
-            rules.firstOrNull { r -> r.keys.any { hay.contains(it) } }?.let { return it.categoryId to it.need }
-            rules.firstOrNull { r -> r.keys.any { category.contains(it) } }?.let { return it.categoryId to it.need }
-            return if (type == BillType.INCOME) "i_other" to NeedType.NEED
-            else "c_other" to NeedType.FLEX
+            rules.firstOrNull { r -> r.keys.any { hay.contains(it) } }?.let {
+                return Triple(it.categoryId, it.need, Confidence.HIGH)
+            }
+            rules.firstOrNull { r -> r.keys.any { category.contains(it) } }?.let {
+                // 只靠平台原生分类兜底：能对上大类，但商品级信息没用上，算中等
+                return Triple(it.categoryId, it.need, Confidence.MEDIUM)
+            }
+            return if (type == BillType.INCOME) Triple("i_other", NeedType.NEED, Confidence.LOW)
+            else Triple("c_other", NeedType.FLEX, Confidence.LOW)
         }
     }
 
