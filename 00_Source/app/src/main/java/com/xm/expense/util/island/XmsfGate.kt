@@ -84,6 +84,11 @@ object XmsfGate {
         return false
     }
 
+    /** 最近一次写规则走通的后端名，给自检用（null = 从未成功）。 */
+    @Volatile
+    var lastBackend: String? = null
+        private set
+
     private fun writeRule(
         serviceName: String,
         stubClass: String,
@@ -94,9 +99,26 @@ object XmsfGate {
         val service = hookedService(serviceName, stubClass) ?: return@runCatching false
         // chain 必须先被显式启用，否则 setUidFirewallRule 会被静默忽略
         if (deny) call(service, "setFirewallChainEnabled", FIREWALL_CHAIN, true)
-        call(service, "setUidFirewallRule", FIREWALL_CHAIN, uid, rule)
+        // 两个后端的方法名不一样：IConnectivityManager 是 setUidFirewallRule，
+        // INetworkManagementService 上叫 setFirewallUidRule。只认一个名字会漏掉整条后端。
+        callAny(service, listOf("setUidFirewallRule", "setFirewallUidRule"), FIREWALL_CHAIN, uid, rule)
+        lastBackend = serviceName
         true
     }.getOrDefault(false)
+
+    /** 按候选方法名依次尝试，返回实际调通的那个名字。 */
+    private fun callAny(target: Any, names: List<String>, vararg args: Any): String {
+        var lastError: Throwable? = null
+        for (name in names) {
+            try {
+                call(target, name, *args)
+                return name
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: NoSuchMethodException("${names.joinToString("/")} 都不可用")
+    }
 
     /** 拿到以 shell 身份包了一层的系统服务（ShizukuBinderWrapper 负责身份切换）。 */
     private fun hookedService(serviceName: String, stubClass: String): Any? {

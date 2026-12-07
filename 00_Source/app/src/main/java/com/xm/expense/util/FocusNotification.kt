@@ -36,6 +36,7 @@ object FocusNotification {
     const val EXTRA_KEY = "miui.focus.param"
 
     private const val KEY_FOCUS_PROTOCOL = "notification_focus_protocol"
+    private const val KEY_ISLAND_FEATURE = "persist.sys.feature.island"
     private const val BUSINESS = "expense_tracker"
 
     /** 系统有没有焦点通知能力（只用于设置页展示，不参与是否挂参数）。 */
@@ -43,9 +44,44 @@ object FocusNotification {
         Settings.System.getInt(context.contentResolver, KEY_FOCUS_PROTOCOL, 0) > 0
     }.getOrDefault(false)
 
-    /** OS3 才有「岛」形态；OS2 只有焦点通知。同样只用于展示。 */
-    fun hasIsland(context: Context): Boolean = runCatching {
+    /**
+     * 系统属性里有没有「岛」这个特性。
+     *
+     * 这是 HyperBridge 用的判据（`persist.sys.feature.island`），比读
+     * `notification_focus_protocol` 更靠前：OS3 上这个属性为 true，
+     * 而协议值在部分版本里读不到（返回 0），只看协议会误判成「不支持」而不敢挂参数。
+     */
+    fun hasIslandFeature(): Boolean = runCatching {
+        val clazz = Class.forName("android.os.SystemProperties")
+        val method = clazz.getDeclaredMethod(
+            "getBoolean",
+            String::class.java,
+            Boolean::class.javaPrimitiveType
+        )
+        method.invoke(null, KEY_ISLAND_FEATURE, false) as? Boolean ?: false
+    }.getOrDefault(false)
+
+    /** 有岛形态：系统属性为真，或协议版本 ≥ 3。任一成立即可尝试上岛。 */
+    fun hasIsland(context: Context): Boolean = hasIslandFeature() || runCatching {
         Settings.System.getInt(context.contentResolver, KEY_FOCUS_PROTOCOL, 0) >= 3
+    }.getOrDefault(false)
+
+    /**
+     * 系统认不认「本包可以发焦点通知」——SystemUI 的 ContentProvider 说了算。
+     *
+     * 只用于诊断展示：false 说明这个包被系统挡在门外，掐网那套也救不回来；
+     * 不拿它做开关，因为部分版本会抛异常，误判成 false 会让功能静默失效。
+     */
+    fun canShowFocus(context: Context): Boolean = runCatching {
+        val extras = android.os.Bundle().apply { putString("package", context.packageName) }
+        context.contentResolver
+            .call(
+                android.net.Uri.parse("content://miui.statusbar.notification.public"),
+                "canShowFocus",
+                null,
+                extras
+            )
+            ?.getBoolean("canShowFocus", false) ?: false
     }.getOrDefault(false)
 
     /**

@@ -1,16 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  4x2 的每日视图。resizeMode 允许横向拉伸：金额那一行在宽一点的时候更好读。
-  updatePeriodMillis = 0：靠应用内刷新和每日零点自己推，不让系统按固定间隔唤醒。
+  2×2 的每日视图（v0.13.2 重新定规格）。
+  - targetCell 2×2：桌面上默认就是一个小方块，不再默认占满一行；
+  - minWidth/minHeight 110dp = 2 格 × 约 70dp − 桌面留边，是 2×2 的通用下限；
+  - resizeMode 允许两个方向拉伸：拉宽到 4×2 时数字会自动放大（autoSize），
+    拉高时两行额度仍然贴底，中间留白撑开，不会散架；
+  - updatePeriodMillis = 0：靠应用内刷新和每日零点自己推，不让系统按固定间隔唤醒。
 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_daily_desc"
     android:initialLayout="@layout/widget_daily"
     android:minHeight="110dp"
-    android:minWidth="180dp"
+    android:minWidth="110dp"
     android:previewLayout="@layout/widget_daily"
     android:resizeMode="horizontal|vertical"
-    android:targetCellWidth="4"
+    android:targetCellWidth="2"
     android:targetCellHeight="2"
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

@@ -567,6 +567,33 @@ class GuardTest {
     }
 
     @Test
+    fun `上岛前必须等规则落地并先取消旧通知`() {
+        // v0.13.2 修的两处时序 bug：
+        // 1) 掐网后立刻 notify，防火墙规则还没生效，鉴权照样通过 → 参数白挂；
+        //    HyperBridge 这里固定等 50ms。
+        // 2) 同 id 的旧通知不先取消，SystemUI 只静默更新内容、不再展开岛。
+        val poster = src("util/island/IslandPoster.kt")
+        val blockAt = poster.indexOf("XmsfGate.block(")
+        val sleepAt = poster.indexOf("Thread.sleep(SETTLE_DELAY_MS)")
+        val cancelAt = poster.indexOf("nm.cancel(id)")
+        val notifyAt = poster.indexOf("nm.notify(id, notification)")
+        assertTrue("必须定义规则落地等待常量", poster.contains("SETTLE_DELAY_MS"))
+        assertTrue("掐网之后、挂参数之前要等规则落地", blockAt in 0..sleepAt)
+        assertTrue("notify 之前必须先取消同 id 旧通知", cancelAt in 0..notifyAt)
+        assertTrue("取消与重发之间要有间隔常量", poster.contains("CANCEL_GAP_MS"))
+    }
+
+    @Test
+    fun `上岛必须给用户 Shizuku 授权入口`() {
+        // v0.13.1 的事故：只「检查」Shizuku 有没有授权，从不主动申请，
+        // 用户开了开关也永远卡在未授权，界面上还看不出来。
+        val panel = src("ui/WidgetPanel.kt")
+        assertTrue("设置页必须能主动申请 Shizuku 权限", panel.contains("ShizukuGrant.requestPermission()"))
+        assertTrue("必须展示链路状态而不是只给一个开关", panel.contains("IslandStatus.read("))
+        assertTrue("必须提供自检入口", panel.contains("IslandStatus.selfTest("))
+    }
+
+    @Test
     fun `待确认卡片必须与收支卡片用不同通知 id`() {
         // 共用一个 id 会被系统当成同一条通知刷新：记账回执和待确认会互相顶掉，
         // 用户永远只能看到后到的那一类。
@@ -595,6 +622,18 @@ class GuardTest {
             "兜底路径必须存在：不管挂没挂参数，最终都有一条 nm.notify 发干净通知",
             poster.contains("nm.notify(id, notification)")
         )
+    }
+
+    @Test
+    fun `小组件规格必须是 2x2`() {
+        // v0.13.2 产品定的规格：桌面上默认占一个小方块（2×2），不再默认占满一行。
+        // minWidth/minHeight 是「格子 → dp」的下限算法（2 格 ≈ 110dp），写小了桌面会只给 1×1。
+        val info = File(moduleRoot, "src/main/res/xml/widget_daily_info.xml").readText()
+        assertTrue("必须默认 2 列", info.contains("targetCellWidth=\"2\""))
+        assertTrue("必须默认 2 行", info.contains("targetCellHeight=\"2\""))
+        assertTrue("minWidth 要按 2 格算（110dp）", info.contains("minWidth=\"110dp\""))
+        assertTrue("minHeight 要按 2 格算（110dp）", info.contains("minHeight=\"110dp\""))
+        assertTrue("拉大后要能自适应，不能留一块死版", info.contains("resizeMode=\"horizontal|vertical\""))
     }
 
     // ---------------- v0.13：图表动效与热力图语义色 ----------------

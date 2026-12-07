@@ -31,6 +31,12 @@ object IslandPoster {
     /** 掐网窗口：足够让 notify 进 SystemUI，又短到不影响小米推送。 */
     private const val RESTORE_DELAY_MS = 1000L
 
+    /** 规则落地等待：HyperBridge 在掐网后等 50ms 才 notify，抢在规则生效前发出去等于白干。 */
+    private const val SETTLE_DELAY_MS = 50L
+
+    /** 先取消再发之间的间隔：让 SystemUI 把这条当成「新事件」，岛才会重新展开。 */
+    private const val CANCEL_GAP_MS = 20L
+
     /** 复查时刻：必须晚于恢复，否则还在掐网窗口里查不出真实结果。 */
     private const val VERIFY_DELAY_MS = 1800L
 
@@ -81,6 +87,11 @@ object IslandPoster {
                 val json = if (blocked) runCatching { params!!.invoke() }.getOrNull() else null
                 if (json != null) {
                     notification.extras.putString(FocusNotification.EXTRA_KEY, json)
+                    // 防火墙规则落地要一点时间；这里等 50ms 再发，别抢在规则生效之前
+                    runCatching { Thread.sleep(SETTLE_DELAY_MS) }
+                    // 同 id 的旧通知不先取消，SystemUI 有时只静默更新内容、不再展开岛
+                    runCatching { nm.cancel(id) }
+                    runCatching { Thread.sleep(CANCEL_GAP_MS) }
                 }
 
                 try {

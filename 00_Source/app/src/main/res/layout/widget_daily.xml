@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  每日视图（v0.10）：余额 + 吃饭安全底线 + 可自由支配。
-  配色与 App 完全一致（Paper/Card/Ink/Muted + 底线蓝 / 风险红），
-  这样桌面上的小组件和打开应用后看到的第一屏是同一个东西。
+  每日视图（v0.13.2）：2×2 规格重新设计。
+
+  设计取舍：
+  - 2×2 只有约 86dp 的可用宽度，横向并排「安全底线 / 可自由支配」会被金额挤断，
+    所以额度改成纵向两行、每行「标签 + 金额」单行省略；
+  - 只留一个主角数字——余额。它是「今天还能花多少」这个问题的答案；
+  - 风险不再单独占一行文案：触线时余额、底线、右上角标签三处一起转红，
+    右上角从「剩 N 天」换成「已触线」，比多一行字更省地方也更快被看见；
+  - 配色与 App 内 BrutalCard 同一套（暖白纸底 + 2dp 墨色描边）。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -10,8 +16,9 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="12dp">
 
+    <!-- 顶部：账期名 + 剩余天数 / 已触线 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -26,78 +33,68 @@
             android:maxLines="1"
             android:text="账期"
             android:textColor="#6E6B66"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/widget_days"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:maxLines="1"
             android:text="剩 0 天"
             android:textColor="#6E6B66"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
     </LinearLayout>
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="余额"
-        android:textColor="#6E6B66"
-        android:textSize="11sp" />
-
+    <!-- 主角：余额。金额可能很长（¥123,456.78），用 autoSize 保证 2×2 里不被截断 -->
     <TextView
         android:id="@+id/widget_amount"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:includeFontPadding="false"
-        android:text="¥0.00"
-        android:textColor="#1C1B19"
-        android:textSize="32sp"
-        android:textStyle="bold" />
-
-    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
+        android:layout_marginTop="4dp"
+        android:autoSizeMaxTextSize="26sp"
+        android:autoSizeMinTextSize="13sp"
+        android:autoSizeStepGranularity="1sp"
+        android:autoSizeTextType="uniform"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="¥0.00"
+        android:textColor="#1C1B19"
+        android:textSize="26sp"
+        android:textStyle="bold" />
+
+    <!--
+      把两行额度压到底部，中间留白，2×2 才不显得塞满。
+      这里必须用 LinearLayout 撑 weight：RemoteViews 的 inflater 有类白名单，
+      直接放一个 <View> 当占位会抛 "Class not allowed to be inflated android.view.View"。
+    -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="bottom"
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/widget_floor"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="安全底线 ¥0"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="底线 ¥0"
             android:textColor="#3E6E8E"
-            android:textSize="12sp" />
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/widget_free"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="可自由支配 ¥0"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="可花 ¥0"
             android:textColor="#1C1B19"
-            android:textSize="12sp" />
+            android:textSize="10sp" />
     </LinearLayout>
-
-    <!-- 风险提示：余额低于底线时出现，平时留空不占视觉 -->
-    <TextView
-        android:id="@+id/widget_risk"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text=""
-        android:textColor="#B3261E"
-        android:textSize="10sp" />
-
-    <TextView
-        android:id="@+id/widget_foot"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="吃饭保底 ¥0/天"
-        android:textColor="#6E6B66"
-        android:textSize="10sp" />
 </LinearLayout>

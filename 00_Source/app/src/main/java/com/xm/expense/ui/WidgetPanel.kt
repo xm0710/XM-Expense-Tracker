@@ -2,6 +2,7 @@ package com.xm.expense.ui
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,7 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,7 +33,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.R
 import com.xm.expense.ui.widget.DailyWidgetProvider
-import com.xm.expense.util.FocusNotification
+import com.xm.expense.util.ShizukuGrant
+import com.xm.expense.util.island.IslandStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 
 /**
  * 桌面端：小组件 + 小米超级岛。
@@ -41,20 +52,43 @@ import com.xm.expense.util.FocusNotification
 @Composable
 fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
     val context = LocalContext.current
-    val islandAvailable = remember { FocusNotification.isSupported(context) }
-    val islandDetail = remember { FocusNotification.describe(context) }
+    val scope = rememberCoroutineScope()
+
+    // 上岛链路状态：v0.13.1 只「检查」Shizuku 有没有授权，从没主动要过，
+    // 用户开了开关也一直卡在未授权，界面上还看不出来。这里把状态摊开、把授权入口给出来。
+    var islandState by remember { mutableStateOf(IslandStatus.read(context)) }
+    var islandTesting by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        val listener = Shizuku.OnRequestPermissionResultListener { code, result ->
+            if (code == ShizukuGrant.REQUEST_CODE &&
+                result == PackageManager.PERMISSION_GRANTED
+            ) {
+                islandState = IslandStatus.read(context)
+            }
+        }
+        ShizukuGrant.addPermissionListener(listener)
+        onDispose { ShizukuGrant.removePermissionListener(listener) }
+    }
+
+    val islandTag = when (islandState.level) {
+        IslandStatus.Level.READY -> "可用"
+        IslandStatus.Level.NEED_PERMISSION -> "待授权"
+        IslandStatus.Level.NEED_SERVICE, IslandStatus.Level.NEED_INSTALL -> "缺 Shizuku"
+        IslandStatus.Level.NOT_SUPPORTED -> "本机不支持"
+    }
 
     BrutalCard {
         Text("桌面小组件", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "每日视图：余额 + 吃饭安全底线 + 可自由支配额度。账本一变组件就跟着变，不用手动刷新。",
+            "每日视图（2×2）：余额是主角，下面两行是安全底线和可自由支配。账本一变组件就跟着变，不用手动刷新。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            "余额低于底线时，组件上会直接标注风险。",
+            "余额低于底线时，数字、底线和右上角标签会一起变红，右上角改成「已触线」。",
             style = LabelStyle,
             color = Palette.Muted
         )
@@ -85,7 +119,7 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         )
     }
 
-    BrutalCard(borderColor = if (islandAvailable) Palette.Flex else Palette.Line) {
+    BrutalCard(borderColor = if (islandState.level == IslandStatus.Level.READY) Palette.Flex else Palette.Line) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 context.getString(R.string.island_title),
@@ -93,7 +127,7 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
                 color = Palette.Muted,
                 modifier = Modifier.weight(1f)
             )
-            Tag(if (islandAvailable) "可用" else "本机不支持", Palette.Muted)
+            Tag(islandTag, Palette.Muted)
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -102,7 +136,32 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
             color = Palette.Muted
         )
         Spacer(Modifier.height(8.dp))
-        Text(islandDetail, style = LabelStyle, color = if (islandAvailable) Palette.Flex else Palette.Muted)
+        Text(
+            islandState.title,
+            style = LabelStyle,
+            color = if (islandState.level == IslandStatus.Level.READY) Palette.Flex else Palette.Ink
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(islandState.detail, style = LabelStyle, color = Palette.Muted)
+
+        if (islandState.canRequest) {
+            Spacer(Modifier.height(8.dp))
+            GhostButton("授予 Shizuku 权限", onClick = {
+                ShizukuGrant.requestPermission()
+                onMessage("请在 Shizuku 弹窗里点「允许」")
+            })
+        }
+        Spacer(Modifier.height(8.dp))
+        GhostButton(if (islandTesting) "自检中…" else "自检上岛链路", onClick = {
+            if (islandTesting) return@GhostButton
+            islandTesting = true
+            scope.launch {
+                val report = withContext(Dispatchers.IO) { IslandStatus.selfTest(context) }
+                islandTesting = false
+                islandState = IslandStatus.read(context)
+                onMessage(report.replace("\n", " · "))
+            }
+        })
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
