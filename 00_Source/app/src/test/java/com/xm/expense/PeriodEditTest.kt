@@ -7,6 +7,7 @@ import com.xm.expense.data.DbHelper
 import com.xm.expense.data.Repo
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.NeedType
+import com.xm.expense.domain.Pool
 import com.xm.expense.ui.AppState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -221,6 +222,23 @@ class PeriodEditTest {
         assertEquals(1, state.billsToVerify().size)
         assertEquals("神秘商户 · 奇怪的东西", state.billsToVerify().first().note)
         assertTrue(state.billsToVerify().first().tags.contains("待核对"))
+    }
+
+    @Test
+    fun `导入电信充值落固定必扣池`() {
+        // v0.9.1 拍板：电费/水费/燃气/话费/电信充值是每月固定要扣的钱，
+        // 静态映射给的 Pool.FIXED 要一路带到入库，不能被 NEED→基础 的推导盖掉。
+        val state = newState()
+        val row = BillImporter.Row(
+            date = "2026-12-10", time = "2026-12-10 12:00:00",
+            amountCents = 2595, type = BillType.EXPENSE,
+            categoryId = "c_daily", needType = NeedType.NEED,
+            note = "中国电信 · 话费充值", rawCategory = "充值缴费", rawSubCategory = "电信",
+            confidence = BillImporter.Confidence.HIGH,
+            pool = Pool.FIXED
+        )
+        assertNull(state.importBills(listOf(row), countInBudget = false))
+        assertEquals(Pool.FIXED, state.bills.first().pool)
     }
 
     // ---------------- v9 分类种子 ----------------

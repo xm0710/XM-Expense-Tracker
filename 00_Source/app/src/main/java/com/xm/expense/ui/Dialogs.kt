@@ -1445,6 +1445,9 @@ fun ImportDialog(
                                                     categoryId = id,
                                                     needType = cat.defaultNeed,
                                                     confidence = BillImporter.Confidence.HIGH,
+                                                    // 亲手改了分类就按新分类重新推导池，
+                                                    // 别把静态映射给的必扣池带过去
+                                                    pool = null,
                                                     manuallySet = true
                                                 )
                                             )

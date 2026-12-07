@@ -3,6 +3,7 @@ package com.xm.expense
 import com.xm.expense.data.BillImporter
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.NeedType
+import com.xm.expense.domain.Pool
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -91,6 +92,31 @@ class CategoryV9Test {
         // 话费也是日用（文档第十节），不再单独占「话费」分类
         val (p2, _, _) = map("", "", "话费充值")
         assertEquals("c_daily", p2)
+    }
+
+    @Test
+    fun `水电燃气话费电信充值落固定必扣池`() {
+        // v0.9.1 拍板：电费/水费/燃气/话费/电信充值是每月固定要扣的钱，
+        // 落固定必扣池，不占基础生存池的日均（分类仍是日用·刚需）。
+        listOf(
+            map("充值缴费", "电信", "充值中心"),
+            map("", "", "话费充值"),
+            map("充值缴费", "水费", ""),
+            map("生活缴费", "电费", ""),
+            map("", "", "燃气费"),
+            map("生活缴费", "水电费", "")
+        ).forEach { m ->
+            assertEquals("c_daily", m.categoryId)
+            assertEquals(Pool.FIXED, m.pool)
+        }
+        // 房租物业没被点名，维持原样：pool = null → 入库时按 NEED 推导进基础池
+        val rent = map("住房", "房租", "")
+        assertEquals("c_daily", rent.categoryId)
+        assertEquals(null, rent.pool)
+        // 喝的水（直饮水/桶装水）仍归 c_water 基础池，别被水费规则抢走
+        val drink = map("商户消费", "直饮水服务", "充值")
+        assertEquals("c_water", drink.categoryId)
+        assertEquals(null, drink.pool)
     }
 
     @Test

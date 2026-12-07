@@ -319,3 +319,65 @@ class IncomeBillTest {
         assertFalse(com.xm.expense.domain.DefaultCategories.isIncome("c_meal"))
     }
 }
+
+/**
+ * v0.9.1：报表/日历的「账期口径」切换。
+ * 账期很少对齐自然月，区间逐日序列必须按账期首尾画、缺失日补 0。
+ */
+class PeriodSeriesTest {
+
+    private fun expense(cents: Long, date: String) = Bill(
+        id = "ps-$cents-$date", periodId = "p1", date = date, amountCents = cents,
+        categoryId = "c_meal", type = BillType.EXPENSE, needType = NeedType.NEED, pool = Pool.BASE
+    )
+
+    @Test
+    fun `区间逐日序列按首尾补零`() {
+        val bills = listOf(
+            expense(500L, "2026-12-01"),
+            expense(300L, "2026-12-03")
+        )
+        val pts = Reports.dailySeries(bills, "2026-11-30", "2026-12-04")
+        assertEquals(5, pts.size)
+        assertEquals("2026-11-30", pts.first().label)
+        assertEquals(0L, pts.first().expense)
+        assertEquals(500L, pts[1].expense)
+        assertEquals(0L, pts[2].expense)
+        assertEquals(300L, pts[3].expense)
+        assertEquals(0L, pts.last().expense)
+    }
+
+    @Test
+    fun `区间含账单日之外的收入也计入`() {
+        val bills = listOf(
+            expense(500L, "2026-12-01"),
+            Bill(
+                id = "ps-i1", periodId = "p1", date = "2026-12-02", amountCents = 100000L,
+                categoryId = "i_allowance", type = BillType.INCOME,
+                needType = NeedType.NEED, pool = Pool.BASE
+            )
+        )
+        val pts = Reports.dailySeries(bills, "2026-12-01", "2026-12-03")
+        assertEquals(100000L, pts[1].income)
+        assertEquals(500L, pts[0].expense)
+    }
+
+    @Test
+    fun `起止倒挂返回空列表不抛异常`() {
+        val bills = listOf(expense(500L, "2026-12-01"))
+        assertTrue(Reports.dailySeries(bills, "2026-12-04", "2026-12-01").isEmpty())
+    }
+
+    @Test
+    fun `inPeriod按日期归属含首尾`() {
+        val p = Period(
+            id = "p1", name = "12月", startDate = "2026-12-01", endDate = "2026-12-30",
+            incomeCents = 0L, fixedCents = 0L, baseCents = 0L, dailyCents = 0L, floorDailyCents = 0L
+        )
+        val inside = expense(100L, "2026-12-01")
+        val outside = expense(200L, "2026-11-30")
+        val scoped = Reports.inPeriod(listOf(inside, outside, expense(300L, "2026-12-30")), p)
+        assertEquals(2, scoped.size)
+        assertEquals(400L, Reports.totals(scoped).expense)
+    }
+}

@@ -375,6 +375,23 @@ class SchemaParityTest {
             db.execSQL("CREATE INDEX fixed_items_period_idx ON fixed_items(period_id)")
         }
         if (version >= 5) createV5Tables(db)
+        // v9：账期配置修改留痕表。与 Database.createPeriodConfigLog 逐字一致——
+        // DB_VERSION 升到 10 后，legacy=9 也在循环里，少了这张表 parity 就该红。
+        if (version >= 9) {
+            db.execSQL(
+                """CREATE TABLE period_config_log (
+                    id text PRIMARY KEY NOT NULL,
+                    period_id text NOT NULL,
+                    field text NOT NULL,
+                    old_value text NOT NULL,
+                    new_value text NOT NULL,
+                    changed_at integer NOT NULL,
+                    FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade)"""
+            )
+            db.execSQL(
+                "CREATE INDEX period_config_log_period_idx ON period_config_log(period_id, changed_at)"
+            )
+        }
 
         db.version = version
         db.close()

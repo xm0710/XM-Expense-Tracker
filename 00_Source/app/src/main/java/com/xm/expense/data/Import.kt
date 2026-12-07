@@ -3,6 +3,7 @@ package com.xm.expense.data
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.NeedType
+import com.xm.expense.domain.Pool
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
@@ -48,6 +49,12 @@ object BillImporter {
          * 不直接定稿——猜错的账比没记的账更麻烦。
          */
         val confidence: Confidence = Confidence.HIGH,
+        /**
+         * 静态映射判定的池（v0.9.1）：电费/水费/燃气/话费/电信充值这类
+         * 每月固定要扣的钱直接落固定必扣池，不再挤基础生存池。
+         * 其余行是 null，入库时按 needType 推导（NEED→基础、FLEX→日常）。
+         */
+        val pool: Pool? = null,
         /** 用户在预览里手动改过分类（学习闭环的信号源）。 */
         val manuallySet: Boolean = false
     )
@@ -247,12 +254,13 @@ object BillImporter {
                 time = normalizeTime(dateText),
                 amountCents = cents,
                 type = type,
-                categoryId = mapped.first,
-                needType = mapped.second,
+                categoryId = mapped.categoryId,
+                needType = mapped.needType,
                 note = note,
                 rawCategory = cat,
                 rawSubCategory = sub,
-                confidence = mapped.third
+                confidence = mapped.confidence,
+                pool = mapped.pool
             )
         }
 
@@ -374,7 +382,7 @@ object BillImporter {
      */
     object CategoryMapper {
 
-        private data class Rule(val keys: List<String>, val categoryId: String, val need: NeedType)
+        private data class Rule(val keys: List<String>, val categoryId: String, val need: NeedType, val pool: Pool? = null)
 
         private val EXPENSE_RULES = listOf(
             // v0.9 饮品四分，排在最前：细则先命中，避免被「餐饮」抢成三餐、
@@ -393,8 +401,11 @@ object BillImporter {
             Rule(listOf("交通", "通勤", "公交", "地铁", "打车", "单车"), "c_commute", NeedType.NEED),
             Rule(listOf("通讯", "流量", "宽带"), "c_phone", NeedType.NEED),
             Rule(listOf("学习", "教材", "书", "课程", "考试", "教育"), "c_study", NeedType.NEED),
-            // 文档第十节口径：话费/电信/充值缴费/燃气都归日用·刚需（与 DB 种子同表）
-            Rule(listOf("住房", "房租", "水电", "电费", "水费", "燃气", "话费", "电信", "充值缴费", "物业", "维修", "清洁", "日用", "生活用品"), "c_daily", NeedType.NEED),
+            // v0.9.1 口径：电费/水费/燃气/话费/电信充值是每月固定要扣的钱，
+            // 落固定必扣池，不占基础生存池的日均（「水电」合并缴纳也算在这里）。
+            // 必须排在日用规则前面，先命中先得。
+            Rule(listOf("电费", "水费", "燃气", "话费", "电信", "充值缴费", "水电"), "c_daily", NeedType.NEED, Pool.FIXED),
+            Rule(listOf("住房", "房租", "物业", "维修", "清洁", "日用", "生活用品"), "c_daily", NeedType.NEED),
             Rule(listOf("服饰", "衣服", "鞋", "穿搭"), "c_cloth", NeedType.FLEX),
             Rule(listOf("娱乐", "游戏", "电影", "会员", "演出"), "c_fun", NeedType.FLEX),
             Rule(listOf("消费", "购物", "网购", "淘宝", "京东", "拼多多", "超市"), "c_shop", NeedType.FLEX)
@@ -408,25 +419,39 @@ object BillImporter {
             Rule(listOf("礼金", "红包", "转账"), "i_gift", NeedType.NEED)
         )
 
+        /**
+         * 分类映射结果（v0.9.1 起）。
+         *
+         * [pool] 是静态映射判定的池；null 表示「没有特别指定」，
+         * 入库时按 needType 推导（NEED→基础生存、FLEX→日常弹性）。
+         * 保留 component1..componentN 的数据类形态，测试里可以继续解构。
+         */
+        data class Mapped(
+            val categoryId: String,
+            val needType: NeedType,
+            val confidence: Confidence,
+            val pool: Pool? = null
+        )
+
         fun map(
             type: BillType,
             category: String,
             sub: String = "",
             note: String = ""
-        ): Triple<String, NeedType, Confidence> {
+        ): Mapped {
             val hay = "$category $sub $note"
             val rules = if (type == BillType.INCOME) INCOME_RULES else EXPENSE_RULES
             // 先按「分类+子类+备注」整体匹配，再退化到只看分类：
             // 「餐饮/咖啡奶茶」必须命中加餐，而不是被「餐饮」抢先判成刚需。
             rules.firstOrNull { r -> r.keys.any { hay.contains(it) } }?.let {
-                return Triple(it.categoryId, it.need, Confidence.HIGH)
+                return Mapped(it.categoryId, it.need, Confidence.HIGH, it.pool)
             }
             rules.firstOrNull { r -> r.keys.any { category.contains(it) } }?.let {
                 // 只靠平台原生分类兜底：能对上大类，但商品级信息没用上，算中等
-                return Triple(it.categoryId, it.need, Confidence.MEDIUM)
+                return Mapped(it.categoryId, it.need, Confidence.MEDIUM, it.pool)
             }
-            return if (type == BillType.INCOME) Triple("i_other", NeedType.NEED, Confidence.LOW)
-            else Triple("c_other", NeedType.FLEX, Confidence.LOW)
+            return if (type == BillType.INCOME) Mapped("i_other", NeedType.NEED, Confidence.LOW)
+            else Mapped("c_other", NeedType.FLEX, Confidence.LOW)
         }
     }
 

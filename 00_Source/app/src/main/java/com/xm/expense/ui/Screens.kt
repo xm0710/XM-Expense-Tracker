@@ -773,17 +773,36 @@ fun FlowScreen(
 
 // ======================= 报表页 =======================
 
+/** 报表口径：账期（生活费视角）/ 自然月 / 自然年（事实视角）。 */
+private enum class ReportScope(val label: String) {
+    PERIOD("账期"),
+    MONTH("月"),
+    YEAR("年")
+}
+
 @Composable
 fun ReportScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
-    var yearly by remember { mutableStateOf(false) }
+    var scope by remember { mutableStateOf(ReportScope.MONTH) }
     var filter by remember { mutableStateOf(Reports.Filter()) }
     var showFilter by remember { mutableStateOf(false) }
 
+    val period = state.period
     val year = state.selectedMonth.take(4)
-    val scoped = if (yearly) Reports.inYear(state.allBills, year) else Reports.inMonth(state.allBills, state.selectedMonth)
+    val scoped = when (scope) {
+        ReportScope.PERIOD ->
+            if (period != null) Reports.inPeriod(state.allBills, period) else emptyList()
+        ReportScope.MONTH -> Reports.inMonth(state.allBills, state.selectedMonth)
+        ReportScope.YEAR -> Reports.inYear(state.allBills, year)
+    }
     val filtered = Reports.apply(scoped, filter)
     val totals = Reports.totals(filtered)
-    val series = if (yearly) Reports.monthlySeries(filtered, year) else Reports.dailySeries(filtered, state.selectedMonth)
+    val series = when (scope) {
+        ReportScope.PERIOD ->
+            if (period != null) Reports.dailySeries(filtered, period.startDate, period.endDate)
+            else emptyList()
+        ReportScope.MONTH -> Reports.dailySeries(filtered, state.selectedMonth)
+        ReportScope.YEAR -> Reports.monthlySeries(filtered, year)
+    }
 
     // 饼图跟着当前方向走：筛了收入就画收入，否则画支出
     val pieType = if (filter.types.size == 1 && filter.types.contains(BillType.INCOME)) {
@@ -799,8 +818,18 @@ fun ReportScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
                 leading = { IconSquare(Icons.Outlined.ArrowBack, "返回", onBack) },
                 center = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ChoiceChip("月", !yearly, Palette.Ink) { yearly = false }
-                        ChoiceChip("年", yearly, Palette.Ink) { yearly = true }
+                        // 口径切换（v0.9.1）：没有账期时不显示「账期」，别给死按钮
+                        if (period != null) {
+                            ChoiceChip(ReportScope.PERIOD.label, scope == ReportScope.PERIOD, Palette.Ink) {
+                                scope = ReportScope.PERIOD
+                            }
+                        }
+                        ChoiceChip(ReportScope.MONTH.label, scope == ReportScope.MONTH, Palette.Ink) {
+                            scope = ReportScope.MONTH
+                        }
+                        ChoiceChip(ReportScope.YEAR.label, scope == ReportScope.YEAR, Palette.Ink) {
+                            scope = ReportScope.YEAR
+                        }
                     }
                 },
                 trailing = {
@@ -820,16 +849,20 @@ fun ReportScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 区间选择：月视图选年月，年视图选年
+                // 区间选择：账期显示首尾日期；月视图选年月，年视图选年
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    if (yearly) {
-                        YearSelector(year) { state.selectMonth("$it-01") }
-                    } else {
-                        YearMonthSelector(state.selectedMonth) { state.selectMonth(it) }
+                    when (scope) {
+                        ReportScope.PERIOD -> Text(
+                            period?.let { "${it.name}　${it.startDate} ~ ${it.endDate}" } ?: "账期已不存在",
+                            style = LabelStyle,
+                            color = Palette.Muted
+                        )
+                        ReportScope.MONTH -> YearMonthSelector(state.selectedMonth) { state.selectMonth(it) }
+                        ReportScope.YEAR -> YearSelector(year) { state.selectMonth("$it-01") }
                     }
                 }
 
@@ -852,7 +885,15 @@ fun ReportScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
 
                 // 收支总览
                 BrutalCard {
-                    Text(if (yearly) "$year 年收支总览" else "${state.selectedMonth} 收支总览", style = LabelStyle, color = Palette.Muted)
+                    Text(
+                        when (scope) {
+                            ReportScope.PERIOD -> period?.let { "${it.name} · 账期收支总览" } ?: "收支总览"
+                            ReportScope.MONTH -> "${state.selectedMonth} 收支总览"
+                            ReportScope.YEAR -> "$year 年收支总览"
+                        },
+                        style = LabelStyle,
+                        color = Palette.Muted
+                    )
                     Spacer(Modifier.height(10.dp))
                     TotalsRow(totals)
                     Spacer(Modifier.height(8.dp))
@@ -866,7 +907,7 @@ fun ReportScreen(state: AppState, onBack: () -> Unit, onAddBill: () -> Unit) {
                 // 每日 / 每月统计折线图
                 BrutalCard {
                     Text(
-                        if (yearly) "每月支出趋势" else "每日支出趋势",
+                        if (scope == ReportScope.YEAR) "每月支出趋势" else "每日支出趋势",
                         style = LabelStyle,
                         color = Palette.Muted
                     )
@@ -930,10 +971,15 @@ fun CalendarScreen(
     var mode by remember { mutableStateOf(CalendarMode.BOTH) }
     var selectedDate by remember { mutableStateOf(state.today) }
     var showMore by remember { mutableStateOf(false) }
+    // 口径切换（v0.9.1）：账期看「这期花了多少」，自然月看「这个月花了多少」。
+    // 格子永远按自然月摆（日历本来就是月历），账期口径只是把界外日期灰掉 + 顶部换成账期合计。
+    var periodMode by remember { mutableStateOf(false) }
 
+    val period = state.period
     val cells = Reports.monthGrid(state.allBills, state.selectedMonth)
     val dayBills = Reports.onDate(state.allBills, selectedDate)
     val dayTotals = Reports.totals(dayBills)
+    val periodTotals = period?.let { Reports.totals(Reports.inPeriod(state.allBills, it)) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -952,6 +998,40 @@ fun CalendarScreen(
                     .padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // 口径切换：账期 / 自然月。没有账期时不给死按钮
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (period != null) {
+                        ChoiceChip("账期", periodMode, Palette.Ink) {
+                            periodMode = true
+                            // 切到账期起点所在的自然月，别让用户对着空白页猜
+                            state.selectMonth(period.startDate.take(7))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    ChoiceChip("自然月", !periodMode, Palette.Ink) { periodMode = false }
+                    if (periodMode) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            period?.let { "${it.name}　${it.startDate} ~ ${it.endDate}" } ?: "账期已不存在",
+                            style = LabelStyle,
+                            color = Palette.Muted,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // 账期合计：口径为账期时，顶上先回答「这期收了多少、花了多少」
+                if (periodMode && period != null && periodTotals != null) {
+                    BrutalCard {
+                        Text("${period.name} · 账期收支", style = LabelStyle, color = Palette.Muted)
+                        Spacer(Modifier.height(8.dp))
+                        TotalsRow(periodTotals)
+                    }
+                }
+
                 // 星期表头
                 Row(modifier = Modifier.fillMaxWidth()) {
                     listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
@@ -969,11 +1049,14 @@ fun CalendarScreen(
                 cells.chunked(7).forEach { week ->
                     Row(modifier = Modifier.fillMaxWidth()) {
                         week.forEach { cell ->
+                            val inScope = !periodMode || period == null ||
+                                (cell.date >= period.startDate && cell.date <= period.endDate)
                             CalendarCellView(
                                 cell = cell,
                                 mode = mode,
                                 isToday = cell.date == state.today,
                                 isSelected = cell.date == selectedDate,
+                                inScope = inScope,
                                 modifier = Modifier.weight(1f),
                                 onClick = { selectedDate = cell.date }
                             )
@@ -1063,10 +1146,12 @@ private fun CalendarCellView(
     isToday: Boolean,
     isSelected: Boolean,
     modifier: Modifier = Modifier,
+    /** 账期口径下界外的日期：金额一律灰显，日期数字保持可读。 */
+    inScope: Boolean = true,
     onClick: () -> Unit
 ) {
     val t = cell.totals
-    val (text, color) = when (mode) {
+    val (text, rawColor) = when (mode) {
         CalendarMode.BOTH -> when {
             t.expense > 0L && t.income > 0L -> "收${Money.format(t.income)}" to Palette.Income
             t.expense > 0L -> "-${Money.format(t.expense)}" to Palette.Ink
@@ -1081,6 +1166,8 @@ private fun CalendarCellView(
         CalendarMode.INCOME -> if (t.income > 0L) "+${Money.format(t.income)}" to Palette.Income else "" to Palette.Muted
         CalendarMode.EXPENSE -> if (t.expense > 0L) "-${Money.format(t.expense)}" to Palette.Ink else "" to Palette.Muted
     }
+    // 界外日期：金额收进灰色，跟「不计入本账期」的灰显同一个语义
+    val color = if (inScope) rawColor else Palette.Muted
 
     Column(
         modifier = modifier

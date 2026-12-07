@@ -32,8 +32,10 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     bills.refund_of_bill_id（退款指向原消费）
          *  9  饮品四分类（咖啡/奶茶/饮料/水）+ category_rules 关键词表重排 +
          *     period_config_log（账期配置修改留痕）
+         *  10 无结构变更，只为给老用户补发 v0.9 / v0.9.1 更新公告
+         *     （v0.9 发版时漏了公告，这次一起补上）
          */
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
     }
 
     /**
@@ -180,6 +182,17 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 7) addV7(db)
         if (oldVersion < 8) addV8(db)
         if (oldVersion < 9) addV9(db)
+        if (oldVersion < 10) addV10(db)
+    }
+
+    /**
+     * v10：纯公告版本，**没有任何结构变更**。
+     *
+     * 存在的唯一理由：seedDocuments 只在升级路径里跑，DB_VERSION 不动的话
+     * 老用户永远看不到新公告。INSERT OR IGNORE + 固定 id，重复升级不会插两条。
+     */
+    private fun addV10(db: SQLiteDatabase) {
+        seedDocuments(db)
     }
 
     /**
@@ -572,11 +585,14 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         var seq = 0
         fun insert(dir: String, pri: Int, cat: String, kw: String) {
             // 刚需/池跟着分类走。v0.9 起「分类 → 池」的默认映射集中在这一个 when：
-            // 吃饭/日用/水/通勤类刚需进基础生存池；加餐/咖啡/奶茶/饮料/网购是日常弹性；
+            // 吃饭/通勤类刚需进基础生存池；加餐/咖啡/奶茶/饮料/网购是日常弹性；
             // 娱乐是享乐档，不许提前吃。
+            // v0.9.1：种子里 c_daily 只装电费/水费/燃气/话费/电信充值——
+            // 每月固定要扣的钱直接种进固定必扣池（喝的水走 c_water，仍在基础池）。
             val (need, pool) = when (cat) {
                 "c_fun" -> "FLEX" to "PLEASURE"
                 "c_snack", "c_coffee", "c_milktea", "c_drink", "c_dine", "c_shop", "c_cloth" -> "FLEX" to "DAILY"
+                "c_daily" -> "NEED" to "FIXED"
                 else -> "NEED" to "BASE"
             }
             seq++
@@ -606,6 +622,71 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         val now = System.currentTimeMillis()
 
         // 新版本公告排在旧的前面：用户点开公告区，先看到「这次改了什么」
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.9.1', -5, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.9.1-announce",
+                "v0.9.1 更新公告",
+                """
+                # v0.9.1 更新公告
+                > 更新日期：2026-12-07
+
+                ## 导入口径修正
+                - **电费、水费、燃气、话费、电信充值**导入后直接落**固定必扣池**，
+                  不再挤进基础生存池的日均——这些是每月固定要扣的钱
+                - 分类仍是「日用·刚需」；喝的水（直饮水/桶装水）照旧归基础池
+                - 上一版导入的账单可以在流水里批量改池，或撤销导入批次重新导
+
+                ## 报表/日历可以切口径了
+                - 报表新增 **账期 / 月 / 年** 三档：账期口径按账期首尾日画折线，
+                  回答「这期生活费花了多少」；月/年照旧看事实
+                - 日历新增 **账期 / 自然月** 切换：账期口径下界外日期灰显、
+                  顶上先给账期收支合计
+
+                ## 说明
+                - 这版没有数据结构变更，升级无感
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.9', -4, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.9-announce",
+                "v0.9 更新公告",
+                """
+                # v0.9 更新公告
+                > 更新日期：2026-12-07
+
+                ## 饮品四分类
+                - 咖啡、奶茶、饮料（汽水果汁）、水（直饮水/桶装水）分开统计，
+                  咖啡奶茶是弹性，喝的水是刚需进基础池
+
+                ## 导入更聪明
+                - 你改过一次分类的商户，下次导入**自动分对**
+                - 认不出的账单挂「待核对」标记，集中在一页逐笔定案，不假装猜对了
+
+                ## 账期可以改了
+                - 账期里的额度、日期都能编辑，**每个字段留痕**，改过什么一目了然
+
+                ## 口径说明
+                - 剩余日均天数 = 总天数 − 已过天数（**不含今天**）
+                - 旧版本导入、被分错类的账单不会自动搬家：
+                  推荐「撤销导入批次 → 重新导入」让新规则分对
+
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

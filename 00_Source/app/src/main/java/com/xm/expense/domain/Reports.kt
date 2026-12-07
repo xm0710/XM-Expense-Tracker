@@ -105,6 +105,26 @@ object Reports {
         }
     }
 
+    /**
+     * 任意日期区间（含首尾）的逐日序列，**缺失的日期补 0**（v0.9.1）。
+     *
+     * 账期口径的报表用：账期很少恰好对齐自然月，折线必须按账期的
+     * 首尾日画，否则第一天或最后一天会被切掉。
+     * 调用方负责先筛好区间内的账单；起止倒挂时返回空列表（防死循环）。
+     */
+    fun dailySeries(bills: List<Bill>, startDate: String, endDate: String): List<Point> {
+        if (endDate < startDate) return emptyList()
+        val byDate = bills.groupBy { it.date }
+        val points = mutableListOf<Point>()
+        var d = startDate
+        while (d <= endDate) {
+            val t = totals(byDate[d].orEmpty())
+            points += Point(label = d, income = t.income, expense = t.expense)
+            d = Dates.plusDays(d, 1)
+        }
+        return points
+    }
+
     // ---------------- 分类 ----------------
 
     /** 按分类聚合，只统计指定方向（支出 / 收入）。金额大的排前面。 */

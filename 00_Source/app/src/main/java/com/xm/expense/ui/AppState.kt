@@ -1118,6 +1118,9 @@ class AppState(context: Context) {
             val pool = when {
                 r.type == BillType.INCOME -> Pool.BASE
                 hit != null -> hit.pool
+                // v0.9.1：静态映射指定了池（电费/水费/燃气/话费/电信充值 → 固定必扣），
+                // 尊重映射结论；没指定才按 needType 推导。
+                r.pool != null -> r.pool
                 needType == NeedType.NEED -> Pool.BASE
                 else -> Pool.DAILY
             }
