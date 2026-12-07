@@ -47,7 +47,7 @@ class BillEditTest {
             incomeCents = 200000,
             fixedCents = 0,
             baseCents = 150000,
-            flexCents = 50000
+            dailyCents = 50000
         )
         assertNull("账期应创建成功：$err", err)
     }
@@ -134,7 +134,7 @@ class BillEditTest {
     fun `把刚需改成弹性会把钱从基础池挪到弹性池`() {
         val id = addLunch(cents = 3000L)
         assertEquals(3000L, state.snapshot!!.base.spent)
-        assertEquals(0L, state.snapshot!!.flex.spent)
+        assertEquals(0L, state.snapshot!!.daily.spent)
 
         val err = state.updateBill(
             id = id,
@@ -147,10 +147,10 @@ class BillEditTest {
         )
         assertNull(err)
         val saved = state.allBills.first { it.id == id }
-        assertEquals(Pool.FLEX, saved.pool)
+        assertEquals(Pool.DAILY, saved.pool)
         assertEquals(NeedType.FLEX, saved.needType)
         assertEquals("基础池要退回这笔", 0L, state.snapshot!!.base.spent)
-        assertEquals(3000L, state.snapshot!!.flex.spent)
+        assertEquals(3000L, state.snapshot!!.daily.spent)
     }
 
     @Test

@@ -35,7 +35,7 @@ class ReportsTest {
 
     private val sample = listOf(
         bill("2026-12-01", 1000L),
-        bill("2026-12-01", 500L, "c_shop", needType = NeedType.FLEX, pool = Pool.FLEX),
+        bill("2026-12-01", 500L, "c_shop", needType = NeedType.FLEX, pool = Pool.DAILY),
         bill("2026-12-15", 2000L, "c_commute"),
         bill("2026-12-20", 30000L, "i_allowance", type = BillType.INCOME),
         bill("2026-11-30", 9999L),
@@ -271,7 +271,7 @@ class IncomeBillTest {
         incomeCents = 200000L,
         fixedCents = 50000L,
         baseCents = 90000L,
-        flexCents = 60000L,
+        dailyCents = 60000L,
         floorDailyCents = 2500L
     )
 
@@ -289,7 +289,7 @@ class IncomeBillTest {
     fun `收入不进任何池`() {
         val snap = Budget.snapshot(period(), listOf(income(50000L)), "2026-12-01")
         assertEquals(0L, snap.base.spent)
-        assertEquals(0L, snap.flex.spent)
+        assertEquals(0L, snap.daily.spent)
         assertEquals(0L, snap.fixed.spent)
     }
 

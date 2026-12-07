@@ -57,7 +57,7 @@ class ActivityLaunchTest {
         val state = com.xm.expense.ui.AppState(ctx)
         state.createPeriod(
             name = "12月", startDate = "2026-12-01", endDate = "2026-12-30",
-            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, flexCents = 64600
+            incomeCents = 200000, fixedCents = 45400, baseCents = 90000, dailyCents = 64600
         )
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             assertEquals(Lifecycle.State.RESUMED, scenario.state)

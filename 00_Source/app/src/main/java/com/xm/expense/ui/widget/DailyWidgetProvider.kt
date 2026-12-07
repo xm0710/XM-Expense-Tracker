@@ -83,6 +83,8 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_amount, "—")
                 views.setTextViewText(R.id.widget_base, "")
                 views.setTextViewText(R.id.widget_flex, "")
+                views.setTextViewText(R.id.widget_pleasure, "")
+                views.setTextViewText(R.id.widget_pleasure_hint, "")
                 views.setTextViewText(R.id.widget_foot, context.getString(R.string.widget_no_period_hint))
                 return views
             }
@@ -106,11 +108,24 @@ class DailyWidgetProvider : AppWidgetProvider() {
             )
             views.setTextViewText(
                 R.id.widget_flex,
-                context.getString(R.string.widget_flex_left, Money.formatYuan(data.flexRemaining))
+                context.getString(R.string.widget_flex_left, Money.formatYuan(data.dailyRemaining))
             )
             views.setTextColor(
                 R.id.widget_flex,
-                if (data.flexRemaining < 0L) 0xFFB3261E.toInt() else 0xFFE5653A.toInt()
+                if (data.dailyRemaining < 0L) 0xFFB3261E.toInt() else 0xFFE5653A.toInt()
+            )
+            // 享乐池独立一行：金额 + 「日常额度耗尽后方可使用」，这是需求里点名要的文案
+            views.setTextViewText(
+                R.id.widget_pleasure,
+                context.getString(R.string.widget_pleasure_left, Money.formatYuan(data.pleasureRemaining))
+            )
+            views.setTextColor(
+                R.id.widget_pleasure,
+                if (data.pleasureRemaining < 0L) 0xFFB3261E.toInt() else 0xFF7A5AA8.toInt()
+            )
+            views.setTextViewText(
+                R.id.widget_pleasure_hint,
+                if (data.dailyRemaining > 0L) context.getString(R.string.widget_pleasure_hint) else ""
             )
             views.setTextViewText(
                 R.id.widget_foot,
@@ -124,7 +139,8 @@ class DailyWidgetProvider : AppWidgetProvider() {
             val daysRemaining: Int,
             val available: Long,
             val baseRemaining: Long,
-            val flexRemaining: Long,
+            val dailyRemaining: Long,
+            val pleasureRemaining: Long,
             val dailyAvg: Long,
             val over: Boolean
         )
@@ -145,7 +161,8 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 daysRemaining = snap.daysRemaining,
                 available = snap.todayAvailable,
                 baseRemaining = snap.base.remaining,
-                flexRemaining = snap.flex.remaining,
+                dailyRemaining = snap.daily.remaining,
+                pleasureRemaining = snap.pleasure.remaining,
                 dailyAvg = snap.baseDaily,
                 over = snap.todayAvailable < 0L
             )

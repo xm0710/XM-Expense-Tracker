@@ -1,15 +1,42 @@
 package com.xm.expense.domain
 
-/** 三个池子。账期一到账就按这个切分，互不挪用。 */
+/**
+ * 四个预算池。账期一到账就按这个切分，互不挪用。
+ *
+ * v0.8 之前是三个池（FIXED / BASE / FLEX）。原来的「弹性快乐池」把
+ * 奶茶零食和大额娱乐混在一起，结果是买杯奶茶就把「买双鞋」的额度吃掉一口，
+ * 而这两件事的心理成本完全不是一回事。所以拆成两档：
+ * 日常弹性先花，花光了才轮到享乐。
+ */
 enum class Pool {
-    /** 固定必扣池：确定要花的钱（房租、话费、还款），到账先预留，不参与日常日均。 */
+    /** 固定必扣池：确定要花的钱（房租、话费、学费），到账先预留，不参与日常日均。 */
     FIXED,
 
     /** 基础生存池：吃饭、通勤等刚需。唯一参与「日均」计算的池子，红线。 */
     BASE,
 
-    /** 弹性快乐池：网购、聚餐、加餐。独立总额、不摊日均，花光即禁此类消费。 */
-    FLEX
+    /** 日常弹性池：奶茶、零食、小额网购。可随手花，独立总额、不摊日均。 */
+    DAILY,
+
+    /** 弹性享乐池：大额娱乐冲动消费。前两池没耗尽时不允许优先扣这里。 */
+    PLEASURE;
+
+    companion object {
+        /**
+         * 从库里存的字符串还原。
+         *
+         * `FLEX` 是 v0.7 及以前的「弹性快乐池」。迁移 SQL 已把老账单改写成 DAILY，
+         * 但**不能假设它一定改成了**：旧 JSON 备份、升级中途进程被杀、用户手改过库，
+         * 都可能再遇到 FLEX。所以这里做容错映射，未知值一律落到 DAILY ——
+         * 宁可归类偏保守，也不能让一个认不出的枚举把账单读成「打不开」。
+         */
+        fun ofStored(raw: String): Pool = when (raw.trim().uppercase()) {
+            "FIXED" -> FIXED
+            "BASE" -> BASE
+            "PLEASURE" -> PLEASURE
+            else -> DAILY
+        }
+    }
 }
 
 /**
@@ -21,7 +48,23 @@ enum class Pool {
  */
 enum class NeedType { NEED, FLEX }
 
-enum class BillType { EXPENSE, INCOME }
+/**
+ * 流水方向。
+ *
+ * `REFUND` 是 v0.8 加的：**退款不是收入**。
+ *
+ * 记成收入的话，它会出现在「这个月进账多少」里，把兼职、奖学金那些真收入冲淡；
+ * 而它真正该做的是**把当初花掉的那笔额度退回原池**。
+ * 所以退款单独一种方向，预算上按负数冲减，统计上单列一行，两边都不串。
+ */
+enum class BillType {
+    EXPENSE,
+
+    INCOME,
+
+    /** 退款/回款：把额度退回 [Bill.pool] 指向的池子。 */
+    REFUND
+}
 
 /**
  * 账期：一次生活费到账日 → 下次到账日。
@@ -42,8 +85,16 @@ data class Period(
     val fixedCents: Long,
     /** 基础生存池（分） */
     val baseCents: Long,
-    /** 弹性快乐池（分） */
-    val flexCents: Long,
+    /**
+     * 日常弹性池（分）。
+     *
+     * v0.8 从原来的 `flexCents`（弹性快乐池）拆出来：奶茶零食这类随手花的部分。
+     * 库里仍保留 `flex_cents` 老列不删（只 ALTER 不 DROP），升级时把它的值抄进
+     * `daily_cents`，之后读写都走新列。
+     */
+    val dailyCents: Long,
+    /** 弹性享乐池（分）。大额娱乐，前两池耗尽才允许动。拆池时默认 0。 */
+    val pleasureCents: Long = 0L,
     /**
      * 吃饭「最低档」（分/天），可配置，默认 2500 = 25 元/天。
      *
@@ -61,10 +112,11 @@ data class Period(
      */
     val mealTargetDailyCents: Long = 0L,
     /**
-     * 黄色预警：弹性池消耗到多少百分比就提醒。
+     * 黄色预警：日常弹性池消耗到多少百分比就提醒。
      *
      * v0.5 起从硬编码常量搬到账期配置上——文档 1.3 要求「三池阈值 / 破防规则」
      * 随新账期从上期继承，硬编码就没法继承。
+     * v0.8 拆池后这个阈值只作用在**日常弹性池**上（享乐池本就该在最后一档）。
      */
     val warnFlexRatio: Int = 70,
     /** 橙色预警：基础池连续累计超支多少天。 */
@@ -76,10 +128,10 @@ data class Period(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 ) {
-    /** 三池合计不得超过到账总额。 */
-    val allocated: Long get() = fixedCents + baseCents + flexCents
+    /** 四池合计不得超过到账总额。 */
+    val allocated: Long get() = fixedCents + baseCents + dailyCents + pleasureCents
 
-    /** 未分配余额（到账 - 三池）。允许 > 0（留作机动），不允许 < 0。 */
+    /** 未分配余额（到账 - 四池）。允许 > 0（留作机动），不允许 < 0。 */
     val unallocated: Long get() = incomeCents - allocated
 
     /**
@@ -91,7 +143,8 @@ data class Period(
      * 坏数据一旦落库就是永久性的，所以**写入前必须挡住，读取时必须容错**。
      */
     fun isValid(): Boolean =
-        incomeCents > 0 && fixedCents >= 0 && baseCents >= 0 && flexCents >= 0 &&
+        incomeCents > 0 && fixedCents >= 0 && baseCents >= 0 &&
+            dailyCents >= 0 && pleasureCents >= 0 &&
             allocated <= incomeCents && floorDailyCents > 0 &&
             Dates.isValid(startDate) && Dates.isValid(endDate) &&
             endDate > startDate
@@ -162,6 +215,9 @@ data class Bill(
      * 语义边界要拎清：**钱确实从账户出去了，所以流水里留着**，
      * 但它不算进本账期的支出合计、日均、趋势、饼图，也不占任何池额度。
      * 只影响「统计」，不影响「记录」——记账应用最忌讳把用户记过的东西藏起来。
+     *
+     * 数据层 v0.5 就有这一列且计算层一直在过滤，**但记账界面到 v0.8 才给勾选框**：
+     * 之前用户根本没法设置它，这个能力等于不存在。
      */
     val excludedFromPeriod: Boolean = false,
     /** 排除原因：已报销 / 待报销 / 他人代付 / 一次性支出。自由文本，见 [ExcludeReasons]。 */
@@ -174,6 +230,14 @@ data class Bill(
     val repaymentId: String = "",
     /** 报销收入指向的原支出 id。 */
     val reimburseRefId: String = "",
+    /**
+     * 退款指向的原消费账单 id。
+     *
+     * 决定这笔钱退回哪个池：**匹配到原单就退回原单的池**（原路返回），
+     * 匹配不上（订单缺失、原账单被删）就归弹性享乐池——
+     * 绝不能归基础生存池，否则「退款」会变成偷偷给伙食费加额度。
+     */
+    val refundOfBillId: String = "",
     /** 交易订单号：导入去重的唯一键，同时用于「重复导入全部跳过」。 */
     val sourceOrderNo: String = "",
     /** 导入批次 id：用于「撤销本次导入」。 */

@@ -51,6 +51,7 @@ import com.xm.expense.domain.Bill
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureKind
+import com.xm.expense.domain.Budget
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.Money
@@ -347,6 +348,46 @@ fun HomeScreen(
                     }
                 }
 
+                // 花呗待还：挂账消费的钱还在账上，首页必须给一个固定入口。
+                // 没欠款就不占位置——首页的主角永远是预算。
+                val totalDebt = state.totalDebt()
+                if (totalDebt > 0L) {
+                    BrutalCard(borderColor = Palette.Flex) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "花呗待还",
+                                style = LabelStyle,
+                                color = Palette.Flex,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                Money.formatYuan(totalDebt),
+                                style = MoneySmall,
+                                color = Palette.Flex
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        val liabilities = state.liabilityAccounts
+                        val unsettled = liabilities.count { state.debtOf(it) > 0L }
+                        Text(
+                            if (liabilities.size == 1 && unsettled == 1)
+                                "${liabilities.first().name}有未结算的挂账消费，还款日一到就去结清。" +
+                                    "挂账已经占过预算额度，还款不再扣一次。"
+                            else
+                                "$unsettled 个账户有未结算的挂账消费。" +
+                                    "挂账已经占过预算额度，还款不再扣一次。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.Muted
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "明细与还款入口在侧边栏 → 我的账本 → 账户与待还。",
+                            style = LabelStyle,
+                            color = Palette.Muted
+                        )
+                    }
+                }
+
                 // 当日 / 近期流水
                 RecentSection(state, monthBills, isCurrentMonth, onEditBill)
 
@@ -370,7 +411,7 @@ fun HomeScreen(
     }
 }
 
-/** 首页的预算模块：今日可用 + 三池 + 未分配。 */
+/** 首页的预算模块：今日可用 + 四池 + 未分配。 */
 @Composable
 private fun BudgetModule(
     state: AppState,
@@ -428,7 +469,7 @@ private fun BudgetModule(
             Text("未分配 ${Money.formatYuan(period.unallocated)}", style = MoneySmall)
             Spacer(Modifier.height(4.dp))
             Text(
-                "到账 ${Money.formatYuan(period.incomeCents)} − 三池 ${Money.formatYuan(period.allocated)}。" +
+                "到账 ${Money.formatYuan(period.incomeCents)} − 四池 ${Money.formatYuan(period.allocated)}。" +
                     "这部分没进任何池子，花掉不会影响日均。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Muted
@@ -1099,7 +1140,7 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
             modifier = Modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            EmptyHint("还没有账期", "建立账期后这里会显示三池消耗与破防汇总。")
+            EmptyHint("还没有账期", "建立账期后这里会显示四池消耗与破防汇总。")
         }
         return
     }
@@ -1119,9 +1160,11 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
         Text("${period.name} · 账期汇总", style = MaterialTheme.typography.titleLarge)
 
         BrutalCard {
-            Text("三池消耗", style = LabelStyle, color = Palette.Muted)
+            Text("四池消耗", style = LabelStyle, color = Palette.Muted)
             Spacer(Modifier.height(10.dp))
-            listOf(Pool.FIXED, Pool.BASE, Pool.FLEX).forEach { p ->
+            // 顺序取 Budget.ORDER：页面、报表、小组件必须看到同一个顺序，
+            // 否则用户会以为「享乐池跑到日常前面去了」。
+            Budget.ORDER.forEach { p ->
                 val s = snap.pool(p)
                 Column(Modifier.padding(vertical = 6.dp)) {
                     Row {
@@ -1291,9 +1334,17 @@ fun BillRow(
                 Text(
                     state.categoryName(b.categoryId),
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
+                    // 不计入本账期的条目整行灰显：钱出去了、流水留着，但一眼就能
+                    // 看出「这笔不在预算里」。用 alpha 而不是换灰色文字——
+                    // 换色会和 Muted 备注混在一起，灰显是要整行都退后一步。
+                    fontWeight = FontWeight.Medium,
+                    color = if (b.excludedFromPeriod) Palette.Muted else Color.Unspecified
                 )
                 Spacer(Modifier.width(6.dp))
+                if (b.excludedFromPeriod) {
+                    Tag("不计入本账期", Palette.Muted)
+                    Spacer(Modifier.width(4.dp))
+                }
                 if (isIncome) {
                     Tag("收入", Palette.Income)
                 } else {
@@ -1308,6 +1359,11 @@ fun BillRow(
                         Tag("破防", Palette.Red)
                     }
                 }
+            }
+            // 不计入的原因（报销、跨账期）跟在条目下面，和备注同级展示
+            if (b.excludedFromPeriod && b.excludeReason.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text("原因：${b.excludeReason}", style = LabelStyle, color = Palette.Muted)
             }
             if (b.note.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
@@ -1330,7 +1386,12 @@ fun BillRow(
         Text(
             if (isIncome) "+${Money.formatYuan(b.amountCents)}" else Money.formatYuan(b.amountCents),
             style = MoneySmall,
-            color = if (isIncome) Palette.Income else Palette.Ink
+            color = when {
+                // 不计入本账期：金额也要跟着退灰，不能只有名字灰、金额还黑着
+                b.excludedFromPeriod -> Palette.Muted
+                isIncome -> Palette.Income
+                else -> Palette.Ink
+            }
         )
         // 多选模式下隐藏「改 / 删」：这时候点行是选中，出现小按钮会误触
         if (selected == null && onEdit != null) {

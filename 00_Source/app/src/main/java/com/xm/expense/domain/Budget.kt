@@ -1,12 +1,13 @@
 package com.xm.expense.domain
 
 /**
- * 三池预算引擎：到账拆分 + 滚动预算。
+ * 四池预算引擎：到账拆分 + 滚动预算。
  *
  * 核心设计（用户定的模型）：
- *  1. 生活费到账即分三池，固定必扣池先预留、不参与日均；
+ *  1. 生活费到账即分池，固定必扣池先预留、不参与日均；
  *  2. 只有基础生存池用来算「每日安全基准」，它是红线；
- *  3. 弹性快乐池是独立开关，不从基础池挪用，花光即禁此类消费；
+ *  3. 日常弹性池与弹性享乐池各自独立总额、不摊日均；
+ *     日常花光了才轮到享乐——这是**提示**不是拦截（v0.8 明确选方案 B）；
  *  4. 滚动预算：每天有固定额度，当天没用完滚存到后面，
  *     但**不允许提前透支未来多天的额度**给单次消费。
  *
@@ -16,15 +17,28 @@ package com.xm.expense.domain
  */
 object Budget {
 
+    /**
+     * 全部池子的固定顺序：界面按这个顺序展示，四处口径必须一致。
+     *
+     * 顺序就是消耗顺序：基础生存 → 日常弹性 → 弹性享乐 → 固定必扣。
+     * 固定必扣排在最后，因为它不是「可花的钱」，是账期初就锁定的支出。
+     */
+    val ORDER: List<Pool> = listOf(Pool.BASE, Pool.DAILY, Pool.PLEASURE, Pool.FIXED)
+
     /** 单个池子的状态。 */
     data class PoolState(
         val pool: Pool,
         val total: Long,
+        /** 已消耗：支出为正、退款为负。允许为负——退回的比花出去的还多。 */
         val spent: Long
     ) {
         val remaining: Long get() = total - spent
-        val usedRatio: Double get() = if (total <= 0L) 0.0 else spent.toDouble() / total
+        val usedRatio: Double
+            get() = if (total <= 0L) 0.0 else (spent.toDouble() / total).coerceIn(0.0, 1.0)
         val isExhausted: Boolean get() = remaining <= 0L
+
+        /** 退款把池子填回去、超过总额了。界面要说明一句，不能装作没发生。 */
+        val isOverRefunded: Boolean get() = spent < 0L
     }
 
     /**
@@ -55,8 +69,12 @@ object Budget {
     ) {
         fun pool(p: Pool): PoolState = pools.getValue(p)
         val base: PoolState get() = pool(Pool.BASE)
-        val flex: PoolState get() = pool(Pool.FLEX)
         val fixed: PoolState get() = pool(Pool.FIXED)
+        val daily: PoolState get() = pool(Pool.DAILY)
+        val pleasure: PoolState get() = pool(Pool.PLEASURE)
+
+        /** 两个弹性池合计剩余，首页「还能随手花多少」用它。 */
+        val flexRemaining: Long get() = daily.remaining + pleasure.remaining
     }
 
     /**
@@ -81,20 +99,23 @@ object Budget {
         if (daysRemaining <= 0) 0L else baseRemaining / daysRemaining
 
     /**
-     * 到账拆分校验：三池合计不得超过到账总额。
+     * 到账拆分校验：四池合计不得超过到账总额。
      * 返回 null 表示通过，否则返回给用户看的原因。
      */
     fun validateSplit(
         incomeCents: Long,
         fixedCents: Long,
         baseCents: Long,
-        flexCents: Long
+        dailyCents: Long,
+        pleasureCents: Long
     ): String? {
         if (incomeCents <= 0L) return "到账金额必须大于 0"
-        if (fixedCents < 0L || baseCents < 0L || flexCents < 0L) return "池子金额不能为负"
-        val sum = fixedCents + baseCents + flexCents
+        if (fixedCents < 0L || baseCents < 0L || dailyCents < 0L || pleasureCents < 0L) {
+            return "池子金额不能为负"
+        }
+        val sum = fixedCents + baseCents + dailyCents + pleasureCents
         if (sum > incomeCents) {
-            return "三池合计 ${Money.formatYuan(sum)} 超过到账 ${Money.formatYuan(incomeCents)}"
+            return "四池合计 ${Money.formatYuan(sum)} 超过到账 ${Money.formatYuan(incomeCents)}"
         }
         if (baseCents <= 0L) return "基础生存池必须大于 0，否则算不出日均"
         return null
@@ -124,20 +145,29 @@ object Budget {
         // 只统计「已发生」的账单：未来的日期不提前占用额度
         val spentByPool = mutableMapOf<Pool, Long>()
         for (b in bills) {
-            if (b.type != BillType.EXPENSE) continue
+            // 收入只是事实，不进任何池
+            if (b.type == BillType.INCOME) continue
             // 导入的是历史事实，不参与本期的预算决策（v0.4 起的口径，v0.5 保留）
             if (b.imported) continue
             // 不计本账期的（报销/垫付）不占任何池
             if (b.excludedFromPeriod) continue
             // 上界：未来的不提前扣；下界：被兜底归入相邻账期的旧账不算进本期
             if (b.date < period.startDate || b.date > today) continue
-            spentByPool[b.pool] = (spentByPool[b.pool] ?: 0L) + b.amountCents
+            // 退款是负支出：把额度退回它指向的池子
+            // （没匹配上原单的，写入时已归到享乐池）
+            val delta = when (b.type) {
+                BillType.EXPENSE -> b.amountCents
+                BillType.REFUND -> -b.amountCents
+                BillType.INCOME -> 0L
+            }
+            spentByPool[b.pool] = (spentByPool[b.pool] ?: 0L) + delta
         }
 
         val totals = mapOf(
             Pool.FIXED to period.fixedCents,
             Pool.BASE to period.baseCents,
-            Pool.FLEX to period.flexCents
+            Pool.DAILY to period.dailyCents,
+            Pool.PLEASURE to period.pleasureCents
         )
         val pools = totals.mapValues { (pool, total) ->
             PoolState(pool, total, spentByPool[pool] ?: 0L)
@@ -172,7 +202,8 @@ object Budget {
         val pools = mapOf(
             Pool.FIXED to PoolState(Pool.FIXED, period.fixedCents, 0L),
             Pool.BASE to PoolState(Pool.BASE, period.baseCents, 0L),
-            Pool.FLEX to PoolState(Pool.FLEX, period.flexCents, 0L)
+            Pool.DAILY to PoolState(Pool.DAILY, period.dailyCents, 0L),
+            Pool.PLEASURE to PoolState(Pool.PLEASURE, period.pleasureCents, 0L)
         )
         return Snapshot(
             period = period,
@@ -195,6 +226,8 @@ object Budget {
      * 滚动预算本来就允许某天多花（花的是之前省下来的），按单日判会天天误报；
      * 按累计判，只有真的把后面的额度吃掉了才算超支。
      *
+     * 退款按负数计：退回伙食费的那天，累计支出往下走，这是对的。
+     *
      * @return 连续超支天数；0 = 当前没有超支；日期坏掉时同样返回 0（不抛异常）
      */
     fun consecutiveOverrunDays(period: Period, bills: List<Bill>, today: String): Int {
@@ -206,10 +239,16 @@ object Budget {
 
         val spentByDate = mutableMapOf<String, Long>()
         for (b in bills) {
-            if (b.type != BillType.EXPENSE || b.pool != Pool.BASE) continue
+            if (b.pool != Pool.BASE) continue
             if (b.imported || b.excludedFromPeriod) continue
             if (b.date < period.startDate || b.date > lastDay) continue
-            spentByDate[b.date] = (spentByDate[b.date] ?: 0L) + b.amountCents
+            val delta = when (b.type) {
+                BillType.EXPENSE -> b.amountCents
+                BillType.REFUND -> -b.amountCents
+                BillType.INCOME -> 0L
+            }
+            if (delta == 0L) continue
+            spentByDate[b.date] = (spentByDate[b.date] ?: 0L) + delta
         }
 
         var cumulative = 0L
@@ -226,10 +265,27 @@ object Budget {
     /**
      * 一笔账单默认从哪个池扣。
      *
-     * 刚需 → 基础生存池；弹性 → 弹性快乐池。
-     * 「强制走弹性池」是硬规则：非刚需消费永远不能默认落到基础池，
-     * 用户想挪必须显式走 [Alerts.redIntercept] 的二次确认。
+     * 刚需 → 基础生存池；弹性 → 日常弹性池（先花日常那一档）。
+     * 弹性要落到享乐池必须由用户显式选——它是最后一档，不该被默认消费闯进去。
      */
     fun defaultPool(needType: NeedType): Pool =
-        if (needType == NeedType.NEED) Pool.BASE else Pool.FLEX
+        if (needType == NeedType.NEED) Pool.BASE else Pool.DAILY
+
+    /**
+     * 这次消费能不能动享乐池（v0.8 方案 B：只提示，不拦截）。
+     *
+     * @return null = 不该有提示；非 null = 界面要显示这句黄条
+     */
+    fun pleasureHint(snap: Snapshot): String? {
+        if (snap.pleasure.total <= 0L) return null
+        val dailyLeft = snap.daily.remaining
+        val baseLeft = snap.base.remaining
+        if (dailyLeft <= 0L && baseLeft <= 0L) return null
+        return buildString {
+            append("日常额度还没花完")
+            if (dailyLeft > 0L) append("（日常弹性剩 ${Money.formatYuan(dailyLeft)}）")
+            if (baseLeft > 0L) append("，基础生存剩 ${Money.formatYuan(baseLeft)}")
+            append("。享乐池是最后一档，建议先花前面的")
+        }
+    }
 }

@@ -24,7 +24,7 @@ class BudgetTest {
     ) = Period(
         id = "p1", name = "测试账期",
         startDate = "2026-12-01", endDate = "2026-12-30",
-        incomeCents = income, fixedCents = fixed, baseCents = base, flexCents = flex,
+        incomeCents = income, fixedCents = fixed, baseCents = base, dailyCents = flex,
         floorDailyCents = floor
     )
 
@@ -44,26 +44,26 @@ class BudgetTest {
 
     @Test
     fun `三池合计不得超过到账`() {
-        assertNull(Budget.validateSplit(100000, 50000, 30000, 20000))
-        assertNotNull(Budget.validateSplit(100000, 50000, 30000, 30000))
+        assertNull(Budget.validateSplit(100000, 50000, 30000, 20000, 0))
+        assertNotNull(Budget.validateSplit(100000, 50000, 30000, 30000, 0))
     }
 
     @Test
     fun `基础池必须大于零`() {
-        assertNotNull(Budget.validateSplit(100000, 50000, 0, 20000))
+        assertNotNull(Budget.validateSplit(100000, 50000, 0, 20000, 0))
     }
 
     @Test
     fun `负数与零到账被拒`() {
-        assertNotNull(Budget.validateSplit(0, 0, 100, 0))
-        assertNotNull(Budget.validateSplit(100000, -1, 100, 0))
+        assertNotNull(Budget.validateSplit(0, 0, 100, 0, 0))
+        assertNotNull(Budget.validateSplit(100000, -1, 100, 0, 0))
     }
 
     @Test
     fun `未分配余额可以为正`() {
         val p = period()
         assertEquals(0L, p.unallocated)
-        val p2 = p.copy(flexCents = 10000L)
+        val p2 = p.copy(dailyCents = 10000L)
         assertEquals(10000L, p2.unallocated)
         assertTrue(p2.isValid())
     }
@@ -124,10 +124,10 @@ class BudgetTest {
     @Test
     fun `弹性池消费不影响今日可用`() {
         val p = period()
-        val bills = listOf(bill(5000L, pool = Pool.FLEX, need = NeedType.FLEX, date = "2026-12-01"))
+        val bills = listOf(bill(5000L, pool = Pool.DAILY, need = NeedType.FLEX, date = "2026-12-01"))
         val snap = Budget.snapshot(p, bills, "2026-12-01")
         assertEquals(1000L, snap.todayAvailable)
-        assertEquals(15000L, snap.flex.remaining)
+        assertEquals(15000L, snap.daily.remaining)
     }
 
     @Test
@@ -190,8 +190,8 @@ class BudgetTest {
     fun `弹性池消费不计入基础池超支`() {
         val p = period()
         val bills = listOf(
-            bill(9000L, pool = Pool.FLEX, need = NeedType.FLEX, date = "2026-12-01"),
-            bill(9000L, pool = Pool.FLEX, need = NeedType.FLEX, date = "2026-12-02")
+            bill(9000L, pool = Pool.DAILY, need = NeedType.FLEX, date = "2026-12-01"),
+            bill(9000L, pool = Pool.DAILY, need = NeedType.FLEX, date = "2026-12-02")
         )
         assertEquals(0, Budget.consecutiveOverrunDays(p, bills, "2026-12-02"))
     }
@@ -201,7 +201,7 @@ class BudgetTest {
     @Test
     fun `刚需默认走基础池弹性默认走弹性池`() {
         assertEquals(Pool.BASE, Budget.defaultPool(NeedType.NEED))
-        assertEquals(Pool.FLEX, Budget.defaultPool(NeedType.FLEX))
+        assertEquals(Pool.DAILY, Budget.defaultPool(NeedType.FLEX))
     }
 
     @Test

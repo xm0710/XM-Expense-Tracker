@@ -47,7 +47,7 @@ class BulkEditTest {
             incomeCents = 200000,
             fixedCents = 30000,
             baseCents = 120000,
-            flexCents = 20000
+            dailyCents = 20000
         )
         assertNull("账期应创建成功：$err", err)
     }
@@ -73,7 +73,7 @@ class BulkEditTest {
         cents: Long,
         categoryId: String = "c_shop",
         need: NeedType = NeedType.FLEX,
-        pool: Pool = Pool.FLEX,
+        pool: Pool = Pool.DAILY,
         note: String = "",
         tags: String = ""
     ): String {
@@ -101,7 +101,7 @@ class BulkEditTest {
         assertEquals("新标签", b.tags)
         assertEquals("分类不该被动", "c_shop", b.categoryId)
         assertEquals("备注不该被动", "原备注", b.note)
-        assertEquals("池不该被动", Pool.FLEX, b.pool)
+        assertEquals("池不该被动", Pool.DAILY, b.pool)
     }
 
     @Test
@@ -120,7 +120,7 @@ class BulkEditTest {
     @Test
     fun `批量挪进必扣池后不再算破防`() {
         // 先把弹性池花穿，制造一笔破防
-        val id = add(30000L, need = NeedType.FLEX, pool = Pool.FLEX)
+        val id = add(30000L, need = NeedType.FLEX, pool = Pool.DAILY)
         state.refresh()
         assertTrue("这笔应当被判成破防", state.allBills.first { it.id == id }.isBreach)
 

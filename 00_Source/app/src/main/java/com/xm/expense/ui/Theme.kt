@@ -31,6 +31,14 @@ object Palette {
     /** 弹性快乐池：琥珀。独立开关。 */
     val Flex = Color(0xFFE5653A)
 
+    /**
+     * 弹性享乐池：深紫。
+     *
+     * 必须和 Flex（日常弹性）在色相上明确分开——这两个池子一个「随手花」、
+     * 一个「只能最后花」，用同一个颜色会让用户以为它们是一个池子。
+     */
+    val Pleasure = Color(0xFF7A5AA8)
+
     /** 语义色：只在表达状态时出现。 */
     val Yellow = Color(0xFFC8891B)
     val Orange = Color(0xFFD9722B)

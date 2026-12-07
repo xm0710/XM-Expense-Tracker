@@ -173,31 +173,51 @@ fun Metric(label: String, value: String, emphasize: Color = Palette.Ink, hint: S
     }
 }
 
-/** 三池在首页的并排布局。 */
+/**
+ * 四池在首页的布局：2×4 里取 2×2。
+ *
+ * 不横排四个：四个等宽卡片会把「还剩多少钱」压成两行小字，
+ * 而这四个数字是首页最该被一眼看懂的东西。两行两列刚好一屏放得下。
+ */
 @Composable
 fun PoolRow(snapshot: Budget.Snapshot) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PoolCard(
-            title = "固定必扣",
-            state = snapshot.fixed,
-            color = Palette.Fixed,
-            hint = "已预留，不进日均",
-            modifier = Modifier.weight(1f)
-        )
-        PoolCard(
-            title = "基础生存",
-            state = snapshot.base,
-            color = Palette.Base,
-            hint = "红线 · 日基准 ${Money.format(snapshot.baseDaily)}",
-            modifier = Modifier.weight(1f)
-        )
-        PoolCard(
-            title = "弹性快乐",
-            state = snapshot.flex,
-            color = Palette.Flex,
-            hint = if (snapshot.flex.isExhausted) "已花光 · 停用" else "独立开关，不摊日均",
-            modifier = Modifier.weight(1f)
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PoolCard(
+                title = "基础生存",
+                state = snapshot.base,
+                color = Palette.Base,
+                hint = "红线 · 日基准 ${Money.format(snapshot.baseDaily)}",
+                modifier = Modifier.weight(1f)
+            )
+            PoolCard(
+                title = "日常弹性",
+                state = snapshot.daily,
+                color = Palette.Flex,
+                hint = if (snapshot.daily.isExhausted) "已花光 · 下一档是享乐" else "奶茶零食，不摊日均",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PoolCard(
+                title = "弹性享乐",
+                state = snapshot.pleasure,
+                color = Palette.Pleasure,
+                hint = when {
+                    snapshot.pleasure.total <= 0L -> "本账期没留这个额度"
+                    snapshot.pleasure.isExhausted -> "已花光 · 停用"
+                    else -> "最后一档 · 日用光才动"
+                },
+                modifier = Modifier.weight(1f)
+            )
+            PoolCard(
+                title = "固定必扣",
+                state = snapshot.fixed,
+                color = Palette.Fixed,
+                hint = "已预留，不进日均",
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -205,13 +225,23 @@ fun PoolRow(snapshot: Budget.Snapshot) {
 fun poolLabel(pool: Pool): String = when (pool) {
     Pool.FIXED -> "固定必扣池"
     Pool.BASE -> "基础生存池"
-    Pool.FLEX -> "弹性快乐池"
+    Pool.DAILY -> "日常弹性池"
+    Pool.PLEASURE -> "弹性享乐池"
+}
+
+/** 池子的短名：芯片、下拉这类窄地方用它。 */
+fun poolShortLabel(pool: Pool): String = when (pool) {
+    Pool.FIXED -> "必扣"
+    Pool.BASE -> "基础生存"
+    Pool.DAILY -> "日常弹性"
+    Pool.PLEASURE -> "弹性享乐"
 }
 
 fun poolColor(pool: Pool): Color = when (pool) {
     Pool.FIXED -> Palette.Fixed
     Pool.BASE -> Palette.Base
-    Pool.FLEX -> Palette.Flex
+    Pool.DAILY -> Palette.Flex
+    Pool.PLEASURE -> Palette.Pleasure
 }
 
 /** 空状态：直接告诉用户下一步做什么。 */
@@ -224,6 +254,26 @@ fun EmptyHint(title: String, body: String, actionLabel: String? = null, onAction
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(12.dp))
             PrimaryButton(actionLabel, onAction)
+        }
+    }
+}
+
+/**
+ * 「不计入本账期」的常用原因芯片。
+ *
+ * 排成两行而不是一行：四个原因（已报销 / 待报销 / 他人代付 / 一次性支出）
+ * 横着排在小屏上会挤成两三个字一截。这只是一个快捷填入，
+ * 真正落库的是自由文本，用户想写「给室友垫的机票」也照样可以。
+ */
+@Composable
+fun ReasonChips(reasons: List<String>, current: String, onPick: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        reasons.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (r in row) {
+                    ChoiceChip(r, current == r, Palette.Orange) { onPick(r) }
+                }
+            }
         }
     }
 }

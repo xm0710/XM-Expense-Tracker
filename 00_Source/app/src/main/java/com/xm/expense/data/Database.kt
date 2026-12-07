@@ -28,8 +28,10 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     category_rules / import_batches / documents 五张新表
          *  6  bills.tags（自定义标签，逗号分隔）
          *  7  periods.meal_target_daily_cents（吃饭双档位的「吃好档」）
+         *  8  弹性快乐池拆成 日常弹性 + 弹性享乐（periods.daily_cents / pleasure_cents），
+         *     bills.refund_of_bill_id（退款指向原消费）
          */
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
     }
 
     /**
@@ -54,6 +56,8 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 fixed_cents integer NOT NULL,
                 base_cents integer NOT NULL,
                 flex_cents integer NOT NULL,
+                daily_cents integer DEFAULT 0 NOT NULL,
+                pleasure_cents integer DEFAULT 0 NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
                 meal_target_daily_cents integer DEFAULT 0 NOT NULL,
                 warn_flex_ratio integer DEFAULT 70 NOT NULL,
@@ -89,6 +93,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 import_batch_id text DEFAULT '' NOT NULL,
                 date_time text DEFAULT '' NOT NULL,
                 period_mismatch integer DEFAULT 0 NOT NULL,
+                refund_of_bill_id text DEFAULT '' NOT NULL,
                 created_at integer NOT NULL,
                 updated_at integer NOT NULL,
                 FOREIGN KEY (period_id) REFERENCES periods(id) ON DELETE cascade
@@ -170,6 +175,39 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 5) addV5(db)
         if (oldVersion < 6) addV6(db)
         if (oldVersion < 7) addV7(db)
+        if (oldVersion < 8) addV8(db)
+    }
+
+    /**
+     * v8：弹性快乐池拆成「日常弹性 + 弹性享乐」，账单加退款指回原单的字段。
+     *
+     * 三条纪律：
+     *  1. **不 DROP 老列**。`periods.flex_cents` 留着，值抄进 `daily_cents`。
+     *     老列删了就没法回滚，而这是用户唯一的账本。
+     *  2. **抄值只抄一次**。用「列是不是刚加上」作为判据，而不是无条件 UPDATE——
+     *     否则升级逻辑被重复触发时，会把用户后来调过的日常额度覆盖回上期值。
+     *  3. **历史 FLEX 账单落到 DAILY**。它们本来就是「弹性」，拆成两档时
+     *     分不出当时买的是奶茶还是鞋，落日常档是偏保守的选择：
+     *     日常池更大，不会让老账在升级瞬间变成「弹性超支」。
+     */
+    private fun addV8(db: SQLiteDatabase) {
+        val dailyIsNew = !hasColumn(db, "periods", "daily_cents")
+        if (dailyIsNew) {
+            db.execSQL("ALTER TABLE periods ADD COLUMN daily_cents integer DEFAULT 0 NOT NULL")
+        }
+        if (!hasColumn(db, "periods", "pleasure_cents")) {
+            db.execSQL("ALTER TABLE periods ADD COLUMN pleasure_cents integer DEFAULT 0 NOT NULL")
+        }
+        if (dailyIsNew) {
+            db.execSQL("UPDATE periods SET daily_cents = flex_cents")
+        }
+        if (!hasColumn(db, "bills", "refund_of_bill_id")) {
+            db.execSQL("ALTER TABLE bills ADD COLUMN refund_of_bill_id text DEFAULT '' NOT NULL")
+        }
+        // 旧的「弹性快乐池」→ 日常弹性池。幂等：第二次执行时已经没有 FLEX 行了。
+        db.execSQL("UPDATE bills SET pool = 'DAILY' WHERE pool = 'FLEX'")
+        db.execSQL("UPDATE category_rules SET pool = 'DAILY' WHERE pool = 'FLEX'")
+        seedDocuments(db)
     }
 
     /**
@@ -444,9 +482,12 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         )
         var seq = 0
         fun insert(dir: String, pri: Int, cat: String, kw: String) {
-            // 刚需/池跟着分类走：加餐、娱乐、网购都是弹性，吃饭和日用是刚需
+            // 刚需/池跟着分类走：加餐网购是日常弹性，娱乐是享乐档，吃饭和日用是刚需。
+            // v0.8 拆池后这里要分开：把「娱乐」默认塞进日常弹性，
+            // 等于让看电影这种大额消费随时可以花掉奶茶的一半额度。
             val (need, pool) = when (cat) {
-                "c_snack", "c_fun", "c_shop" -> "FLEX" to "FLEX"
+                "c_fun" -> "FLEX" to "PLEASURE"
+                "c_snack", "c_dine", "c_shop" -> "FLEX" to "DAILY"
                 else -> "NEED" to "BASE"
             }
             seq++
@@ -476,6 +517,49 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         val now = System.currentTimeMillis()
 
         // 新版本公告排在旧的前面：用户点开公告区，先看到「这次改了什么」
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.8', -3, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.8-announce",
+                "v0.8 更新公告",
+                """
+                # v0.8 更新公告
+                > 更新日期：2026-12-07
+
+                ## 弹性池拆成两档
+                - 原来的「弹性快乐池」拆成 **日常弹性** 和 **弹性享乐**：
+                  奶茶零食走日常，大额娱乐走享乐
+                - 日常额度还没花完时选享乐池，会提示一句，**但不拦你记账**
+                - 老账单里的「弹性」全部落到日常档，不会因为升级突然变成超支
+                - 账期里可以分别填两个池子的额度
+
+                ## 退款不再是收入
+                - 记退款时能挂到原来那笔消费上，额度**原路退回原池**
+                - 挂不上原单（订单找不到了、原账单删了）就退回享乐池
+                - 之前记成收入的退款，可以在账期里重新分池
+
+                ## 花呗挂账有了入口
+                - 记账时可以选付款账户；选花呗就是挂账：**占预算额度，但现金没出去**
+                - 首页新增「花呗待还」卡，能看欠多少、什么时候该还
+                - 还款单独记，**不会再重复算一次支出**，也不会二次扣预算
+
+                ## 不计入本账期终于能勾了
+                - 数据层早在 v0.5 就有了，界面一直没给开关，等于用不了
+                - 现在记账时能勾选并填原因（报销 / 垫付 / 他人代付）
+                - 勾了的流水在列表里灰显，仍留在账本里，只是不进统计、不占池子
+
+                ## 说明
+                - 退款金额大于原消费时，多出来的部分照样退回原池（会显示「退回超过支出」）
+                - 花呗还款是「还欠款」，不是新消费，报表里单列，不混进支出
+                - A钱/AA 垫付回款留到下一版，这版先把池子和退款做稳
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

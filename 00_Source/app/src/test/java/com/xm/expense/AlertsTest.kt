@@ -23,7 +23,7 @@ class AlertsTest {
         id = "p1", name = "测试账期",
         startDate = "2026-12-01", endDate = "2026-12-30",
         incomeCents = 100000L, fixedCents = 50000L,
-        baseCents = base, flexCents = flex, floorDailyCents = floor
+        baseCents = base, dailyCents = flex, floorDailyCents = floor
     )
 
     private fun bill(
@@ -42,7 +42,7 @@ class AlertsTest {
     fun `弹性池消耗到七成触发黄色预警`() {
         val p = period()
         // 弹性池 20000，花 14000 = 70%
-        val snap = Budget.snapshot(p, listOf(bill(14000L, Pool.FLEX, need = NeedType.FLEX)), "2026-12-01")
+        val snap = Budget.snapshot(p, listOf(bill(14000L, Pool.DAILY, need = NeedType.FLEX)), "2026-12-01")
         val a = Alerts.yellow(snap)
         assertNotNull(a)
         assertEquals(Alerts.Level.YELLOW, a!!.level)
@@ -51,14 +51,14 @@ class AlertsTest {
     @Test
     fun `弹性池消耗不足七成不报警`() {
         val p = period()
-        val snap = Budget.snapshot(p, listOf(bill(13000L, Pool.FLEX, need = NeedType.FLEX)), "2026-12-01")
+        val snap = Budget.snapshot(p, listOf(bill(13000L, Pool.DAILY, need = NeedType.FLEX)), "2026-12-01")
         assertNull(Alerts.yellow(snap))
     }
 
     @Test
     fun `弹性池花光后措辞升级`() {
         val p = period()
-        val snap = Budget.snapshot(p, listOf(bill(20000L, Pool.FLEX, need = NeedType.FLEX)), "2026-12-01")
+        val snap = Budget.snapshot(p, listOf(bill(20000L, Pool.DAILY, need = NeedType.FLEX)), "2026-12-01")
         val a = Alerts.yellow(snap)!!
         assertTrue(a.title.contains("已用完"))
     }
@@ -149,7 +149,7 @@ class AlertsTest {
     @Test
     fun `没有待提交支出时只看黄橙`() {
         val p = period(base = 30000L, flex = 20000L, floor = 2500L)
-        val snap = Budget.snapshot(p, listOf(bill(14000L, Pool.FLEX, need = NeedType.FLEX)), "2026-12-01")
+        val snap = Budget.snapshot(p, listOf(bill(14000L, Pool.DAILY, need = NeedType.FLEX)), "2026-12-01")
         val a = Alerts.evaluate(snap, overrunDays = 0)
         assertNotNull(a)
         assertEquals(Alerts.Level.YELLOW, a!!.level)
@@ -170,7 +170,7 @@ class AlertsTest {
     fun `弹性池余额不足仍消费算破防`() {
         val p = period()
         val snap = Budget.snapshot(p, emptyList(), "2026-12-01")
-        val b = bill(5000L, Pool.FLEX, need = NeedType.FLEX)
+        val b = bill(5000L, Pool.DAILY, need = NeedType.FLEX)
         assertTrue(Alerts.isBreach(b, snap, flexRemainingBefore = 1000L))
     }
 
@@ -178,7 +178,7 @@ class AlertsTest {
     fun `弹性池够扣不算破防`() {
         val p = period()
         val snap = Budget.snapshot(p, emptyList(), "2026-12-01")
-        val b = bill(5000L, Pool.FLEX, need = NeedType.FLEX)
+        val b = bill(5000L, Pool.DAILY, need = NeedType.FLEX)
         assertFalse(Alerts.isBreach(b, snap, flexRemainingBefore = 20000L))
     }
 

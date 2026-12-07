@@ -28,27 +28,40 @@ object Alerts {
     const val ORANGE_STREAK_DAYS = 2
 
     /**
-     * 黄色预警：弹性池消耗达到阈值（默认 70%，可按账期配置）。
-     * 弹性池已花光时升级措辞（不是「快用完」而是「已用完」）。
+     * 黄色预警：弹性额度消耗达到阈值（默认 70%，可按账期配置）。
+     *
+     * v0.8 拆池后分三级措辞，因为「日常花完了」和「享乐也花完了」完全是两件事：
+     *  1. 两池都空 → 该类消费全停；
+     *  2. 日常空了但享乐还有 → 提醒「下一笔会进享乐池」，这是最容易被忽略的越档点；
+     *  3. 日常用到阈值 → 常规的快用完提醒。
      */
     fun yellow(snapshot: Budget.Snapshot): Alert? {
-        val flex = snapshot.flex
-        if (flex.total <= 0L) return null
+        val daily = snapshot.daily
+        val pleasure = snapshot.pleasure
+        val flexTotal = daily.total + pleasure.total
+        if (flexTotal <= 0L) return null
         // 账期没配置就退回默认值：老账期升级上来是 70，行为不变
         val ratio = snapshot.period.warnFlexRatio.coerceIn(1, 100) / 100.0
         return when {
-            flex.isExhausted -> Alert(
+            daily.remaining <= 0L && pleasure.remaining <= 0L -> Alert(
                 Level.YELLOW,
                 "弹性额度已用完",
-                "本账期网购、聚餐、加餐这类消费已全部停用。" +
+                "本账期日常弹性和享乐池都花完了，网购、聚餐、加餐这类消费已全部停用。" +
                     "想继续花只能从基础伙食费里挪——那会直接压缩吃饭的钱。"
             )
-            flex.usedRatio >= ratio -> Alert(
+            daily.remaining <= 0L -> Alert(
                 Level.YELLOW,
-                "娱乐额度快用完",
-                "弹性池已用 ${(flex.usedRatio * 100).toInt()}%，" +
-                    "剩 ${Money.formatYuan(flex.remaining)}。" +
-                    "之后网购、聚餐要停了。"
+                "日常额度用完了",
+                "日常弹性池（奶茶零食这类）已经花光，还剩享乐池 " +
+                    "${Money.formatYuan(pleasure.remaining)}。" +
+                    "下一笔弹性消费会开始吃享乐额度——那是留给你真正想买的大件的。"
+            )
+            daily.usedRatio >= ratio -> Alert(
+                Level.YELLOW,
+                "日常额度快用完",
+                "日常弹性池已用 ${(daily.usedRatio * 100).toInt()}%，" +
+                    "剩 ${Money.formatYuan(daily.remaining)}。" +
+                    "之后奶茶零食这类要收着点，别把享乐额度提前吃掉。"
             )
             else -> null
         }
@@ -89,16 +102,17 @@ object Alerts {
     ): Alert? {
         if (needType != NeedType.FLEX) return null
         if (amountCents <= 0L) return null
-        val flex = snapshot.flex
-        if (flex.remaining >= amountCents) return null
+        // 用两个弹性池的合计余额：日常不够但享乐够，本来就不算「动到吃饭的钱」
+        val flexRemaining = snapshot.flexRemaining
+        if (flexRemaining >= amountCents) return null
         val floor = snapshot.period.floorDailyCents
         if (snapshot.remainingDaily >= floor) return null
 
-        val shortage = amountCents - flex.remaining.coerceAtLeast(0L)
+        val shortage = amountCents - flexRemaining.coerceAtLeast(0L)
         return Alert(
             Level.RED,
             "这笔会动到吃饭的钱",
-            "弹性池只剩 ${Money.formatYuan(flex.remaining.coerceAtLeast(0L))}，" +
+            "日常弹性 + 享乐池合计只剩 ${Money.formatYuan(flexRemaining.coerceAtLeast(0L))}，" +
                 "还差 ${Money.formatYuan(shortage)}。" +
                 "基础池折算下来每天只剩 ${Money.formatYuan(snapshot.remainingDaily)}，" +
                 "已经低于保底线 ${Money.formatYuan(floor)}。" +
@@ -128,7 +142,10 @@ object Alerts {
      *
      * 两种情况算破防：
      *  ① 弹性消费被迫从基础池扣（挪用伙食费）；
-     *  ② 弹性池已经花光后仍继续弹性消费（无视独立开关）。
+     *  ② 弹性两池已经花光后仍继续弹性消费（无视独立开关）。
+     *
+     * ⚠️ 从享乐池扣但日常还没花完，**不算破防**：v0.8 定的是「越档只提示不拦截」，
+     * 既然允许用户这么记，就不能背地里给他打个破防标记——那会让月底汇总变噪音。
      *
      * 破防会在账期汇总里按类别聚合，用来给反复击穿的类别单独设月度上限。
      */
@@ -148,7 +165,7 @@ object Alerts {
         bill.pool == Pool.BASE ->
             "弹性消费从基础生存池扣款，挪用了伙食费"
         flexRemainingBefore < bill.amountCents ->
-            "弹性池余额不足仍继续消费（差 ${Money.formatYuan(bill.amountCents - flexRemainingBefore.coerceAtLeast(0L))}）"
+            "弹性额度不足仍继续消费（差 ${Money.formatYuan(bill.amountCents - flexRemainingBefore.coerceAtLeast(0L))}）"
         else -> ""
     }
 }

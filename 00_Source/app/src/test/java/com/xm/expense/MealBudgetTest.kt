@@ -30,7 +30,7 @@ class MealBudgetTest {
     ) = Period(
         id = "p1", name = "测试账期",
         startDate = start, endDate = end,
-        incomeCents = 100000L, fixedCents = 0L, baseCents = 50000L, flexCents = 20000L,
+        incomeCents = 100000L, fixedCents = 0L, baseCents = 50000L, dailyCents = 20000L,
         floorDailyCents = lowest,
         mealTargetDailyCents = target
     )

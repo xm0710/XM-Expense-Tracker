@@ -31,7 +31,7 @@ class RobustnessTest {
         income: Long = 50000L
     ) = Period(
         id = "p1", name = "测试", startDate = start, endDate = end,
-        incomeCents = income, fixedCents = fixed, baseCents = base, flexCents = flex,
+        incomeCents = income, fixedCents = fixed, baseCents = base, dailyCents = flex,
         floorDailyCents = 2500L
     )
 

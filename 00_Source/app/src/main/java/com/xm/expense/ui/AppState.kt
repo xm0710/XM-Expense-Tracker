@@ -32,6 +32,7 @@ import com.xm.expense.domain.PeriodNaming
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Repayment
+import com.xm.expense.domain.SettleStatus
 import com.xm.expense.domain.Tags
 import com.xm.expense.ui.widget.DailyWidgetProvider
 import com.xm.expense.util.A11yAccess
@@ -235,7 +236,10 @@ class AppState(context: Context) {
         incomeCents: Long,
         fixedCents: Long,
         baseCents: Long,
-        flexCents: Long,
+        /** 日常弹性池。v0.8 之前这一位是「弹性快乐池」。 */
+        dailyCents: Long,
+        /** 弹性享乐池。默认 0 = 本期不单独留大额娱乐额度。 */
+        pleasureCents: Long = 0L,
         fixedItems: List<Pair<String, Long>> = emptyList(),
         /** 吃饭最低档（分/天）。留空取全局默认，账期内可单独改。 */
         floorDailyCents: Long = prefs.floorDailyCents,
@@ -252,7 +256,8 @@ class AppState(context: Context) {
         if (!Dates.isValid(endDate)) return "结束日格式不对，应为 yyyy-MM-dd（例如 2027-01-05）"
         if (endDate <= startDate) return "结束日必须晚于起始日"
 
-        Budget.validateSplit(incomeCents, fixedCents, baseCents, flexCents)?.let { return it }
+        Budget.validateSplit(incomeCents, fixedCents, baseCents, dailyCents, pleasureCents)
+            ?.let { return it }
         MealBudget.validate(floorDailyCents, mealTargetDailyCents)?.let { return it }
 
         // 名字留空就按「天数最多的自然月」自动命名：11-30 到 12-31 叫「12月账期」，
@@ -269,7 +274,8 @@ class AppState(context: Context) {
             incomeCents = incomeCents,
             fixedCents = fixedCents,
             baseCents = baseCents,
-            flexCents = flexCents,
+            dailyCents = dailyCents,
+            pleasureCents = pleasureCents,
             floorDailyCents = floorDailyCents.coerceAtLeast(1L),
             mealTargetDailyCents = mealTargetDailyCents.coerceAtLeast(0L),
             warnFlexRatio = warnFlexRatio.coerceIn(1, 100),
@@ -338,14 +344,14 @@ class AppState(context: Context) {
     }
 
     /**
-     * 这笔弹性消费是否必须从基础池扣（弹性池不够）。
-     * 弹性池不够时不允许「让弹性池变负数」——那等于悄悄借了基础池的钱。
+     * 这笔弹性消费是否必须从基础池扣（两个弹性池合计不够）。
+     * 弹性额度不够时不允许「让弹性池变负数」——那等于悄悄借了基础池的钱。
      */
     fun needsBaseFallback(amountCents: Long, needType: NeedType, type: BillType = BillType.EXPENSE): Boolean {
-        if (type == BillType.INCOME) return false
+        if (type != BillType.EXPENSE) return false
         val snap = snapshot ?: return false
         if (needType != NeedType.FLEX) return false
-        return snap.flex.remaining < amountCents
+        return snap.flexRemaining < amountCents
     }
 
     /** 覆盖该日期的账期；没有则返回 null。 */
@@ -372,17 +378,25 @@ class AppState(context: Context) {
         type: BillType = BillType.EXPENSE,
         tags: String = "",
         /**
-         * 显式指定扣款池。null = 沿用「刚需进基础池、弹性进弹性池」的推导。
+         * 显式指定扣款池。null = 沿用「刚需进基础池、弹性进日常弹性池」的推导。
          *
          * v0.7 之前没有这个参数，于是「必扣池」在记账界面上根本不存在：
          * 房租、话费、还款只能记成弹性，把快乐预算挤掉，
          * 用户看到的现象就是「弹性池算错了」。
          */
-        pool: Pool? = null
+        pool: Pool? = null,
+        /** 不计入本账期（报销 / 垫付 / 他人代付）。只影响统计，流水照样留着。 */
+        excludedFromPeriod: Boolean = false,
+        excludeReason: String = "",
+        /** 付款账户 id。指向负债账户（花呗）时这笔是**挂账**：占额度、现金没出去。 */
+        accountId: String = "",
+        /** 退款指向的原消费账单 id；空 = 找不到原单，额度归享乐池。 */
+        refundOfBillId: String = ""
     ): String? {
         if (amountCents <= 0L) return "金额必须大于 0"
-        if (!runCatching { Dates.parse(date) }.isSuccess) return "日期格式不对，应为 yyyy-MM-dd"
+        if (!Dates.isValid(date)) return "日期格式不对，应为 yyyy-MM-dd"
 
+        // ---- 收入：只是事实，不进任何池 ----
         if (type == BillType.INCOME) {
             val host = periodCovering(date) ?: period ?: return "先创建一个账期"
             repo.insertBill(
@@ -396,7 +410,9 @@ class AppState(context: Context) {
                 tags = tags,
                 isBreach = false,
                 breachReason = "",
-                type = BillType.INCOME
+                type = BillType.INCOME,
+                excludedFromPeriod = excludedFromPeriod,
+                excludeReason = excludeReason
             )
             refresh()
             return null
@@ -406,13 +422,42 @@ class AppState(context: Context) {
         if (date < p.startDate || date > p.endDate) {
             return "日期必须落在账期内（${p.startDate} ~ ${p.endDate}）"
         }
+
+        // ---- 退款：额度原路退回 ----
+        if (type == BillType.REFUND) {
+            // 只在**支出**里找原单：拿一笔退款去冲另一笔退款是循环，没有意义。
+            val origin = allBills.firstOrNull {
+                it.id == refundOfBillId && it.type == BillType.EXPENSE
+            }
+            // 找不到原单就归享乐池。**绝不回基础池**——那等于借退款给伙食费偷偷加额度。
+            val target = origin?.pool ?: Pool.PLEASURE
+            repo.insertBill(
+                periodId = p.id,
+                date = date,
+                amountCents = amountCents,
+                categoryId = categoryId,
+                needType = origin?.needType ?: NeedType.FLEX,
+                pool = target,
+                note = note,
+                tags = tags,
+                isBreach = false,
+                breachReason = "",
+                type = BillType.REFUND,
+                refundOfBillId = origin?.id ?: "",
+                excludedFromPeriod = excludedFromPeriod,
+                excludeReason = excludeReason
+            )
+            refresh()
+            return null
+        }
+
         val snap = Budget.snapshot(p, bills, today)
-        val flexBefore = snap.flex.remaining
+        val flexBefore = snap.flexRemaining
 
         val resolved = pool ?: when {
             needType == NeedType.NEED -> Pool.BASE
             forceFromBase -> Pool.BASE
-            else -> Pool.FLEX
+            else -> Pool.DAILY
         }
         // 必扣池只装固定支出，语义上不存在「弹性 + 必扣」这种组合：
         // 用户若先选了弹性再切必扣，把它归成刚需，避免写出自相矛盾的数据。
@@ -421,7 +466,13 @@ class AppState(context: Context) {
             id = "", periodId = p.id, date = date, amountCents = amountCents,
             categoryId = categoryId, needType = effNeed, pool = resolved
         )
-        val breach = Alerts.isBreach(draft, snap, flexBefore)
+        // 「不计入本账期」的流水不占额度，自然也不构成破防
+        val breach = !excludedFromPeriod && Alerts.isBreach(draft, snap, flexBefore)
+
+        // 挂账判定：付款账户是负债账户（花呗/白条）→ 这笔还没真付钱，等还款结算。
+        val isLiability = accounts.any {
+            it.id == accountId && it.kind == AccountKind.LIABILITY
+        }
         repo.insertBill(
             periodId = p.id,
             date = date,
@@ -432,7 +483,11 @@ class AppState(context: Context) {
             note = note,
             tags = tags,
             isBreach = breach,
-            breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
+            breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else "",
+            excludedFromPeriod = excludedFromPeriod,
+            excludeReason = excludeReason,
+            accountId = accountId,
+            settleStatus = if (isLiability) SettleStatus.PENDING else SettleStatus.SETTLED
         )
         refresh()
         return null
@@ -461,7 +516,12 @@ class AppState(context: Context) {
         tags: String,
         forceFromBase: Boolean = false,
         /** 显式指定池；null 沿用推导。改账单时用来把一笔支出挪进必扣池。 */
-        pool: Pool? = null
+        pool: Pool? = null,
+        /** 不计入本账期。null = 不动（这批流水和「别碰」是两件事）。 */
+        excludedFromPeriod: Boolean? = null,
+        excludeReason: String? = null,
+        /** 付款账户；null = 不动。改它会让挂账/现金的结算状态跟着重判。 */
+        accountId: String? = null
     ): String? {
         val old = allBills.firstOrNull { it.id == id } ?: return "这笔账单已经不在了"
         if (amountCents <= 0L) return "金额必须大于 0"
@@ -490,22 +550,58 @@ class AppState(context: Context) {
             return null
         }
 
+        // 退款：池跟着原单走。
+        // 这里**故意不给改池的入口**——一旦允许手选，退款就成了「给任意池加额度」的后门，
+        // 而它本来只该把钱还回它当初从哪出的地方。
+        if (old.type == BillType.REFUND) {
+            val host = periods.firstOrNull { it.id == old.periodId }
+                ?: return "找不到这笔账单所属的账期"
+            if (date < host.startDate || date > host.endDate) {
+                return "日期必须落在账期内（${host.startDate} ~ ${host.endDate}）"
+            }
+            val origin = allBills.firstOrNull {
+                it.id == old.refundOfBillId && it.type == BillType.EXPENSE
+            }
+            repo.updateBill(
+                old.copy(
+                    date = date,
+                    amountCents = amountCents,
+                    categoryId = categoryId,
+                    note = note,
+                    tags = Tags.normalize(tags),
+                    // 原单被删了就退到享乐池：不能让退款继续指着一笔不存在的支出
+                    pool = origin?.pool ?: Pool.PLEASURE,
+                    needType = origin?.needType ?: NeedType.FLEX,
+                    excludedFromPeriod = excludedFromPeriod ?: old.excludedFromPeriod,
+                    excludeReason = excludeReason ?: old.excludeReason,
+                    isBreach = false,
+                    breachReason = ""
+                )
+            )
+            refresh()
+            return null
+        }
+
         val host = periods.firstOrNull { it.id == old.periodId } ?: return "找不到这笔账单所属的账期"
         if (date < host.startDate || date > host.endDate) {
             return "日期必须落在账期内（${host.startDate} ~ ${host.endDate}）"
         }
+
+        val newExcluded = excludedFromPeriod ?: old.excludedFromPeriod
+        val newReason = excludeReason ?: old.excludeReason
+        val newAccount = accountId ?: old.accountId
 
         // 重算必须把这笔自己先摘掉，否则「改小金额」也会被判成又一次破防
         val siblings = runCatching { repo.bills(host.id) }
             .getOrDefault(emptyList())
             .filter { it.id != id && !it.imported && !it.excludedFromPeriod }
         val snap = Budget.snapshot(host, siblings, today)
-        val flexBefore = snap.flex.remaining
+        val flexBefore = snap.flexRemaining
 
         val resolved = pool ?: when {
             needType == NeedType.NEED -> Pool.BASE
             forceFromBase -> Pool.BASE
-            else -> Pool.FLEX
+            else -> Pool.DAILY
         }
         val effNeed = if (resolved == Pool.FIXED) NeedType.NEED else needType
         val draft = Bill(
@@ -517,10 +613,11 @@ class AppState(context: Context) {
             needType = effNeed,
             pool = resolved
         )
-        // 导入的历史账单不参与预算，改了也不该凭空变成破防
-        val breach = !old.imported && !old.excludedFromPeriod &&
+        // 导入的历史账单、以及不计入本账期的流水都不参与预算，改了也不该凭空变成破防
+        val breach = !old.imported && !newExcluded &&
             Alerts.isBreach(draft, snap, flexBefore)
 
+        val isLiability = accounts.any { it.id == newAccount && it.kind == AccountKind.LIABILITY }
         repo.updateBill(
             old.copy(
                 date = date,
@@ -531,7 +628,15 @@ class AppState(context: Context) {
                 note = note,
                 tags = Tags.normalize(tags),
                 isBreach = breach,
-                breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
+                breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else "",
+                excludedFromPeriod = newExcluded,
+                excludeReason = newReason,
+                accountId = newAccount,
+                settleStatus = when {
+                    newAccount != old.accountId && isLiability -> SettleStatus.PENDING
+                    newAccount != old.accountId -> SettleStatus.SETTLED
+                    else -> old.settleStatus
+                }
             )
         )
         refresh()
@@ -546,10 +651,20 @@ class AppState(context: Context) {
         val categoryId: String? = null,
         val pool: Pool? = null,
         val tags: String? = null,
-        val note: String? = null
+        val note: String? = null,
+        /**
+         * 不计入本账期：null = 不动。
+         *
+         * 批量改这一位是真实需求：报销下来之后，一批垫付要一起从统计里摘出去。
+         * 但它**不只是个显示标记**——勾上就等于这批钱不再占任何池额度，
+         * 批量把它从「算」改成「不算」会一次性放出很多可用额度，所以校验码不能跳过。
+         */
+        val excludedFromPeriod: Boolean? = null,
+        val excludeReason: String? = null
     ) {
         val isEmpty: Boolean
-            get() = categoryId == null && pool == null && tags == null && note == null
+            get() = categoryId == null && pool == null && tags == null && note == null &&
+                excludedFromPeriod == null && excludeReason == null
     }
 
     /**
@@ -582,20 +697,37 @@ class AppState(context: Context) {
                 continue
             }
 
+            // 退款不改池：它该退回哪由原单决定。批量给它换池 = 批量给某个池加额度。
+            if (old.type == BillType.REFUND) {
+                repo.updateBill(
+                    old.copy(
+                        categoryId = newCategory,
+                        tags = newTags,
+                        note = newNote,
+                        excludedFromPeriod = edit.excludedFromPeriod ?: old.excludedFromPeriod,
+                        excludeReason = edit.excludeReason ?: old.excludeReason
+                    )
+                )
+                changed++
+                continue
+            }
+
             val newPool = edit.pool ?: old.pool
             val newNeed = when {
                 edit.pool == null -> old.needType
-                newPool == Pool.FLEX -> NeedType.FLEX
+                // 两个弹性池都算「非刚需」：破防、红灯那一套判断只看这一点
+                newPool == Pool.DAILY || newPool == Pool.PLEASURE -> NeedType.FLEX
                 else -> NeedType.NEED
             }
+            val newExcluded = edit.excludedFromPeriod ?: old.excludedFromPeriod
             // 重算要把自己摘掉：否则「把弹性改成刚需」会拿改之前的池子算一遍破防
             val siblings = runCatching { repo.bills(host.id) }
                 .getOrDefault(emptyList())
                 .filter { it.id != old.id && !it.imported && !it.excludedFromPeriod }
             val snap = Budget.snapshot(host, siblings, today)
-            val flexBefore = snap.flex.remaining
+            val flexBefore = snap.flexRemaining
             val draft = old.copy(categoryId = newCategory, needType = newNeed, pool = newPool)
-            val breach = !old.imported && !old.excludedFromPeriod &&
+            val breach = !old.imported && !newExcluded &&
                 Alerts.isBreach(draft, snap, flexBefore)
 
             repo.updateBill(
@@ -606,7 +738,9 @@ class AppState(context: Context) {
                     tags = newTags,
                     note = newNote,
                     isBreach = breach,
-                    breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
+                    breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else "",
+                    excludedFromPeriod = newExcluded,
+                    excludeReason = edit.excludeReason ?: old.excludeReason
                 )
             )
             changed++
@@ -680,9 +814,21 @@ class AppState(context: Context) {
         forceFromBase: Boolean,
         type: BillType = BillType.EXPENSE,
         tags: String = "",
-        pool: Pool? = null
+        pool: Pool? = null,
+        excludedFromPeriod: Boolean = false,
+        excludeReason: String = "",
+        accountId: String = "",
+        refundOfBillId: String = ""
     ): String? {
-        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase, type, tags, pool)
+        // 一条路走到底：捕获确认和手动记账**必须是同一套规则**，
+        // 否则「捕获的花呗挂账」和「手记的花呗挂账」会算出两种预算。
+        val err = addBill(
+            amountCents, categoryId, needType, date, note, forceFromBase, type, tags, pool,
+            excludedFromPeriod = excludedFromPeriod,
+            excludeReason = excludeReason,
+            accountId = accountId,
+            refundOfBillId = refundOfBillId
+        )
         if (err != null) return err
         repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)
         refresh()
@@ -767,6 +913,50 @@ class AppState(context: Context) {
     /** 全部负债合计。 */
     fun totalDebt(): Long = Ledger.totalDebt(accounts, allBills, repayments)
 
+    /**
+     * 某个负债账户的「待还计划」：还没被还款勾销的挂账消费，按发生日从早到晚。
+     *
+     * 这就是用户说的「未结算的消费挂在账本里、却没有入口计算」的那个入口。
+     * 它不另存一张台账表——[Bill] 上的 `settleStatus` 就是状态本身，
+     * 多存一份就多一处会不一致的地方。
+     */
+    fun pendingBillsOf(accountId: String): List<Bill> = allBills
+        .filter {
+            it.accountId == accountId && it.type == BillType.EXPENSE &&
+                it.settleStatus == SettleStatus.PENDING
+        }
+        .sortedWith(compareBy({ it.date }, { it.createdAt }))
+
+    /** 最近一个还款日之前会勾销多少笔 / 多少钱，用于还款弹窗的预览。 */
+    fun willSettleOf(accountId: String, onDate: String): Pair<Int, Long> {
+        val bills = Ledger.willSettleOn(allBills, accountId, onDate)
+        return bills.size to bills.sumOf { it.amountCents }
+    }
+
+    /**
+     * 记一次还款。
+     *
+     * **还款不是支出**：它只把「挂账」变成「已付」，不动任何池、不进收支统计。
+     * 这正是需求里「后续还款不再重复计入支出」的落点——
+     * 挂账那天额度已经扣过了，还款这天再扣一次就是双倍。
+     *
+     * @return 失败原因；null = 成功
+     */
+    fun recordRepayment(
+        accountId: String,
+        date: String,
+        amountCents: Long,
+        note: String = ""
+    ): String? {
+        if (accountId.isBlank()) return "先选一个要还的账户"
+        if (amountCents <= 0L) return "还款金额必须大于 0"
+        if (!Dates.isValid(date)) return "日期格式不对，应为 yyyy-MM-dd"
+        val host = periodCovering(date) ?: period ?: return "先创建一个账期"
+        repo.insertRepayment(host.id, accountId, date, amountCents, note)
+        refresh()
+        return null
+    }
+
     fun money(cents: Long): String = Money.formatYuan(cents)
 
     // ---------------- 导入账单 ----------------
@@ -817,7 +1007,7 @@ class AppState(context: Context) {
                 type = r.type,
                 needType = r.needType,
                 pool = if (r.type == BillType.INCOME) Pool.BASE
-                else if (r.needType == NeedType.NEED) Pool.BASE else Pool.FLEX,
+                else if (r.needType == NeedType.NEED) Pool.BASE else Pool.DAILY,
                 note = r.note,
                 isBreach = false,
                 breachReason = "",

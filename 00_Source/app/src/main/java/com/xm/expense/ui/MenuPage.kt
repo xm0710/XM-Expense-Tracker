@@ -81,11 +81,17 @@ fun LedgerPage(
                         color = Palette.Muted
                     )
                     Spacer(Modifier.height(10.dp))
+                    // 五个数一行放不下：拆两行，第一行是「钱从哪来、锁住了多少」，
+                    // 第二行才是两个可花的弹性池——这比挤成一排小字好读得多。
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Metric("到账", Money.formatYuan(current.incomeCents))
                         Metric("必扣", Money.formatYuan(current.fixedCents))
                         Metric("基础", Money.formatYuan(current.baseCents))
-                        Metric("弹性", Money.formatYuan(current.flexCents))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Metric("日常弹性", Money.formatYuan(current.dailyCents))
+                        Metric("弹性享乐", Money.formatYuan(current.pleasureCents))
                     }
                     if (current.configFromPeriodId.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))

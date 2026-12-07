@@ -45,7 +45,10 @@ class Repository(context: Context) {
         incomeCents: Long,
         fixedCents: Long,
         baseCents: Long,
-        flexCents: Long,
+        /** 日常弹性池。v0.8 之前叫 flexCents（弹性快乐池）。 */
+        dailyCents: Long,
+        /** 弹性享乐池。 */
+        pleasureCents: Long = 0L,
         floorDailyCents: Long,
         mealTargetDailyCents: Long = 0L,
         warnFlexRatio: Int = 70,
@@ -61,7 +64,8 @@ class Repository(context: Context) {
             incomeCents = incomeCents,
             fixedCents = fixedCents,
             baseCents = baseCents,
-            flexCents = flexCents,
+            dailyCents = dailyCents,
+            pleasureCents = pleasureCents,
             floorDailyCents = floorDailyCents,
             mealTargetDailyCents = mealTargetDailyCents,
             warnFlexRatio = warnFlexRatio,
@@ -111,7 +115,11 @@ class Repository(context: Context) {
         put("income_cents", p.incomeCents)
         put("fixed_cents", p.fixedCents)
         put("base_cents", p.baseCents)
-        put("flex_cents", p.flexCents)
+        // 老列 flex_cents 继续写「日常弹性」的值：万一哪天要回退到旧版本，
+        // 旧版还能读到一个合理的弹性额度，而不是 0。
+        put("flex_cents", p.dailyCents)
+        put("daily_cents", p.dailyCents)
+        put("pleasure_cents", p.pleasureCents)
         put("floor_daily_cents", p.floorDailyCents)
         put("meal_target_daily_cents", p.mealTargetDailyCents)
         put("warn_flex_ratio", p.warnFlexRatio)
@@ -136,7 +144,10 @@ class Repository(context: Context) {
         incomeCents = c.long("income_cents"),
         fixedCents = c.long("fixed_cents"),
         baseCents = c.long("base_cents"),
-        flexCents = c.long("flex_cents"),
+        // 兜底读老列：理论上迁移已经抄过值，但列缺失时退回 flex_cents 比读成 0 安全——
+        // 显示「弹性 0 元」会让用户以为额度被吃光，那比报错还吓人。
+        dailyCents = c.long("daily_cents", c.long("flex_cents")),
+        pleasureCents = c.long("pleasure_cents", 0L),
         floorDailyCents = c.long("floor_daily_cents", 2500L).coerceAtLeast(1L),
         // 0 = 未启用；不 coerceAtLeast(1)，否则「没设」会变成「1 分/天」
         mealTargetDailyCents = c.long("meal_target_daily_cents", 0L).coerceAtLeast(0L),
@@ -181,6 +192,7 @@ class Repository(context: Context) {
         settleStatus: SettleStatus = SettleStatus.SETTLED,
         repaymentId: String = "",
         reimburseRefId: String = "",
+        refundOfBillId: String = "",
         sourceOrderNo: String = "",
         importBatchId: String = "",
         dateTime: String = "",
@@ -206,6 +218,7 @@ class Repository(context: Context) {
             settleStatus = settleStatus,
             repaymentId = repaymentId,
             reimburseRefId = reimburseRefId,
+            refundOfBillId = refundOfBillId,
             sourceOrderNo = sourceOrderNo,
             importBatchId = importBatchId,
             dateTime = dateTime,
@@ -287,6 +300,7 @@ class Repository(context: Context) {
         put("settle_status", b.settleStatus.name)
         put("repayment_id", b.repaymentId)
         put("reimburse_ref_id", b.reimburseRefId)
+        put("refund_of_bill_id", b.refundOfBillId)
         put("source_order_no", b.sourceOrderNo)
         put("import_batch_id", b.importBatchId)
         put("date_time", b.dateTime)
@@ -307,9 +321,9 @@ class Repository(context: Context) {
         needType = runCatching {
             NeedType.valueOf(c.getString(c.getColumnIndexOrThrow("need_type")))
         }.getOrDefault(NeedType.NEED),
-        pool = runCatching {
-            Pool.valueOf(c.getString(c.getColumnIndexOrThrow("pool")))
-        }.getOrDefault(Pool.BASE),
+        // 用 ofStored 而不是 valueOf：旧库、旧 JSON 里还可能有 'FLEX'，
+        // valueOf 会在启动路径抛 IllegalArgumentException —— 那是「打不开」级别的事故。
+        pool = Pool.ofStored(c.str("pool").ifBlank { Pool.BASE.name }),
         note = c.getString(c.getColumnIndexOrThrow("note")) ?: "",
         // 同 imported：老库升级失败时这列可能不存在，读不到就当没有标签
         tags = c.str("tags"),
@@ -326,6 +340,7 @@ class Repository(context: Context) {
             SettleStatus.valueOf(c.getString(c.getColumnIndexOrThrow("settle_status")))
         }.getOrDefault(SettleStatus.SETTLED),
         repaymentId = c.str("repayment_id"),
+        refundOfBillId = c.str("refund_of_bill_id"),
         reimburseRefId = c.str("reimburse_ref_id"),
         sourceOrderNo = c.str("source_order_no"),
         importBatchId = c.str("import_batch_id"),
@@ -794,7 +809,7 @@ class Repository(context: Context) {
         keyword = c.str("keyword"),
         categoryId = c.str("category_id"),
         needType = runCatching { NeedType.valueOf(c.str("need_type")) }.getOrDefault(NeedType.NEED),
-        pool = runCatching { Pool.valueOf(c.str("pool")) }.getOrDefault(Pool.BASE),
+        pool = Pool.ofStored(c.str("pool").ifBlank { Pool.BASE.name }),
         direction = runCatching { RuleDirection.valueOf(c.str("direction")) }
             .getOrDefault(RuleDirection.EXPENSE),
         priority = c.int("priority", 100),

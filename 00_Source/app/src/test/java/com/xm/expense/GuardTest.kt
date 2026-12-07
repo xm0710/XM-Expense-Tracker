@@ -134,7 +134,9 @@ class GuardTest {
         assertTrue(models.contains("incomeCents: Long"))
         assertTrue(models.contains("fixedCents: Long"))
         assertTrue(models.contains("baseCents: Long"))
-        assertTrue(models.contains("flexCents: Long"))
+        // v0.8 拆池：日常弹性 + 弹性享乐，两者都必须是整数分
+        assertTrue(models.contains("dailyCents: Long"))
+        assertTrue(models.contains("pleasureCents: Long"))
         assertFalse("Models 里不该有 Double 金额", Regex(""":\s*Double\b""").containsMatchIn(models))
         assertFalse("Models 里不该有 Float 金额", Regex(""":\s*Float\b""").containsMatchIn(models))
     }
@@ -146,7 +148,10 @@ class GuardTest {
         assertTrue(db.contains("income_cents integer"))
         assertTrue(db.contains("fixed_cents integer"))
         assertTrue(db.contains("base_cents integer"))
+        // 老列 flex_cents 保留（不 DROP），新列 daily/pleasure 也必须是 integer
         assertTrue(db.contains("flex_cents integer"))
+        assertTrue(db.contains("daily_cents integer"))
+        assertTrue(db.contains("pleasure_cents integer"))
         assertFalse("金额列不许用 real", Regex("""_cents\s+real""").containsMatchIn(db))
     }
 
@@ -426,10 +431,15 @@ class GuardTest {
     }
 
     @Test
-    fun `DB_VERSION 7 必须有对应的升级分支`() {
+    fun `DB_VERSION 8 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 7", db.contains("const val DB_VERSION = 7"))
-        assertTrue("缺 oldVersion < 7 分支，老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
+        assertTrue("版本号必须是 8", db.contains("const val DB_VERSION = 8"))
+        // v7 分支也不能丢：v6 老用户要逐级升，跳级会漏列
+        assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
+        assertTrue(
+            "缺 oldVersion < 8 分支，v7 老用户升上来不会有日常弹性/享乐拆分与花呗字段",
+            db.contains("if (oldVersion < 8) addV8(db)")
+        )
     }
 
     @Test
