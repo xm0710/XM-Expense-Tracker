@@ -8,6 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.CaptureKind
@@ -75,6 +83,18 @@ private fun openExternalUrl(context: Context, url: String) {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
+}
+
+/**
+ * 页面层级：只用来决定转场方向。
+ *
+ * 一级 = 底部导航三格；二级 = 抽屉里的账本/设置、首页顶栏的报表/日历；
+ * 三级 = 长文详情（从设置点进去）。层数变大时从右侧推进来，变小时反向。
+ */
+private fun depthOf(page: AppPage): Int = when (page) {
+    AppPage.Main -> 0
+    AppPage.Ledger, AppPage.Settings, AppPage.Report, AppPage.Calendar -> 1
+    is AppPage.Doc -> 2
 }
 
 class MainActivity : ComponentActivity() {
@@ -152,6 +172,7 @@ fun AppRoot(
     var showAddIntent by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showPeriodSummary by remember { mutableStateOf(false) }
+    var showMealPlan by remember { mutableStateOf(false) }
     var updatePrompt by remember { mutableStateOf<UpdateChecker.Release?>(null) }
     var toast by remember { mutableStateOf("") }
 
@@ -278,7 +299,26 @@ fun AppRoot(
                 .statusBarsPadding()
         ) {
             Box(modifier = Modifier.weight(1f)) {
-                when (val current = page) {
+                // 页面转场：进二级页从右侧轻推进来，返回时反向。
+                // 之前这里是直接替换，从抽屉点「设置」看不出点没点上——
+                // 抽屉收起的动画和页面切换是两件事，只有页面也动了，反馈才完整。
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = {
+                        val forward = depthOf(targetState) >= depthOf(initialState)
+                        val spec = tween<IntOffset>(durationMillis = 240)
+                        val fade = tween<Float>(durationMillis = 180)
+                        if (forward) {
+                            (slideInHorizontally(spec) { it / 5 } + fadeIn(fade)) togetherWith
+                                (slideOutHorizontally(spec) { -it / 5 } + fadeOut(fade))
+                        } else {
+                            (slideInHorizontally(spec) { -it / 5 } + fadeIn(fade)) togetherWith
+                                (slideOutHorizontally(spec) { it / 5 } + fadeOut(fade))
+                        }
+                    },
+                    label = "pageTransition"
+                ) { current ->
+                when (current) {
                     is AppPage.Ledger -> LedgerPage(
                         state = state,
                         onBack = { page = AppPage.Main },
@@ -359,7 +399,8 @@ fun AppRoot(
                                 onOpenCalendar = { page = AppPage.Calendar },
                                 onOpenReport = { page = AppPage.Report },
                                 onOpenCaptures = { tab = 2 },
-                                onEditBill = { editingBill = it }
+                                onEditBill = { editingBill = it },
+                                onEditMealPlan = { showMealPlan = true }
                             )
                             1 -> FlowScreen(
                                 state = state,
@@ -403,6 +444,7 @@ fun AppRoot(
                         onEditBill = { editingBill = it }
                     )
                 }
+                }
             }
 
             BottomNav(
@@ -419,6 +461,7 @@ fun AppRoot(
     }
 
     if (showAddBill) AddBillDialog(state = state, onDismiss = { showAddBill = false })
+    if (showMealPlan) MealPlanDialog(state = state, onDismiss = { showMealPlan = false })
     draft?.let { d ->
         AddBillDialog(state = state, onDismiss = { draft = null }, draft = d)
     }

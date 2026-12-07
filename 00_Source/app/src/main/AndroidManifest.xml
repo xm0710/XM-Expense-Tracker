@@ -86,6 +86,22 @@
             </intent-filter>
         </receiver>
 
+        <!--
+          桌面小组件 · 每日视图。
+          BIND_APPWIDGET 权限是系统对 AppWidget host 的授权，接收器本身只接系统广播；
+          exported=false 也能正常收（系统发的是显式广播到这个组件）。
+        -->
+        <receiver
+            android:name=".ui.widget.DailyWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_daily_info" />
+        </receiver>
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

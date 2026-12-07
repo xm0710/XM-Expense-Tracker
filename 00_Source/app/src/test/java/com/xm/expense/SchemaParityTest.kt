@@ -284,7 +284,7 @@ class SchemaParityTest {
         file.parentFile?.mkdirs()
         val db = SQLiteDatabase.openOrCreateDatabase(file, null)
 
-        // ---- periods：v5 加了阈值/模板 4 列 ----
+        // ---- periods：v5 加了阈值/模板 4 列，v7 加了吃饭吃好档 ----
         db.execSQL(
             """CREATE TABLE periods (
                 id text PRIMARY KEY NOT NULL, name text NOT NULL,
@@ -292,6 +292,7 @@ class SchemaParityTest {
                 income_cents integer NOT NULL, fixed_cents integer NOT NULL,
                 base_cents integer NOT NULL, flex_cents integer NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                ${if (version >= 7) "meal_target_daily_cents integer DEFAULT 0 NOT NULL," else ""}
                 ${if (version >= 5) """
                     warn_flex_ratio integer DEFAULT 70 NOT NULL,
                     orange_streak_days integer DEFAULT 2 NOT NULL,

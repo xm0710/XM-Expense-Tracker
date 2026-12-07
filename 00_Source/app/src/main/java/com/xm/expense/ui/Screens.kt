@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Menu
@@ -171,7 +172,8 @@ fun HomeScreen(
     onOpenCalendar: () -> Unit,
     onOpenReport: () -> Unit,
     onOpenCaptures: () -> Unit,
-    onEditBill: (Bill) -> Unit
+    onEditBill: (Bill) -> Unit,
+    onEditMealPlan: () -> Unit = {}
 ) {
     val period = state.period
     val snap = state.snapshot
@@ -301,7 +303,7 @@ fun HomeScreen(
                         PrimaryButton("设置预算", onNewPeriod, modifier = Modifier.fillMaxWidth())
                     }
                 } else {
-                    BudgetModule(state, snap)
+                    BudgetModule(state, snap, onEditMealPlan)
                 }
 
                 // 三级提醒
@@ -370,7 +372,11 @@ fun HomeScreen(
 
 /** 首页的预算模块：今日可用 + 三池 + 未分配。 */
 @Composable
-private fun BudgetModule(state: AppState, snap: com.xm.expense.domain.Budget.Snapshot) {
+private fun BudgetModule(
+    state: AppState,
+    snap: com.xm.expense.domain.Budget.Snapshot,
+    onEditMealPlan: () -> Unit
+) {
     val period = snap.period
     val over = snap.todayAvailable < 0
 
@@ -415,6 +421,8 @@ private fun BudgetModule(state: AppState, snap: com.xm.expense.domain.Budget.Sna
 
     PoolRow(snap)
 
+    state.meals?.let { meal -> MealCard(meal, onEditMealPlan) }
+
     if (period.unallocated > 0) {
         BrutalCard(borderColor = Palette.Muted) {
             Text("未分配 ${Money.formatYuan(period.unallocated)}", style = MoneySmall)
@@ -429,8 +437,89 @@ private fun BudgetModule(state: AppState, snap: com.xm.expense.domain.Budget.Sna
     }
 }
 
-/** 首页的当日 / 近期流水。 */
+/**
+ * 吃饭双档位卡。
+ *
+ * 只回答一个问题：**这期吃饭花得算省还是算超**。
+ * 所以它不做百分比、不画弧形，就一条横条 + 两个刻度：
+ * 左边刻度是「按最低档该花多少」，右边是「按吃好档可以花多少」，
+ * 实际花的钱落在哪一段一眼就看完。
+ */
 @Composable
+private fun MealCard(meal: com.xm.expense.domain.MealBudget.Status, onEdit: () -> Unit) {
+    val plan = meal.plan
+    val accent: Color = when (meal.band) {
+        com.xm.expense.domain.MealBudget.Band.ABOVE_TARGET -> Palette.Red
+        com.xm.expense.domain.MealBudget.Band.WITHIN -> Palette.Base
+        com.xm.expense.domain.MealBudget.Band.BELOW_LOWEST -> Palette.Flex
+        com.xm.expense.domain.MealBudget.Band.DISABLED -> Palette.Muted
+    }
+
+    BrutalCard(borderColor = if (meal.band == com.xm.expense.domain.MealBudget.Band.ABOVE_TARGET) Palette.Red else Palette.Line) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("吃饭", style = LabelStyle, color = Palette.Muted, modifier = Modifier.weight(1f))
+            Text(
+                "改档位",
+                style = LabelStyle,
+                color = Palette.Muted,
+                modifier = Modifier
+                    .border(1.dp, Palette.Line, RoundedCornerShape(2.dp))
+                    .clickable { onEdit() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(Money.formatYuan(meal.spent), style = MoneySmall, color = accent)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "已花 · 日均 ${Money.formatYuan(meal.dailyAverage)}",
+                style = LabelStyle,
+                color = Palette.Muted,
+                modifier = Modifier.padding(bottom = 3.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (!meal.isEnabled) {
+            Text(
+                if (plan.totalDays <= 0) "账期日期异常，算不出吃饭档位"
+                else "最低档 ${Money.formatYuan(plan.lowestDaily)}/天。没设吃好档，只按最低档对照。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+            return@BrutalCard
+        }
+
+        // 横条的满格 = 吃好档到今天为止的额度
+        val full = plan.targetElapsed.coerceAtLeast(1L)
+        val ratio = (meal.spent.toFloat() / full).coerceIn(0f, 1f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .background(Palette.Line, RoundedCornerShape(2.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio)
+                    .height(10.dp)
+                    .background(accent, RoundedCornerShape(2.dp))
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "最低 ${Money.formatYuan(plan.lowestDaily)}/天（到今天该花 ${Money.formatYuan(plan.lowestElapsed)}）" +
+                " · 吃好 ${Money.formatYuan(plan.targetDaily)}/天（到今天可花 ${Money.formatYuan(plan.targetElapsed)}）",
+            style = LabelStyle,
+            color = Palette.Muted
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(meal.summary, style = MaterialTheme.typography.bodyMedium, color = accent)
+    }
+}
+
+/** 首页的当日 / 近期流水。 */@Composable
 private fun RecentSection(
     state: AppState,
     monthBills: List<Bill>,
@@ -483,11 +572,65 @@ fun FlowScreen(
 ) {
     val bills = state.billsOfMonth()
 
+    // ---------- 多选模式 ----------
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkEdit by remember { mutableStateOf(false) }
+    var pendingBulk by remember { mutableStateOf(false) }
+    val selectable = remember(bills) { bills.map { it.id }.toSet() }
+
+    /** 退出多选时清干净：不然下次进来还挂着上次的选中，一按「批量改」改到旧账单。 */
+    fun exitSelection() {
+        selecting = false
+        selectedIds = emptySet()
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         TopBar(
-            leading = { IconSquare(Icons.Outlined.Menu, "菜单", onOpenDrawer) },
-            center = { YearMonthSelector(state.selectedMonth) { state.selectMonth(it) } },
-            trailing = { }
+            leading = {
+                if (selecting) {
+                    IconSquare(Icons.Outlined.Close, "取消多选", { exitSelection() })
+                } else {
+                    IconSquare(Icons.Outlined.Menu, "菜单", onOpenDrawer)
+                }
+            },
+            center = {
+                if (selecting) {
+                    Text(
+                        "已选 ${selectedIds.size} 笔",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                } else {
+                    YearMonthSelector(state.selectedMonth) { state.selectMonth(it) }
+                }
+            },
+            trailing = {
+                if (selecting) {
+                    Text(
+                        if (selectedIds.size == selectable.size) "全不选" else "全选",
+                        style = LabelStyle,
+                        color = Palette.Ink,
+                        modifier = Modifier
+                            .clickable {
+                                selectedIds = if (selectedIds.size == selectable.size) {
+                                    emptySet()
+                                } else {
+                                    selectable
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                } else if (bills.isNotEmpty()) {
+                    Text(
+                        "选择",
+                        style = LabelStyle,
+                        color = Palette.Muted,
+                        modifier = Modifier
+                            .clickable { selecting = true }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
         )
 
         if (bills.isEmpty()) {
@@ -519,17 +662,71 @@ fun FlowScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     list.forEach { b ->
+                        val isSelected = b.id in selectedIds
                         BillRow(
                             b,
                             state,
-                            onDelete = { state.deleteBill(b.id) },
-                            onEdit = { onEditBill(b) }
+                            onDelete = if (selecting) null else ({ state.deleteBill(b.id) }),
+                            onEdit = if (selecting) null else ({ onEditBill(b) }),
+                            selected = if (selecting) isSelected else null,
+                            onToggle = if (selecting) {
+                                {
+                                    selectedIds = if (isSelected) {
+                                        selectedIds - b.id
+                                    } else {
+                                        selectedIds + b.id
+                                    }
+                                }
+                            } else null
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(if (selecting) 88.dp else 24.dp))
         }
+
+        // 多选操作条：只在选择态出现，避免平时占地方
+        if (selecting) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Palette.Card)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (selectedIds.isEmpty()) "点账单选中" else "已选 ${selectedIds.size} 笔",
+                    style = LabelStyle,
+                    color = Palette.Muted,
+                    modifier = Modifier.weight(1f)
+                )
+                PrimaryButton(
+                    "批量修改",
+                    onClick = {
+                        if (selectedIds.isEmpty()) {
+                            return@PrimaryButton
+                        }
+                        pendingBulk = true
+                    }
+                )
+            }
+        }
+    }
+
+    if (pendingBulk) {
+        BulkEditDialog(
+            state = state,
+            count = selectedIds.size,
+            onDismiss = { pendingBulk = false },
+            onApply = { edit ->
+                val err = state.bulkUpdate(selectedIds, edit)
+                if (err == null) {
+                    pendingBulk = false
+                    exitSelection()
+                }
+                err
+            }
+        )
     }
 }
 
@@ -1061,15 +1258,34 @@ fun BillRow(
     b: Bill,
     state: AppState,
     onDelete: (() -> Unit)?,
-    onEdit: (() -> Unit)? = null
+    onEdit: (() -> Unit)? = null,
+    /** 非 null = 多选模式：这一行显示勾选态，且不再显示「改 / 删」。 */
+    selected: Boolean? = null,
+    onToggle: (() -> Unit)? = null
 ) {
     val isIncome = b.type == BillType.INCOME
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (onToggle != null) Modifier.clickable { onToggle() } else Modifier)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selected != null) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .border(1.dp, if (selected) Palette.Ink else Palette.Line, RoundedCornerShape(2.dp))
+                    .background(
+                        if (selected) Palette.Ink else Color.Transparent,
+                        RoundedCornerShape(2.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) Text("✓", style = LabelStyle, color = Palette.Paper)
+            }
+            Spacer(Modifier.width(10.dp))
+        }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1116,7 +1332,8 @@ fun BillRow(
             style = MoneySmall,
             color = if (isIncome) Palette.Income else Palette.Ink
         )
-        if (onEdit != null) {
+        // 多选模式下隐藏「改 / 删」：这时候点行是选中，出现小按钮会误触
+        if (selected == null && onEdit != null) {
             Spacer(Modifier.width(8.dp))
             Text(
                 "改",
@@ -1128,7 +1345,7 @@ fun BillRow(
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }
-        if (onDelete != null) {
+        if (selected == null && onDelete != null) {
             Spacer(Modifier.width(8.dp))
             Text(
                 "删",

@@ -24,6 +24,7 @@ import com.xm.expense.domain.FixedItem
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.Ledger
+import com.xm.expense.domain.MealBudget
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
@@ -32,6 +33,7 @@ import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Repayment
 import com.xm.expense.domain.Tags
+import com.xm.expense.ui.widget.DailyWidgetProvider
 import com.xm.expense.util.A11yAccess
 import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.NotificationAccess
@@ -92,6 +94,18 @@ class AppState(context: Context) {
     var remindMinute by mutableStateOf(com.xm.expense.domain.ReminderPlan.DEFAULT_MINUTE)
         private set
     var snapshot by mutableStateOf<Budget.Snapshot?>(null)
+        private set
+    /**
+     * 吃饭双档位状态（只做统计对照，不参与任何拦截）。
+     * 账期没配吃好档时 `band = DISABLED`，界面就只显示吃饭日均。
+     */
+    var meals by mutableStateOf<MealBudget.Status?>(null)
+        private set
+    /** 导入时是否保留 0 元流水（导入弹窗的开关，跨次记住）。 */
+    var keepZeroImports by mutableStateOf(false)
+        private set
+    /** 小米超级岛（焦点通知）适配开关。 */
+    var islandEnabled by mutableStateOf(true)
         private set
     /** 本地 Markdown 长文：公告与帮助。离线存、离线渲染。 */
     var documents by mutableStateOf<List<DocPage>>(emptyList())
@@ -158,6 +172,8 @@ class AppState(context: Context) {
      */
     fun refresh() {
         today = Dates.today()
+        keepZeroImports = prefs.keepZeroImports
+        islandEnabled = prefs.islandEnabled
         val all = runCatching { repo.periods() }.getOrDefault(emptyList())
         periods = all.filter { it.hasUsableDates() }
         brokenPeriods = all.filter { !it.hasUsableDates() }
@@ -181,9 +197,14 @@ class AppState(context: Context) {
         remindHour = prefs.remindHour
         remindMinute = prefs.remindMinute
         snapshot = cur?.let { runCatching { Budget.snapshot(it, bills, today) }.getOrNull() }
+        meals = cur?.let { runCatching { MealBudget.status(it, bills, today) }.getOrNull() }
         overrunDays = cur?.let {
             runCatching { Budget.consecutiveOverrunDays(it, bills, today) }.getOrDefault(0)
         } ?: 0
+
+        // 账本一变就把桌面小组件推一次：不等系统 onUpdate 周期，
+        // 否则会出现「组件上还能花 80，点进去已经透支」的两套口径
+        runCatching { DailyWidgetProvider.refreshAll(appContext) }
     }
 
     fun selectPeriod(id: String) {
@@ -216,6 +237,10 @@ class AppState(context: Context) {
         baseCents: Long,
         flexCents: Long,
         fixedItems: List<Pair<String, Long>> = emptyList(),
+        /** 吃饭最低档（分/天）。留空取全局默认，账期内可单独改。 */
+        floorDailyCents: Long = prefs.floorDailyCents,
+        /** 吃饭吃好档（分/天）；0 = 本账期不启用双档位。 */
+        mealTargetDailyCents: Long = 0L,
         warnFlexRatio: Int = 70,
         orangeStreakDays: Int = 2,
         noteTemplate: String = "",
@@ -228,6 +253,7 @@ class AppState(context: Context) {
         if (endDate <= startDate) return "结束日必须晚于起始日"
 
         Budget.validateSplit(incomeCents, fixedCents, baseCents, flexCents)?.let { return it }
+        MealBudget.validate(floorDailyCents, mealTargetDailyCents)?.let { return it }
 
         // 名字留空就按「天数最多的自然月」自动命名：11-30 到 12-31 叫「12月账期」，
         // 而不是「11月账期」——用户认的是钱花在哪个月。
@@ -244,7 +270,8 @@ class AppState(context: Context) {
             fixedCents = fixedCents,
             baseCents = baseCents,
             flexCents = flexCents,
-            floorDailyCents = prefs.floorDailyCents,
+            floorDailyCents = floorDailyCents.coerceAtLeast(1L),
+            mealTargetDailyCents = mealTargetDailyCents.coerceAtLeast(0L),
             warnFlexRatio = warnFlexRatio.coerceIn(1, 100),
             orangeStreakDays = orangeStreakDays.coerceIn(1, 14),
             noteTemplate = noteTemplate,
@@ -256,8 +283,28 @@ class AppState(context: Context) {
         return null
     }
 
-    /** 删掉一个日期坏掉的账期（连同它的账单）。修数据的兜底出口。 */
-    fun deleteBrokenPeriod(id: String) {
+    /**
+     * 改当前账期的吃饭双档位。
+     *
+     * 单独开这个入口而不是逼用户重建账期：重建会连账单一起删，
+     * 为了改两个参照系的数字付这个代价太荒唐。
+     */
+    fun updateMealPlan(lowestDailyCents: Long, targetDailyCents: Long): String? {
+        val p = period ?: return "先创建一个账期"
+        if (lowestDailyCents <= 0L) return "最低档必须大于 0，否则算不出「按最低档该花多少」"
+        MealBudget.validate(lowestDailyCents, targetDailyCents)?.let { return it }
+        repo.updatePeriod(
+            p.copy(
+                floorDailyCents = lowestDailyCents,
+                mealTargetDailyCents = targetDailyCents.coerceAtLeast(0L)
+            )
+        )
+        prefs.floorDailyCents = lowestDailyCents
+        refresh()
+        return null
+    }
+
+    /** 删掉一个日期坏掉的账期（连同它的账单）。修数据的兜底出口。 */    fun deleteBrokenPeriod(id: String) {
         repo.deletePeriod(id)
         if (prefs.currentPeriodId == id) prefs.currentPeriodId = ""
         refresh()
@@ -323,7 +370,15 @@ class AppState(context: Context) {
         note: String,
         forceFromBase: Boolean,
         type: BillType = BillType.EXPENSE,
-        tags: String = ""
+        tags: String = "",
+        /**
+         * 显式指定扣款池。null = 沿用「刚需进基础池、弹性进弹性池」的推导。
+         *
+         * v0.7 之前没有这个参数，于是「必扣池」在记账界面上根本不存在：
+         * 房租、话费、还款只能记成弹性，把快乐预算挤掉，
+         * 用户看到的现象就是「弹性池算错了」。
+         */
+        pool: Pool? = null
     ): String? {
         if (amountCents <= 0L) return "金额必须大于 0"
         if (!runCatching { Dates.parse(date) }.isSuccess) return "日期格式不对，应为 yyyy-MM-dd"
@@ -354,14 +409,17 @@ class AppState(context: Context) {
         val snap = Budget.snapshot(p, bills, today)
         val flexBefore = snap.flex.remaining
 
-        val pool = when {
+        val resolved = pool ?: when {
             needType == NeedType.NEED -> Pool.BASE
             forceFromBase -> Pool.BASE
             else -> Pool.FLEX
         }
+        // 必扣池只装固定支出，语义上不存在「弹性 + 必扣」这种组合：
+        // 用户若先选了弹性再切必扣，把它归成刚需，避免写出自相矛盾的数据。
+        val effNeed = if (resolved == Pool.FIXED) NeedType.NEED else needType
         val draft = Bill(
             id = "", periodId = p.id, date = date, amountCents = amountCents,
-            categoryId = categoryId, needType = needType, pool = pool
+            categoryId = categoryId, needType = effNeed, pool = resolved
         )
         val breach = Alerts.isBreach(draft, snap, flexBefore)
         repo.insertBill(
@@ -369,8 +427,8 @@ class AppState(context: Context) {
             date = date,
             amountCents = amountCents,
             categoryId = categoryId,
-            needType = needType,
-            pool = pool,
+            needType = effNeed,
+            pool = resolved,
             note = note,
             tags = tags,
             isBreach = breach,
@@ -401,7 +459,9 @@ class AppState(context: Context) {
         date: String,
         note: String,
         tags: String,
-        forceFromBase: Boolean = false
+        forceFromBase: Boolean = false,
+        /** 显式指定池；null 沿用推导。改账单时用来把一笔支出挪进必扣池。 */
+        pool: Pool? = null
     ): String? {
         val old = allBills.firstOrNull { it.id == id } ?: return "这笔账单已经不在了"
         if (amountCents <= 0L) return "金额必须大于 0"
@@ -442,19 +502,20 @@ class AppState(context: Context) {
         val snap = Budget.snapshot(host, siblings, today)
         val flexBefore = snap.flex.remaining
 
-        val pool = when {
+        val resolved = pool ?: when {
             needType == NeedType.NEED -> Pool.BASE
             forceFromBase -> Pool.BASE
             else -> Pool.FLEX
         }
+        val effNeed = if (resolved == Pool.FIXED) NeedType.NEED else needType
         val draft = Bill(
             id = old.id,
             periodId = host.id,
             date = date,
             amountCents = amountCents,
             categoryId = categoryId,
-            needType = needType,
-            pool = pool
+            needType = effNeed,
+            pool = resolved
         )
         // 导入的历史账单不参与预算，改了也不该凭空变成破防
         val breach = !old.imported && !old.excludedFromPeriod &&
@@ -465,8 +526,8 @@ class AppState(context: Context) {
                 date = date,
                 amountCents = amountCents,
                 categoryId = categoryId,
-                needType = needType,
-                pool = pool,
+                needType = effNeed,
+                pool = resolved,
                 note = note,
                 tags = Tags.normalize(tags),
                 isBreach = breach,
@@ -475,6 +536,83 @@ class AppState(context: Context) {
         )
         refresh()
         return null
+    }
+
+    /**
+     * 批量修改的字段集合。**null = 这一项不动**，不要用空串表达「不改」——
+     * 「把标签清空」和「别碰标签」是两件事，混在一起会让用户改一笔就把标签全抹掉。
+     */
+    data class BulkEdit(
+        val categoryId: String? = null,
+        val pool: Pool? = null,
+        val tags: String? = null,
+        val note: String? = null
+    ) {
+        val isEmpty: Boolean
+            get() = categoryId == null && pool == null && tags == null && note == null
+    }
+
+    /**
+     * 批量改账单。
+     *
+     * 与单条改走**同一套重算**：池归属变了就重算这一条的破防标记，
+     * 否则用户把十笔「弹性」批量改成「必扣」之后，破防标记还挂着「挪用了伙食费」，
+     * 月底汇总里就多出十条不存在的破防。
+     *
+     * 收入不参与池，只改分类/标签/备注——给它改池是无意义的字段。
+     */
+    fun bulkUpdate(ids: Collection<String>, edit: BulkEdit): String? {
+        if (ids.isEmpty()) return "先选中要改的账单"
+        if (edit.isEmpty) return "没有选中任何要改的字段"
+        val targets = allBills.filter { it.id in ids }
+        if (targets.isEmpty()) return "选中的账单已经不在了"
+
+        var changed = 0
+        for (old in targets) {
+            val host = periods.firstOrNull { it.id == old.periodId } ?: continue
+            val newCategory = edit.categoryId ?: old.categoryId
+            val newTags = edit.tags?.let { Tags.normalize(it) } ?: old.tags
+            val newNote = edit.note ?: old.note
+
+            if (old.type == BillType.INCOME) {
+                repo.updateBill(
+                    old.copy(categoryId = newCategory, tags = newTags, note = newNote)
+                )
+                changed++
+                continue
+            }
+
+            val newPool = edit.pool ?: old.pool
+            val newNeed = when {
+                edit.pool == null -> old.needType
+                newPool == Pool.FLEX -> NeedType.FLEX
+                else -> NeedType.NEED
+            }
+            // 重算要把自己摘掉：否则「把弹性改成刚需」会拿改之前的池子算一遍破防
+            val siblings = runCatching { repo.bills(host.id) }
+                .getOrDefault(emptyList())
+                .filter { it.id != old.id && !it.imported && !it.excludedFromPeriod }
+            val snap = Budget.snapshot(host, siblings, today)
+            val flexBefore = snap.flex.remaining
+            val draft = old.copy(categoryId = newCategory, needType = newNeed, pool = newPool)
+            val breach = !old.imported && !old.excludedFromPeriod &&
+                Alerts.isBreach(draft, snap, flexBefore)
+
+            repo.updateBill(
+                old.copy(
+                    categoryId = newCategory,
+                    needType = newNeed,
+                    pool = newPool,
+                    tags = newTags,
+                    note = newNote,
+                    isBreach = breach,
+                    breachReason = if (breach) Alerts.breachReason(draft, flexBefore) else ""
+                )
+            )
+            changed++
+        }
+        refresh()
+        return if (changed == 0) "没有可改的账单" else null
     }
 
     /** 历史用过的标签，按出现次数排序——编辑弹窗的「常用」芯片就用它。 */
@@ -541,9 +679,10 @@ class AppState(context: Context) {
         note: String,
         forceFromBase: Boolean,
         type: BillType = BillType.EXPENSE,
-        tags: String = ""
+        tags: String = "",
+        pool: Pool? = null
     ): String? {
-        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase, type, tags)
+        val err = addBill(amountCents, categoryId, needType, date, note, forceFromBase, type, tags, pool)
         if (err != null) return err
         repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)
         refresh()
@@ -632,12 +771,28 @@ class AppState(context: Context) {
 
     // ---------------- 导入账单 ----------------
 
+    /** 记住导入时「保留 0 元流水」的选择，下次打开弹窗还是它。 */
+    fun rememberKeepZeroImports(value: Boolean) {
+        prefs.keepZeroImports = value
+        keepZeroImports = value
+    }
+
+    /** 小米超级岛开关：关掉只是不发焦点参数，普通通知照常。 */
+    fun applyIslandEnabled(value: Boolean) {
+        prefs.islandEnabled = value
+        islandEnabled = value
+    }
+
     /**
      * 解析导入文件。纯函数，不写库；失败抛 [BillImporter.ImportException]。
      * 密码为空时遇到加密包会抛异常，UI 据此提示用户填密码。
-     */
-    fun parseImport(fileName: String, bytes: ByteArray, password: String): BillImporter.Result =
-        BillImporter.parse(fileName, bytes, password)
+     */    fun parseImport(
+        fileName: String,
+        bytes: ByteArray,
+        password: String,
+        keepZeroAmount: Boolean = prefs.keepZeroImports
+    ): BillImporter.Result =
+        BillImporter.parse(fileName, bytes, password, keepZeroAmount)
 
     /**
      * 把解析好的账单写进账本。

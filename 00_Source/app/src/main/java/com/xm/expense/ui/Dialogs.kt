@@ -21,6 +21,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.xm.expense.domain.Alerts
@@ -39,6 +45,7 @@ import com.xm.expense.domain.Category
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.DefaultCategories
 import com.xm.expense.domain.Money
+import com.xm.expense.domain.Pool
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Reports
@@ -135,6 +142,22 @@ fun AddBillDialog(
             editing?.needType ?: if (draft != null) NeedType.FLEX else NeedType.NEED
         )
     }
+    /**
+     * 这笔钱从哪个池扣。
+     *
+     * ⚠️ 这是 v0.7 新加的第三个维度：以前只有「刚需 / 弹性」两种口径，
+     * 而池是根据它推出来的（刚需→基础、弹性→弹性），于是**必扣池在记账界面根本选不到**。
+     * 房租、话费、还款只能记成弹性，把快乐预算吃掉一半，
+     * 用户看到的就是「弹性池算错了」——其实是没有入口。
+     *
+     * 现在池是独立选项，[needType] 只表示「这笔是不是非刚需消费」，
+     * 用于红色拦截和破防判定（必扣池两种都不触发）。
+     */
+    var pool by remember {
+        mutableStateOf(
+            editing?.pool ?: if (draft != null) Pool.FLEX else Pool.BASE
+        )
+    }
     var date by remember {
         mutableStateOf(
             (editing?.date?.takeIf { it.isNotBlank() }
@@ -157,6 +180,16 @@ fun AddBillDialog(
         categoryId = c.id
         // 分类只给默认值，用户可以逐笔改
         needType = c.defaultNeed
+        pool = if (c.defaultNeed == NeedType.NEED) Pool.BASE else Pool.FLEX
+    }
+
+    /** 三档池：必扣只可能是刚需，所以选必扣时把 needType 一并归位。 */
+    fun choosePool(next: Pool) {
+        pool = next
+        needType = if (next == Pool.FLEX) NeedType.FLEX else NeedType.NEED
+        error = ""
+        confirm = null
+        needFallbackConfirm = false
     }
 
     /** 切方向：收入和支出的分类集合不同，必须重选分类。 */
@@ -166,6 +199,12 @@ fun AddBillDialog(
             state.incomeCategories.firstOrNull()?.id ?: "i_other"
         } else {
             state.expenseCategories.firstOrNull()?.id ?: "c_meal"
+        }
+        // 切回支出时池也要归位：否则「收入 → 支出」会把上一次的必扣/弹性带过来，
+        // 而分类已经回到三餐，池和分类对不上是最容易让人算错账的状态
+        if (next == BillType.EXPENSE) {
+            pool = Pool.BASE
+            needType = NeedType.NEED
         }
         error = ""
         confirm = null
@@ -183,7 +222,8 @@ fun AddBillDialog(
                 date = date,
                 note = note,
                 tags = tags,
-                forceFromBase = forceFromBase
+                forceFromBase = forceFromBase,
+                pool = pool
             )
         }
         val captureId = draft?.captureId.orEmpty()
@@ -196,7 +236,8 @@ fun AddBillDialog(
                 note = note,
                 forceFromBase = forceFromBase,
                 type = type,
-                tags = tags
+                tags = tags,
+                pool = pool
             )
         } else {
             state.acceptCapture(
@@ -208,7 +249,8 @@ fun AddBillDialog(
                 note = note,
                 forceFromBase = forceFromBase,
                 type = type,
-                tags = tags
+                tags = tags,
+                pool = pool
             )
         }
     }
@@ -243,21 +285,43 @@ fun AddBillDialog(
             CategoryGrid(categoryList, categoryId, ::pickCategory)
 
             if (!isIncome) {
-                Text("刚需 / 弹性", style = LabelStyle, color = Palette.Muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("刚需 · 吃饭通勤", needType == NeedType.NEED, Palette.Base) {
-                        needType = NeedType.NEED
+                Text("从哪个池扣", style = LabelStyle, color = Palette.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ChoiceChip("必扣", pool == Pool.FIXED, Palette.Fixed) {
+                        choosePool(Pool.FIXED)
                     }
-                    ChoiceChip("弹性 · 网购聚餐", needType == NeedType.FLEX, Palette.Flex) {
-                        needType = NeedType.FLEX
+                    ChoiceChip("刚需", pool == Pool.BASE, Palette.Base) {
+                        choosePool(Pool.BASE)
+                    }
+                    ChoiceChip("弹性", pool == Pool.FLEX, Palette.Flex) {
+                        choosePool(Pool.FLEX)
                     }
                 }
                 Text(
-                    if (needType == NeedType.NEED) "从基础生存池扣，计入日均。"
-                    else "从弹性快乐池扣，不动吃饭的钱。",
+                    when (pool) {
+                        Pool.FIXED ->
+                            "房租、话费、还款这类确定要花的钱。从固定必扣池扣，" +
+                                "不占日均，也不影响弹性预算。"
+                        Pool.BASE ->
+                            "吃饭通勤这类刚需。从基础生存池扣，计入每日基准，是那条不能挪的红线。"
+                        Pool.FLEX ->
+                            "网购、聚餐、加餐。从弹性快乐池扣，不动吃饭的钱，花光就停。"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
+                // 必扣池余额：让用户在记账当下就知道「这一笔会不会把预留额度吃穿」
+                val fixed = state.snapshot?.fixed
+                if (pool == Pool.FIXED && fixed != null) {
+                    Text(
+                        if (fixed.remaining >= 0L)
+                            "必扣池还剩 ${Money.formatYuan(fixed.remaining)}（预留 ${Money.formatYuan(fixed.total)}）"
+                        else
+                            "⚠️ 必扣池已超 ${Money.formatYuan(-fixed.remaining)}，这笔属于计划外支出",
+                        style = LabelStyle,
+                        color = if (fixed.remaining >= 0L) Palette.Fixed else Palette.Red
+                    )
+                }
             } else {
                 Text(
                     "收入不进三池、不影响日均，只出现在流水、报表和日历里。" +
@@ -487,9 +551,25 @@ fun CategoryGrid(
 /** 单选片。 */
 @Composable
 fun ChoiceChip(label: String, selected: Boolean, color: Color, onClick: () -> Unit) {
+    // 选中不是瞬间换色：150ms 过渡让眼睛能跟上「我刚点的是这个」，
+    // 快速切换档位时也不会闪成一片
+    val bg by animateColorAsState(
+        targetValue = if (selected) color else Palette.Card,
+        animationSpec = tween(150),
+        label = "chipBg"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0.98f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "chipScale"
+    )
     Box(
         modifier = Modifier
-            .background(if (selected) color else Palette.Card, RoundedCornerShape(2.dp))
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .background(bg, RoundedCornerShape(2.dp))
             .border(1.dp, color, RoundedCornerShape(2.dp))
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -563,6 +643,16 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
     }
     /** 用户手动改过天数之后，就不再跟着起止日自动覆盖。 */
     var baseDaysTouched by remember { mutableStateOf(source != null) }
+    // 吃饭双档位：最低档按天、吃好档按天。吃好档留空 = 本账期不启用。
+    var mealLow by remember {
+        mutableStateOf(Money.toPlain(source?.floorDailyCents ?: 2500L))
+    }
+    var mealTarget by remember {
+        mutableStateOf(
+            (source?.mealTargetDailyCents ?: 0L)
+                .takeIf { it > 0L }?.let { Money.toPlain(it) } ?: ""
+        )
+    }
     var flex by remember {
         mutableStateOf(if (initialFlex > 0L) Money.toPlain(initialFlex) else "")
     }
@@ -715,8 +805,58 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
                 }
             }
 
-            // ---------- ② 基础生存池：每天 × 天数 ----------
-            Text("② 基础生存池 · 每天 × 天数", style = LabelStyle, color = Palette.Base)
+            // ---------- ② 吃饭双档位 ----------
+            // 从基础生存池里单独拎出来看两档价：最低档（能活）+ 吃好档（吃得好）。
+            // 只影响统计口径，不参与任何拦截——所以放在基础池下面，而不是另起一段规则。
+            Text("② 吃饭双档位（可留空）", style = LabelStyle, color = Palette.Base)
+            Text(
+                "给「吃饭」定两个价：最低档是能活的价钱，吃好档是正常吃好的目标。 " +
+                    "只在统计里当参照，不拦你花钱。",
+                style = LabelStyle, color = Palette.Muted
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = mealLow,
+                    onValueChange = { mealLow = it; error = "" },
+                    label = { Text("最低档 元/天") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = mealTarget,
+                    onValueChange = { mealTarget = it; error = "" },
+                    label = { Text("吃好档 元/天") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            run {
+                val lowCents = Money.parseYuan(mealLow) ?: 0L
+                val targetCents = Money.parseYuan(mealTarget) ?: 0L
+                val mealDays = if (totalDays > 0) totalDays else days
+                if (lowCents > 0L && mealDays > 0) {
+                    val lowTotal = lowCents * mealDays
+                    val targetTotal = targetCents * mealDays
+                    Text(
+                        if (targetCents > 0L)
+                            "最低 ${Money.formatYuan(lowCents)}/天 × $mealDays = ${Money.formatYuan(lowTotal)}" +
+                                " · 吃好 ${Money.formatYuan(targetCents)}/天 = ${Money.formatYuan(targetTotal)}" +
+                                "\n两档相差 ${Money.formatYuan((targetTotal - lowTotal).coerceAtLeast(0L))}，就是这期「吃好」的空间。"
+                        else "最低 ${Money.formatYuan(lowCents)}/天 × $mealDays = ${Money.formatYuan(lowTotal)}（没填吃好档，只显示最低档）",
+                        style = LabelStyle,
+                        color = Palette.Muted
+                    )
+                }
+                val baseDailyCents = Money.parseYuan(baseDaily) ?: 0L
+                if (lowCents > 0L && baseDailyCents > 0L && lowCents > baseDailyCents) {
+                    Text(
+                        "⚠️ 吃饭最低档比基础池日均可支配的 ${Money.formatYuan(baseDailyCents)} 还高，" +
+                            "基础池会天天超支。先把基础池每天加一点。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Red
+                    )
+                }
+            }
+
+            // ---------- ③ 基础生存池：每天 × 天数 ----------            Text("② 基础生存池 · 每天 × 天数", style = LabelStyle, color = Palette.Base)
             Text(
                 "吃饭、通勤。只有这一块算日均，是红线。",
                 style = LabelStyle, color = Palette.Muted
@@ -755,8 +895,8 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
                 }
             }
 
-            // ---------- ③ 弹性快乐池 ----------
-            Text("③ 弹性快乐池", style = LabelStyle, color = Palette.Flex)
+            // ---------- ④ 弹性快乐池 ----------
+            Text("④ 弹性快乐池", style = LabelStyle, color = Palette.Flex)
             Text(
                 "网购、聚餐、加餐。独立总额、不摊进日均，花光即停。",
                 style = LabelStyle, color = Palette.Muted
@@ -829,6 +969,8 @@ fun NewPeriodDialog(state: AppState, onDismiss: () -> Unit) {
                         incomeCents = incomeCents, fixedCents = fixedCents,
                         baseCents = baseCents, flexCents = flexCents,
                         fixedItems = items,
+                        floorDailyCents = (Money.parseYuan(mealLow) ?: 0L).takeIf { it > 0L } ?: 2500L,
+                        mealTargetDailyCents = Money.parseYuan(mealTarget) ?: 0L,
                         warnFlexRatio = warnRatio.toIntOrNull() ?: 70,
                         orangeStreakDays = orangeDays.toIntOrNull() ?: 2,
                         noteTemplate = noteTemplate.trim(),
@@ -908,11 +1050,13 @@ fun ImportDialog(
     var result by remember { mutableStateOf<BillImporter.Result?>(null) }
     var error by remember { mutableStateOf("") }
     var countInBudget by remember { mutableStateOf(false) }
+    /** 0 元流水：默认丢（保持旧行为），想拿它对账的人可以打开。 */
+    var keepZero by remember { mutableStateOf(state.keepZeroImports) }
 
     fun run() {
         error = ""
         try {
-            result = state.parseImport(fileName, bytes, password)
+            result = state.parseImport(fileName, bytes, password, keepZero)
             needPassword = false
         } catch (e: BillImporter.ImportException) {
             result = null
@@ -953,6 +1097,40 @@ fun ImportDialog(
             if (error.isNotBlank()) {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
             }
+
+            // 0 元流水开关：放在结果之前，改一下立刻重新解析，马上能看到差多少笔
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                        .background(
+                            if (keepZero) Palette.Ink else Palette.Card,
+                            RoundedCornerShape(2.dp)
+                        )
+                        .clickable {
+                            keepZero = !keepZero
+                            state.rememberKeepZeroImports(keepZero)
+                            run()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        if (keepZero) "☑" else "☐",
+                        color = if (keepZero) Palette.Paper else Palette.Ink
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "保留 0 元交易记录",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                "0 元行大多是「笔笔攒」「0 元试用」「优惠券抵扣」这类噪音，默认跳过。" +
+                    "要拿它们对账就打开——改了会立刻重新解析。",
+                style = LabelStyle, color = Palette.Muted
+            )
 
             result?.let { r ->
                 BrutalCard(borderColor = Palette.Base) {
@@ -1041,6 +1219,92 @@ fun ImportDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+    }
+}
+
+/** 改当前账期的吃饭双档位。 */
+@Composable
+fun MealPlanDialog(state: AppState, onDismiss: () -> Unit) {
+    val meal = state.meals ?: return
+    var low by remember { mutableStateOf(Money.toPlain(meal.plan.lowestDaily)) }
+    var target by remember {
+        mutableStateOf(
+            meal.plan.targetDaily.takeIf { it > 0L }?.let { Money.toPlain(it) } ?: ""
+        )
+    }
+    var error by remember { mutableStateOf("") }
+
+    DialogShell("吃饭双档位", onDismiss) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                "给「吃饭」定两个价：最低档是能活的价钱，吃好档是正常吃好的目标。 " +
+                    "两档只做统计对照：不参与日均、不触发任何拦截，" +
+                    "设成多少都不会让你多花或少花一分钱。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+            OutlinedTextField(
+                value = low,
+                onValueChange = { low = it; error = "" },
+                label = { Text("最低档 元/天") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = target,
+                onValueChange = { target = it; error = "" },
+                label = { Text("吃好档 元/天（留空 = 不启用）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            run {
+                val l = Money.parseYuan(low) ?: 0L
+                val t = Money.parseYuan(target) ?: 0L
+                val days = meal.plan.totalDays
+                if (l > 0L && days > 0) {
+                    Text(
+                        if (t > 0L)
+                            "${Money.formatYuan(l)}/天 × $days 天 = ${Money.formatYuan(l * days)}" +
+                                "　→　${Money.formatYuan(t)}/天 = ${Money.formatYuan(t * days)}"
+                        else "只按最低档 ${Money.formatYuan(l)}/天，共 ${Money.formatYuan(l * days)}",
+                        style = MoneySmall,
+                        color = Palette.Base
+                    )
+                }
+            }
+            Text(
+                "改完立刻按新档位重新对照，已经记过的账单不受影响。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+            if (error.isNotBlank()) {
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
+            }
+            PrimaryButton(
+                "保存",
+                onClick = {
+                    val l = Money.parseYuan(low)
+                    if (l == null || l <= 0L) {
+                        error = "最低档要填一个大于 0 的数"
+                        return@PrimaryButton
+                    }
+                    val t = if (target.isBlank()) 0L else {
+                        Money.parseYuan(target) ?: run {
+                            error = "吃好档格式不对，最多两位小数"
+                            return@PrimaryButton
+                        }
+                    }
+                    val err = state.updateMealPlan(l, t)
+                    if (err != null) error = err else onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

@@ -27,8 +27,9 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  5  periods 阈值/模板、bills 记账口径 10 列、accounts / repayments /
          *     category_rules / import_batches / documents 五张新表
          *  6  bills.tags（自定义标签，逗号分隔）
+         *  7  periods.meal_target_daily_cents（吃饭双档位的「吃好档」）
          */
-        const val DB_VERSION = 6
+        const val DB_VERSION = 7
     }
 
     /**
@@ -54,6 +55,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 base_cents integer NOT NULL,
                 flex_cents integer NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                meal_target_daily_cents integer DEFAULT 0 NOT NULL,
                 warn_flex_ratio integer DEFAULT 70 NOT NULL,
                 orange_streak_days integer DEFAULT 2 NOT NULL,
                 note_template text DEFAULT '' NOT NULL,
@@ -167,6 +169,20 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 4) addV4Columns(db)
         if (oldVersion < 5) addV5(db)
         if (oldVersion < 6) addV6(db)
+        if (oldVersion < 7) addV7(db)
+    }
+
+    /**
+     * v7：账期加「吃饭吃好档」。
+     *
+     * 默认 0 = 未设置，等于这个功能在老账期上不存在——不猜一个目标价塞给用户，
+     * 因为「吃得好的目标价」因人因城市差异太大，猜错就是给错参照系。
+     */
+    private fun addV7(db: SQLiteDatabase) {
+        if (!hasColumn(db, "periods", "meal_target_daily_cents")) {
+            db.execSQL("ALTER TABLE periods ADD COLUMN meal_target_daily_cents integer DEFAULT 0 NOT NULL")
+        }
+        seedDocuments(db)
     }
 
     /**
@@ -460,6 +476,40 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         val now = System.currentTimeMillis()
 
         // 新版本公告排在旧的前面：用户点开公告区，先看到「这次改了什么」
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.7', -2, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.7-announce",
+                "v0.7 更新公告",
+                """
+                # v0.7 更新公告
+                > 更新日期：2026-12-07
+
+                ## 修了一个真 bug
+                - 记账时终于能选「必扣池」了。之前池是从刚需/弹性推出来的，必扣池在界面上根本不存在，
+                  房租话费只能记成弹性，把快乐预算吃掉一半
+
+                ## 新增
+                - **吃饭双档位**：在账期里定「最低档」和「吃好档」，首页一眼看出这期吃得省还是超
+                - **批量修改**：流水页点「选择」，多选后能批量改分类/池/标签/备注。
+                  执行前要手抄一串随机数字，防手滑
+                - **桌面小组件**：今日可用 + 刚需余额 + 弹性余额，账本一变组件就跟着变
+                - **小米超级岛**：澎湃 OS 上核对提醒会以焦点通知/超级岛出现
+                - **0 元流水开关**：导入时可以选是否保留 0 元记录，默认跳过
+
+                ## 说明
+                - 吃饭两档只做统计对照，**不参与日均、不触发任何拦截**
+                - 批量修改不提供改金额和日期：一次改几十笔的金额，出事时没法逐笔核对
+                - 超级岛需要系统支持，别的机型完全没影响，提醒照样弹
+                - 本周 / 本账期的小组件视图只占了位置，统计口径还没定，不做假数据
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

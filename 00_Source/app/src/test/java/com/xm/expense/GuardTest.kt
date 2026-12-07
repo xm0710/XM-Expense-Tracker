@@ -409,4 +409,79 @@ class GuardTest {
         // 归一化只允许有一个入口，散落在 UI 层就会写进三种写法
         assertTrue("标签归一化必须走 Tags", repo.contains("Tags.normalize"))
     }
+
+    // ---------------- v0.7：必扣池入口 / 双档位 / 批量修改 / 小组件 / 超级岛 ----------------
+
+    @Test
+    fun `记账弹窗必须能选必扣池`() {
+        // v0.6 及以前的真实 bug：池是从「刚需/弹性」推出来的，必扣池在界面上根本不存在，
+        // 房租话费只能记成弹性，把快乐预算吃掉一半。这条守卫就是钉住「入口必须存在」。
+        val dialogs = src("ui/Dialogs.kt")
+        assertTrue("记账弹窗必须有第三个池选项", dialogs.contains("Pool.FIXED"))
+        assertTrue("按钮文案必须写「必扣」，不能只留枚举值", dialogs.contains("\"必扣\""))
+        // 反过来：只靠 needType 推导池的老逻辑不许再出现在 addBill 的池计算里
+        val state = src("ui/AppState.kt")
+        assertTrue("addBill 必须接受显式 pool", state.contains("pool: Pool? = null"))
+        assertTrue("提交时要把 pool 传下去", state.contains("val resolved = pool ?:"))
+    }
+
+    @Test
+    fun `DB_VERSION 7 必须有对应的升级分支`() {
+        val db = src("data/Database.kt")
+        assertTrue("版本号必须是 7", db.contains("const val DB_VERSION = 7"))
+        assertTrue("缺 oldVersion < 7 分支，老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
+    }
+
+    @Test
+    fun `批量修改必须过手抄随机数`() {
+        // 一次动几十条账，靠「再点一次确认」拦不住手滑。校验必须在执行前，
+        // 而且必须比对用户输入，不能只是「弹过窗就算确认」。
+        val bulk = src("ui/BulkEdit.kt")
+        assertTrue("必须调用 ConfirmCode.matches", bulk.contains("ConfirmCode.matches(typed, code)"))
+        // 执行发生在「校验通过」的分支里：先比对，再进 if
+        assertTrue(
+            "必须先校验再执行",
+            bulk.indexOf("ConfirmCode.matches") < bulk.indexOf("if (applyNow() ==")
+        )
+        assertTrue("码必须是本地生成的", bulk.contains("ConfirmCode.generate()"))
+    }
+
+    @Test
+    fun `零元流水默认不保留`() {
+        // 默认保留会让导入结果瞬间变成一堆 0 元噪音；但必须留开关给要对账的人。
+        val prefs = src("data/Prefs.kt")
+        assertTrue(
+            "默认值必须是 false",
+            prefs.contains("""sp.getBoolean("keep_zero_imports", false)""")
+        )
+        val imp = src("data/Import.kt")
+        assertTrue("解析必须能被开关影响", imp.contains("keepZeroAmount"))
+        assertTrue("0 元行要真的被跳过", imp.contains("cents == 0L && !keepZeroAmount"))
+    }
+
+    @Test
+    fun `桌面组件不许导出也没法被外部拉起`() {
+        val m = manifest()
+        val start = m.indexOf("DailyWidgetProvider")
+        assertTrue("组件必须注册", start > 0)
+        val block = m.substring(maxOf(0, start - 120), minOf(m.length, start + 520))
+        assertTrue("组件接收器必须 exported=false", block.contains("""android:exported="false""""))
+        assertTrue("必须声明 provider meta-data", block.contains("android.appwidget.provider"))
+    }
+
+    @Test
+    fun `聚焦通知不许把提醒静默丢掉`() {
+        // filterWhenNoPermission=true 时，没开焦点权限的用户会彻底收不到提醒——
+        // 那比「没有岛」严重得多。这条守的是「失败也只能降级」。
+        val f = src("util/FocusNotification.kt")
+        assertTrue("键名必须是 miui.focus.param", f.contains("\"miui.focus.param\""))
+        assertTrue(
+            "必须显式写 false",
+            f.contains("""put("filterWhenNoPermission", false)""")
+        )
+        // 调用侧必须包在容错里，且要在通知已 build 之后才挂参数
+        val reminder = src("util/CheckReminder.kt")
+        assertTrue("提醒必须挂岛参数", reminder.contains("FocusNotification.attach"))
+        assertTrue("attach 必须在 build() 之后", reminder.indexOf("FocusNotification.attach") > reminder.indexOf(".build()"))
+    }
 }

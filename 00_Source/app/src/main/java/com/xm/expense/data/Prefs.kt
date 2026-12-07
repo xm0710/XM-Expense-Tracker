@@ -113,6 +113,27 @@ class Prefs(context: Context) {
         get() = sp.getLong("remind_last_at", 0L)
         set(value) = sp.edit().putLong("remind_last_at", value).apply()
 
+    /**
+     * 导入账单时保留 0 元流水。默认 **关闭**（保持 v0.6 及以前的行为）。
+     *
+     * 0 元行大多是「笔笔攒」「0 元试用」「优惠券抵扣」之类的记账噪音，
+     * 默认保留会让导入结果看起来很脏；但有人确实要拿 0 元行对账，
+     * 所以开关放在导入弹窗里，而不是写死。
+     */
+    var keepZeroImports: Boolean
+        get() = sp.getBoolean("keep_zero_imports", false)
+        set(value) = sp.edit().putBoolean("keep_zero_imports", value).apply()
+
+    /**
+     * 小米超级岛（焦点通知）适配开关。默认开。
+     *
+     * 开的基础是「失败自动降级」：焦点参数写不进去、机型不认、系统版本不对，
+     * 都只是回到普通通知，不会出现「通知彻底没了」这种更糟的结果。
+     */
+    var islandEnabled: Boolean
+        get() = sp.getBoolean("island_enabled", true)
+        set(value) = sp.edit().putBoolean("island_enabled", value).apply()
+
     // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
 
     var pendingTag: String

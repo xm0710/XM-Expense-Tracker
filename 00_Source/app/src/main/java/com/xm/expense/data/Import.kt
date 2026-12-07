@@ -59,7 +59,13 @@ object BillImporter {
 
     // ======================= 入口 =======================
 
-    fun parse(fileName: String, bytes: ByteArray, password: String = ""): Result {
+    fun parse(
+        fileName: String,
+        bytes: ByteArray,
+        password: String = "",
+        /** true = 保留金额为 0 的流水（默认丢弃，保持 v0.6 及以前的行为）。 */
+        keepZeroAmount: Boolean = false
+    ): Result {
         if (bytes.isEmpty()) throw ImportException("文件是空的")
 
         val (kind, payload) = unwrap(fileName, bytes, password)
@@ -68,7 +74,7 @@ object BillImporter {
             "csv" -> Csv.parse(decodeText(payload))
             else -> throw ImportException("认不出这个文件格式：$kind")
         }
-        return fromTable(table, kind)
+        return fromTable(table, kind, keepZeroAmount)
     }
 
     /**
@@ -147,7 +153,11 @@ object BillImporter {
 
     // ======================= 表格 → 账单 =======================
 
-    private fun fromTable(table: List<List<String>>, kind: String): Result {
+    private fun fromTable(
+        table: List<List<String>>,
+        kind: String,
+        keepZeroAmount: Boolean = false
+    ): Result {
         if (table.isEmpty()) throw ImportException("表格里没有内容")
 
         val headerIdx = table.indexOfFirst { row -> scoreHeader(row) >= 2 }
@@ -196,8 +206,13 @@ object BillImporter {
             }
 
             val cents = parseAmountCents(amountText)
-            if (cents == null || cents <= 0L) {
-                // 金额 0 的行（钱迹里大量存在）没有记账意义，直接跳过
+            if (cents == null || cents < 0L) {
+                skipped++
+                continue
+            }
+            if (cents == 0L && !keepZeroAmount) {
+                // 金额 0 的行（钱迹里大量存在）默认没有记账意义，直接跳过；
+                // 想拿它对账的用户可以在导入弹窗里打开「保留 0 元流水」
                 skipped++
                 continue
             }

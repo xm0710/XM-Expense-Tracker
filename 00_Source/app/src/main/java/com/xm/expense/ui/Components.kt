@@ -1,8 +1,14 @@
 package com.xm.expense.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.Alerts
@@ -61,6 +70,15 @@ fun Tag(text: String, color: Color = Palette.Ink) {
 /** 进度条：粗、实心、无圆角，和卡片边框同一套语言。 */
 @Composable
 fun Bar(ratio: Double, color: Color, modifier: Modifier = Modifier) {
+    // 记下一笔账之后进度条是「跳」过去的，眼睛跟不上；补 260ms 过渡，
+    // 用户才看得出「这一笔把它推到了哪」。颜色也一起渐变（池子告急会变红）。
+    val target = ratio.coerceIn(0.0, 1.0).toFloat()
+    val animatedRatio by animateFloatAsState(
+        targetValue = target,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 260),
+        label = "barRatio"
+    )
+    val animatedColor by animateColorAsState(targetValue = color, label = "barColor")
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -70,9 +88,9 @@ fun Bar(ratio: Double, color: Color, modifier: Modifier = Modifier) {
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(ratio.coerceIn(0.0, 1.0).toFloat())
+                .fillMaxWidth(animatedRatio)
                 .height(10.dp)
-                .background(color)
+                .background(animatedColor)
         )
     }
 }
@@ -211,6 +229,13 @@ fun EmptyHint(title: String, body: String, actionLabel: String? = null, onAction
 }
 
 /** 主按钮：实心墨色，粗边框。 */
+/**
+ * 主按钮。
+ *
+ * 微动效约定（全应用同一套）：**按下缩到 96%、松手弹回**，用 spring 而不是线性动画。
+ * 目的不是好看，是「我这一下点到了」——触摸屏上没有物理反馈，
+ * 按钮如果只换颜色，快速连点时用户根本不知道自己点中没点中。
+ */
 @Composable
 fun PrimaryButton(
     label: String,
@@ -218,10 +243,29 @@ fun PrimaryButton(
     enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+        label = "primaryPress"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (enabled) Palette.Ink else Palette.Muted,
+        label = "primaryBg"
+    )
     Box(
         modifier = modifier
-            .background(if (enabled) Palette.Ink else Palette.Muted, RoundedCornerShape(4.dp))
-            .clickable(enabled = enabled) { onClick() }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .background(bg, RoundedCornerShape(4.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled
+            ) { onClick() }
             .padding(horizontal = 18.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -229,7 +273,7 @@ fun PrimaryButton(
     }
 }
 
-/** 次按钮：空心描边。 */
+/** 次按钮：空心描边。按下反馈同上，只是底色从透明到浅色。 */
 @Composable
 fun GhostButton(
     label: String,
@@ -237,10 +281,25 @@ fun GhostButton(
     enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+        label = "ghostPress"
+    )
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .border(2.dp, if (enabled) Palette.Ink else Palette.Muted, RoundedCornerShape(4.dp))
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled
+            ) { onClick() }
             .padding(horizontal = 18.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {

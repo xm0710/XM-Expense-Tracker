@@ -29,4 +29,22 @@
     <string name="remind_title">有 %1$d 笔待核对</string>
     <string name="remind_text_plain">捕获到的支付还没确认，点一下核对</string>
     <string name="remind_text_detail">%1$s 等 %2$d 笔，点一下核对</string>
+
+    <!-- 桌面小组件 · 每日视图 -->
+    <string name="widget_daily_desc">今天还能花多少：今日可用、刚需余额、弹性余额</string>
+    <string name="widget_daily_label">XM记账 · 今日</string>
+    <string name="widget_days_left">剩 %1$d 天</string>
+    <string name="widget_base_left">刚需 %1$s</string>
+    <string name="widget_flex_left">弹性 %1$s</string>
+    <string name="widget_daily_foot">每日基准 %1$s · 本周视图开发中</string>
+    <string name="widget_no_period">还没有账期</string>
+    <string name="widget_no_period_hint">打开 XM记账建一个账期</string>
+    <string name="widget_add_title">添加到桌面</string>
+    <string name="widget_add_body">长按桌面 → 小组件 → 找到「XM记账 · 今日」。点下面的按钮可以直接拉起系统的放置确认。</string>
+    <string name="widget_add_action">放到桌面</string>
+    <string name="widget_add_unsupported">这个桌面不支持一键添加，请按上面的步骤手动加。</string>
+
+    <!-- 小米超级岛 / 焦点通知 -->
+    <string name="island_title">小米超级岛适配</string>
+    <string name="island_body">在澎湃 OS 上，核对提醒会以「焦点通知 / 超级岛」出现，别的机型没有影响。</string>
 </resources>

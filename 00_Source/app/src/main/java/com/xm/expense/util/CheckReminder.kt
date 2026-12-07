@@ -182,6 +182,16 @@ object CheckReminder {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
+        // 澎湃 OS 上顺手上个岛；不支持的机型这里什么都不做，通知照旧
+        if (Prefs(context).islandEnabled) {
+            FocusNotification.attach(
+                context,
+                notification,
+                title = context.getString(R.string.remind_title, count),
+                content = text,
+                ticker = context.getString(R.string.remind_title, count)
+            )
+        }
         runCatching { nm.notify(NOTIFY_ID, notification) }
     }
 }

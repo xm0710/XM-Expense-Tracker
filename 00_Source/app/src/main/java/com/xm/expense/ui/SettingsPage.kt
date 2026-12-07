@@ -129,6 +129,9 @@ fun SettingsPage(
             // ---------- 每日核对提醒 ----------
             ReminderPanel(state = state, onMessage = onMessage)
 
+            // ---------- 桌面小组件 / 超级岛 ----------
+            WidgetPanel(state = state, onMessage = onMessage)
+
             // ---------- 数据 ----------
             BrutalCard {
                 Text("离线导出 / 导入", style = LabelStyle, color = Palette.Muted)

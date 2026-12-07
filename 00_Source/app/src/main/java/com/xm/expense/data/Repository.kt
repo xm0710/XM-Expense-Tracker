@@ -47,6 +47,7 @@ class Repository(context: Context) {
         baseCents: Long,
         flexCents: Long,
         floorDailyCents: Long,
+        mealTargetDailyCents: Long = 0L,
         warnFlexRatio: Int = 70,
         orangeStreakDays: Int = 2,
         noteTemplate: String = "",
@@ -62,6 +63,7 @@ class Repository(context: Context) {
             baseCents = baseCents,
             flexCents = flexCents,
             floorDailyCents = floorDailyCents,
+            mealTargetDailyCents = mealTargetDailyCents,
             warnFlexRatio = warnFlexRatio,
             orangeStreakDays = orangeStreakDays,
             noteTemplate = noteTemplate,
@@ -111,6 +113,7 @@ class Repository(context: Context) {
         put("base_cents", p.baseCents)
         put("flex_cents", p.flexCents)
         put("floor_daily_cents", p.floorDailyCents)
+        put("meal_target_daily_cents", p.mealTargetDailyCents)
         put("warn_flex_ratio", p.warnFlexRatio)
         put("orange_streak_days", p.orangeStreakDays)
         put("note_template", p.noteTemplate)
@@ -135,6 +138,8 @@ class Repository(context: Context) {
         baseCents = c.long("base_cents"),
         flexCents = c.long("flex_cents"),
         floorDailyCents = c.long("floor_daily_cents", 2500L).coerceAtLeast(1L),
+        // 0 = 未启用；不 coerceAtLeast(1)，否则「没设」会变成「1 分/天」
+        mealTargetDailyCents = c.long("meal_target_daily_cents", 0L).coerceAtLeast(0L),
         warnFlexRatio = c.int("warn_flex_ratio", 70).coerceIn(1, 100),
         orangeStreakDays = c.int("orange_streak_days", 2).coerceAtLeast(1),
         noteTemplate = c.str("note_template"),
