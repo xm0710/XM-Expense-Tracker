@@ -1,5 +1,6 @@
 package com.xm.expense
 
+import com.xm.expense.domain.UpdateChecker
 import com.xm.expense.util.UpdateDownloader
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -175,5 +176,33 @@ class UpdateCheckTest {
     fun `未知异常也给得出人话`() {
         val msg = UpdateDownloader.describeFailure(IllegalStateException("???"))
         assertTrue(msg.contains("检查更新失败"))
+    }
+
+    // ---------- 真实发布响应 ----------
+
+    /**
+     * 用 CI 实际产出的响应形状跑一遍。
+     *
+     * 守两件事：
+     *  ① 本机 0.5 能识别出 v0.5.1（版本比较不能失灵）；
+     *  ② 发布工作流把 SHA-256 写在 HTML 注释里，App 端必须仍能取到——
+     *     取不到就成了「sha 为空 → 跳过校验」，等于下载了什么就装什么。
+     */
+    @Test
+    fun `真实发布响应能被解析出更新与校验值`() {
+        val body = "# v0.5.1 变更说明\\n\\n修复：检查更新把网络失败说成已是最新。\\n\\n## 一、修复\\n\\n说明文字。"
+        val json = """[{"tag_name":"v0.5.1","prerelease":false,"draft":false,""" +
+            """"body":"$body\\n\\n<!-- APK SHA-256: de32668dba19d511e44ec9bdb89072d83b44dcd559bc10fc9dd553de4e01db37 -->\\n",""" +
+            """"assets":[{"name":"app-release-v0.5.1.apk","size":11170516,""" +
+            """"browser_download_url":"https://github.com/xm0710/XM-Expense-Tracker/releases/download/v0.5.1/app-release-v0.5.1.apk"}]}]"""
+
+        val r = UpdateChecker.pickBest(json) ?: error("真实响应必须能被解析出来")
+        assertEquals("v0.5.1", r.tagName)
+        assertTrue("本机 0.5 必须能识别 v0.5.1", UpdateChecker.isUpdateAvailable(r, 5, "0.5"))
+        assertEquals(
+            "de32668dba19d511e44ec9bdb89072d83b44dcd559bc10fc9dd553de4e01db37",
+            r.sha
+        )
+        assertTrue("下载地址要指向 apk", r.apkUrl.endsWith(".apk"))
     }
 }
