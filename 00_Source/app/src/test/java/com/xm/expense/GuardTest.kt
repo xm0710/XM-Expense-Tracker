@@ -510,6 +510,54 @@ class GuardTest {
     }
 
     @Test
+    fun `页面返回走返回栈不允许直接跳主页回桌面`() {
+        // v0.12 修 retour bug：之前没有 BackHandler，系统返回键直接 finish Activity，
+        // 从报表/日历/公告「返回」变成回桌面。守卫约定：
+        //  1. 必须注册 BackHandler；
+        //  2. 维护返回栈（mutableStateListOf<AppPage>）；
+        //  3. 所有二级页的 onBack 都走 popBack()，不许再写 `page = AppPage.Main`。
+        val main = src("ui/MainActivity.kt")
+        assertTrue("必须注册系统返回处理器", main.contains("BackHandler"))
+        assertTrue("必须维护页面返回栈", main.contains("mutableStateListOf<AppPage>"))
+        assertTrue("必须有出栈函数", main.contains("fun popBack()"))
+        assertTrue("onBack 必须走出栈", main.contains("onBack = { popBack() }"))
+        // 除了 popToMain() 内部那一处，页面主体里不许再有 `page = AppPage.Main`
+        // 这种绕过栈的写法（两处分别出现在 navigate/popToMain 中，属于合法实现）。
+        val directAssigns = Regex("page = AppPage\\.Main").findAll(main).count()
+        assertTrue(
+            "绕过返回栈直接 page = Main 的写法最多只能剩 popToMain 内的 1 处，实际 $directAssigns",
+            directAssigns <= 1
+        )
+    }
+
+    @Test
+    fun `收支岛与核对岛的默认开关都必须是开的`() {
+        // 两道开关任一默认关都会让「收支/核对上岛」开箱即失效：
+        //  budgetIslandEnabled 默认关 → 收支压根不推通知；
+        //  islandEnabled 默认关 → 通知不挂岛参数。
+        // v0.12 起两者都必须默认开（用户可在设置页关）。
+        val prefs = src("data/Prefs.kt")
+        assertTrue(
+            "预算提醒上岛必须默认开",
+            prefs.contains("getBoolean(\"budget_island_enabled\", true)")
+        )
+        assertTrue(
+            "超级岛适配必须默认开",
+            prefs.contains("getBoolean(\"island_enabled\", true)")
+        )
+    }
+
+    @Test
+    fun `记账岛与核对岛的岛参数必须填真实内容`() {
+        // 空对象区域 + baseInfo.type=2 导致上版收支/核对都拉不起岛。
+        // 这里守的是 FocusNotification 的实现约定，FocusNotificationTest 守参数值本身。
+        val f = src("util/FocusNotification.kt")
+        assertTrue("大岛必须构造 textInfo", f.contains("\"textInfo\""))
+        assertTrue("attach 不许再用 isSupported 当门禁把自己挡掉",
+            !f.substring(f.indexOf("fun attach(")).contains("if (!isSupported(context)) return false"))
+    }
+
+    @Test
     fun `聚焦通知不许把提醒静默丢掉`() {
         // filterWhenNoPermission=true 时，没开焦点权限的用户会彻底收不到提醒——
         // 那比「没有岛」严重得多。这条守的是「失败也只能降级」。

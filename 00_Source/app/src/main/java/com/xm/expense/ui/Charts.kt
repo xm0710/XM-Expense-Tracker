@@ -1,5 +1,9 @@
 package com.xm.expense.ui
 
+import android.provider.Settings
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -25,10 +31,51 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.Reports
 import kotlin.math.max
+
+/**
+ * 图表进入动效的进度 0→1。
+ *
+ * 借鉴 Apple「动画从当前值开始、用弹簧而非定时曲线」的做法：用 Animatable 从 0
+ * 弹到 1，数据变化时（换账期/换筛选）通过 replayKey 重新播放，用户切口径能立刻
+ * 看到曲线/扇区「长出来」的过程，而不是硬切。
+ *
+ * reduced-motion：系统把动画时长缩放设为 0 时直接给 1，不播动画——保留信息、
+ * 去掉动效，符合无障碍约定。
+ */
+@Composable
+private fun rememberEnterProgress(replayKey: Any): Float {
+    val context = LocalContext.current
+    val reducedMotion = remember {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    val anim = remember { Animatable(0f) }
+    LaunchedEffect(replayKey) {
+        anim.snapTo(0f)
+        if (reducedMotion) {
+            anim.snapTo(1f)
+        } else {
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+    return anim.value
+}
 
 /**
  * 每日 / 每月统计折线图。
@@ -38,6 +85,8 @@ import kotlin.math.max
  *
  * 画的是**支出**。收入单独放在总览卡片里——两个量级不同的序列叠在一张图上，
  * 小的那个会被压成一条贴底的直线，看不出任何信息。
+ *
+ * 进入时折线从左到右逐段生长（spring 驱动），峰值圆点随进度出现。
  */
 @Composable
 fun LineChart(
@@ -51,6 +100,8 @@ fun LineChart(
     }
     val maxValue = points.maxOf { it.expense }
     val peakIndex = points.indexOfFirst { it.expense == maxValue }
+    val replayKey = "${points.size}|${points.first().label}|${points.last().label}|${points.sumOf { it.expense }}"
+    val progress = rememberEnterProgress(replayKey)
 
     Column(modifier = modifier.fillMaxWidth()) {
         Canvas(
@@ -76,19 +127,30 @@ fun LineChart(
             val stepX = if (points.size > 1) w / (points.size - 1) else w
             fun yOf(v: Long): Float = padTop + usable - (v.toFloat() / maxValue.toFloat()) * usable
 
+            val coords = points.mapIndexed { i, p -> i * stepX to yOf(p.expense) }
+
+            // 只画到进度覆盖的那一段，末段按小数插值 → 折线连续地「长出来」
+            val segFloat = progress * (coords.size - 1)
+            val fullSegs = segFloat.toInt().coerceIn(0, coords.size - 1)
             val path = Path()
-            points.forEachIndexed { i, p ->
-                val x = i * stepX
-                val y = yOf(p.expense)
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            path.moveTo(coords[0].first, coords[0].second)
+            for (i in 1..fullSegs) {
+                path.lineTo(coords[i].first, coords[i].second)
+            }
+            if (fullSegs < coords.size - 1) {
+                val frac = segFloat - fullSegs
+                val a = coords[fullSegs]
+                val b = coords[fullSegs + 1]
+                path.lineTo(
+                    a.first + (b.first - a.first) * frac,
+                    a.second + (b.second - a.second) * frac
+                )
             }
             drawPath(path, color = color, style = Stroke(width = 2.5f))
 
-            // 只标峰值点：满屏圆点会盖住折线本身
-            if (peakIndex >= 0 && maxValue > 0L) {
-                val px = peakIndex * stepX
-                val py = yOf(maxValue)
-                drawCircle(color = Palette.Red, radius = 4f, center = Offset(px, py))
+            // 只标峰值点：满屏圆点会盖住折线本身；进度走到峰值才出现
+            if (peakIndex >= 0 && segFloat >= peakIndex) {
+                drawCircle(color = Palette.Red, radius = 4f, center = Offset(coords[peakIndex].first, coords[peakIndex].second))
             }
         }
 
@@ -120,7 +182,7 @@ fun LineChart(
     }
 }
 
-/** 分类占比饼图。颜色按金额降序循环取用，不与语义色撞。 */
+/** 分类占比饼图。颜色按金额降序循环取用，不与语义色撞。进入时各扇区依次展开。 */
 @Composable
 fun PieChart(
     stats: List<Reports.CategoryStat>,
@@ -135,6 +197,9 @@ fun PieChart(
         Text("这个区间还没有数据。", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
         return
     }
+
+    val replayKey = "${stats.size}|${stats.sumOf { it.amount }}|${stats.first().name}"
+    val progress = rememberEnterProgress(replayKey)
 
     val sliceColors = listOf(
         Palette.Ink,
@@ -156,17 +221,23 @@ fun PieChart(
             val inset = strokeWidth / 2f
             val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
             var startAngle = -90f
+            val n = stats.size
             stats.forEachIndexed { i, s ->
-                val sweep = (s.amount.toFloat() / total.toFloat()) * 360f
-                drawArc(
-                    color = sliceColors[i % sliceColors.size],
-                    startAngle = startAngle,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokeWidth)
-                )
+                val fullSweep = (s.amount.toFloat() / total.toFloat()) * 360f
+                // 错峰展开：第 i 片在进度越过 i/(n+1) 后才开始长，相邻扇区始终相接
+                val local = ((progress * (n + 1)) - i).coerceIn(0f, 1f)
+                val sweep = fullSweep * local
+                if (sweep > 0f) {
+                    drawArc(
+                        color = sliceColors[i % sliceColors.size],
+                        startAngle = startAngle,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth)
+                    )
+                }
                 startAngle += sweep
             }
         }

@@ -259,6 +259,42 @@ class ReportsTest {
         assertEquals("2026-12", Dates.yearMonthOf("2026-12-06"))
         assertEquals("2026", Dates.yearOf("2026-12-06"))
     }
+
+    private fun periodOf(start: String, end: String) = Period(
+        id = "p", name = "账期", startDate = start, endDate = end, incomeCents = 0L
+    )
+
+    @Test
+    fun `账期跨两个月展开成两张月历`() {
+        // 用户现场：11-20 ~ 12-19 的账期，日历要能滚着看到 11 月和 12 月
+        assertEquals(
+            listOf("2026-11", "2026-12"),
+            Reports.monthsOfPeriod(periodOf("2026-11-20", "2026-12-19"))
+        )
+    }
+
+    @Test
+    fun `账期在同一月只展开一张月历`() {
+        assertEquals(
+            listOf("2026-12"),
+            Reports.monthsOfPeriod(periodOf("2026-12-01", "2026-12-31"))
+        )
+    }
+
+    @Test
+    fun `账期跨年逐月展开`() {
+        assertEquals(
+            listOf("2025-12", "2026-01", "2026-02"),
+            Reports.monthsOfPeriod(periodOf("2025-12-15", "2026-02-14"))
+        )
+    }
+
+    @Test
+    fun `起止倒挂或空日期不抛异常`() {
+        assertEquals(listOf("2026-12"), Reports.monthsOfPeriod(periodOf("2026-12-30", "2026-12-01")))
+        // 坏数据走降级：返回空列表而不是抛异常（启动路径零容忍铁律）
+        assertTrue(Reports.monthsOfPeriod(periodOf("", "2026-12-01")).isEmpty())
+    }
 }
 
 class IncomeBillTest {

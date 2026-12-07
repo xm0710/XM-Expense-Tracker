@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -162,8 +164,13 @@ fun AppRoot(
     /**
      * 二级页面。抽屉里的「我的账本」「设置·关于」「公告」，以及首页顶栏的
      * 报表/日历，都走这里。不引入 Navigation 组件——目的地数量还没到需要它的程度。
+     *
+     * v0.12 起维护一条真实返回栈：page 只是栈顶的镜像，跳出页面一律走
+     * navigate/popToMain，系统返回键也走同一条路。之前没有栈、也没有 BackHandler，
+     * 按返回键直接 finish 掉 Activity → 从报表/日历/公告「返回桌面」。
      */
     var page by remember { mutableStateOf<AppPage>(AppPage.Main) }
+    val backStack = remember { mutableStateListOf<AppPage>(AppPage.Main) }
     var showAddBill by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<BillDraft?>(null) }
     /** 非空 = 正在修改这笔已记下的账单。 */
@@ -177,13 +184,35 @@ fun AppRoot(
     var updatePrompt by remember { mutableStateOf<UpdateChecker.Release?>(null) }
     var toast by remember { mutableStateOf("") }
 
+    // ---- 统一导航：所有跳页都过这里，栈和 page 永远同步 ----
+    fun navigate(target: AppPage) {
+        if (target == page) return
+        backStack.add(target)
+        page = target
+    }
+
+    /** 返回上一级。已在栈顶（首页）时返回 false，交给调用方决定是否退出。 */
+    fun popBack(): Boolean {
+        if (backStack.size <= 1) return false
+        backStack.removeAt(backStack.lastIndex)
+        page = backStack.last()
+        return true
+    }
+
+    /** 回主页：清掉整条子页栈（底部导航切换 / 从通知进来）。 */
+    fun popToMain() {
+        backStack.clear()
+        backStack.add(AppPage.Main)
+        page = AppPage.Main
+    }
+
     // 回到前台：从系统设置授权回来、后台捕获到新通知，都要能看到最新状态
     LaunchedEffect(tick) { state.refresh() }
 
     // 从提醒通知点进来：直接落到底部导航的「待核对」
     LaunchedEffect(openCaptures) {
         if (!openCaptures) return@LaunchedEffect
-        page = AppPage.Main
+        popToMain()
         showPeriodSummary = false
         tab = 2
         wantCaptures.value = false
@@ -272,6 +301,31 @@ fun AppRoot(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
 
+    /**
+     * 系统返回键：先把最上层的弹窗/抽屉/编辑态收掉，再退页面栈。
+     * Compose 的 Dialog 自带返回拦截（onDismissRequest），这里兜住页面层；
+     * 到首页再按一次才 finish，避免误触把用户弹回桌面。
+     */
+    val activity = context as? android.app.Activity
+    BackHandler {
+        when {
+            showAddBill -> showAddBill = false
+            draft != null -> draft = null
+            editingBill != null -> editingBill = null
+            showNewPeriod -> showNewPeriod = false
+            showEditPeriod -> showEditPeriod = false
+            showAddIntent -> showAddIntent = false
+            showClearConfirm -> showClearConfirm = false
+            showMealFloor -> showMealFloor = false
+            updatePrompt != null -> updatePrompt = null
+            importFile != null -> importFile = null
+            showPeriodSummary -> showPeriodSummary = false
+            drawerState.isOpen -> drawerScope.launch { drawerState.close() }
+            popBack() -> Unit
+            else -> activity?.finish()
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -283,11 +337,13 @@ fun AppRoot(
                 SettingsDrawer(
                     unreadAnnouncements = state.unreadAnnouncements,
                     onOpenLedger = {
-                        page = AppPage.Ledger
+                        popToMain()
+                        navigate(AppPage.Ledger)
                         drawerScope.launch { drawerState.close() }
                     },
                     onOpenSettings = {
-                        page = AppPage.Settings
+                        popToMain()
+                        navigate(AppPage.Settings)
                         drawerScope.launch { drawerState.close() }
                     }
                 )
@@ -322,11 +378,11 @@ fun AppRoot(
                 when (current) {
                     is AppPage.Ledger -> LedgerPage(
                         state = state,
-                        onBack = { page = AppPage.Main },
+                        onBack = { popBack() },
                         onNewPeriod = { showNewPeriod = true },
                         onEditPeriod = { showEditPeriod = true },
                         onOpenPeriodSummary = {
-                            page = AppPage.Main
+                            popToMain()
                             showPeriodSummary = true
                         }
                     )
@@ -335,7 +391,7 @@ fun AppRoot(
                         state = state,
                         localVersion = localVersion,
                         localCode = localCode,
-                        onBack = { page = AppPage.Main },
+                        onBack = { popBack() },
                         onExportJson = {
                             pendingExport = "json"
                             exportLauncher.launch("xm-expense-backup.json")
@@ -361,7 +417,7 @@ fun AppRoot(
                             exportLauncher.launch("xm-expense-bugreport.txt")
                         },
                         onClearAll = { showClearConfirm = true },
-                        onOpenDoc = { page = AppPage.Doc(it) },
+                        onOpenDoc = { navigate(AppPage.Doc(it)) },
                         onUpdatePrompt = { updatePrompt = it },
                         onMessage = { toast = it }
                     )
@@ -376,14 +432,14 @@ fun AppRoot(
                                     title = "这篇内容不在了",
                                     body = "可能被清理或与当前版本不匹配。",
                                     actionLabel = "返回设置",
-                                    onAction = { page = AppPage.Settings }
+                                    onAction = { popBack() }
                                 )
                             }
                         } else {
                             MarkdownPage(
                                 title = doc.title,
                                 bodyMd = doc.bodyMd,
-                                onBack = { page = AppPage.Settings },
+                                onBack = { popBack() },
                                 onOpenLink = { url -> openExternalUrl(context, url) }
                             )
                         }
@@ -398,8 +454,8 @@ fun AppRoot(
                                 onAddBill = { showAddBill = true },
                                 onNewPeriod = { showNewPeriod = true },
                                 onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                                onOpenCalendar = { page = AppPage.Calendar },
-                                onOpenReport = { page = AppPage.Report },
+                                onOpenCalendar = { navigate(AppPage.Calendar) },
+                                onOpenReport = { navigate(AppPage.Report) },
                                 onOpenCaptures = { tab = 2 },
                                 onEditBill = { editingBill = it },
                                 onEditMealFloor = { showMealFloor = true }
@@ -427,7 +483,7 @@ fun AppRoot(
                                         tags = c.source
                                     )
                                 },
-                                onOpenSettings = { page = AppPage.Settings },
+                                onOpenSettings = { navigate(AppPage.Settings) },
                                 onMessage = { toast = it },
                                 onEditBill = { editingBill = it }
                             )
@@ -436,13 +492,13 @@ fun AppRoot(
 
                     AppPage.Report -> ReportScreen(
                         state = state,
-                        onBack = { page = AppPage.Main },
+                        onBack = { popBack() },
                         onAddBill = { showAddBill = true }
                     )
 
                     AppPage.Calendar -> CalendarScreen(
                         state = state,
-                        onBack = { page = AppPage.Main },
+                        onBack = { popBack() },
                         onAddBill = { showAddBill = true },
                         onEditBill = { editingBill = it }
                     )
@@ -454,7 +510,7 @@ fun AppRoot(
                 items = navItems,
                 selected = if (page == AppPage.Main) tab else -1,
                 onSelect = {
-                    page = AppPage.Main
+                    popToMain()
                     showPeriodSummary = false
                     tab = it
                 },

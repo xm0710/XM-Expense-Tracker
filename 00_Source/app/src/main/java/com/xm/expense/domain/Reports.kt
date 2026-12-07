@@ -67,6 +67,28 @@ object Reports {
     fun inPeriod(bills: List<Bill>, period: Period): List<Bill> =
         bills.filter { it.date >= period.startDate && it.date <= period.endDate }
 
+    /**
+     * 账期跨过的所有自然月（含首尾），按 yyyy-MM 升序。
+     *
+     * 日历在账期口径下要展示完整跨度——比如 11-20 ~ 12-19 的账期，
+     * 必须能从上往下滚着看到 11 月和 12 月两张月历，而不是只显示起始月。
+     * yyyy-MM 定宽，字典序即时间序，直接比字符串即可。
+     */
+    fun monthsOfPeriod(period: Period): List<String> {
+        val start = period.startDate.take(7)
+        val end = period.endDate.take(7)
+        if (start.isEmpty() || end.isEmpty() || start > end) return listOfNotNull(start.ifEmpty { null })
+        val out = mutableListOf<String>()
+        var ym = start
+        // 防御：账期数据坏了也别把循环跑飞（上界 240 个月 = 20 年）
+        var guard = 0
+        while (ym <= end && guard++ < 240) {
+            out += ym
+            ym = Dates.shiftYearMonth(ym, 1)
+        }
+        return out
+    }
+
     // ---------------- 合计 ----------------
 
     fun totals(bills: List<Bill>): Totals {

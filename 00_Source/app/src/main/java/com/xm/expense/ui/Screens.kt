@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -905,7 +906,6 @@ fun CalendarScreen(
     var periodMode by remember { mutableStateOf(false) }
 
     val period = state.period
-    val cells = Reports.monthGrid(state.allBills, state.selectedMonth)
     val dayBills = Reports.onDate(state.allBills, selectedDate)
     val dayTotals = Reports.totals(dayBills)
     val periodTotals = period?.let { Reports.totals(Reports.inPeriod(state.allBills, it)) }
@@ -961,34 +961,72 @@ fun CalendarScreen(
                     }
                 }
 
-                // 星期表头
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
-                        Text(
-                            d,
-                            style = LabelStyle,
-                            color = Palette.Muted,
-                            modifier = Modifier.weight(1f),
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                // 日历网格：
+                //  - 自然月口径：一张月历（旧行为）。
+                //  - 账期口径：账期跨过几个自然月就画几张，从上往下滚着看完整跨度
+                //    （如 11-20 ~ 12-19 能看到 11 月和 12 月），格子按金额做热力着色。
+                val visibleMonths = if (periodMode && period != null) {
+                    Reports.monthsOfPeriod(period)
+                } else {
+                    listOf(state.selectedMonth)
                 }
+                // 热力标尺：取所有可见格子里当前口径金额的最大值，避免每个月深浅标准不一
+                val allVisibleCells = visibleMonths.flatMap { ym ->
+                    Reports.monthGrid(state.allBills, ym)
+                }
+                val heatMax = allVisibleCells.maxOf { c ->
+                    when (mode) {
+                        CalendarMode.INCOME -> c.totals.income
+                        CalendarMode.BALANCE -> kotlin.math.abs(c.totals.balance)
+                        else -> c.totals.expense
+                    }
+                }.coerceAtLeast(1L)
 
-                // 日历格子：6 行 × 7 列
-                cells.chunked(7).forEach { week ->
+                visibleMonths.forEachIndexed { monthIdx, ym ->
+                    if (monthIdx > 0) Spacer(Modifier.height(10.dp))
+                    if (visibleMonths.size > 1) {
+                        Text(
+                            "${ym.take(4)} 年 ${ym.takeLast(2)} 月",
+                            style = LabelStyle,
+                            color = Palette.Ink
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    // 星期表头
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        week.forEach { cell ->
-                            val inScope = !periodMode || period == null ||
-                                (cell.date >= period.startDate && cell.date <= period.endDate)
-                            CalendarCellView(
-                                cell = cell,
-                                mode = mode,
-                                isToday = cell.date == state.today,
-                                isSelected = cell.date == selectedDate,
-                                inScope = inScope,
+                        listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
+                            Text(
+                                d,
+                                style = LabelStyle,
+                                color = Palette.Muted,
                                 modifier = Modifier.weight(1f),
-                                onClick = { selectedDate = cell.date }
+                                textAlign = TextAlign.Center
                             )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    val cells = Reports.monthGrid(state.allBills, ym)
+                    cells.chunked(7).forEach { week ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            week.forEach { cell ->
+                                val inScope = !periodMode || period == null ||
+                                    (cell.date >= period.startDate && cell.date <= period.endDate)
+                                val heat = when (mode) {
+                                    CalendarMode.INCOME -> cell.totals.income
+                                    CalendarMode.BALANCE -> kotlin.math.abs(cell.totals.balance)
+                                    else -> cell.totals.expense
+                                }
+                                CalendarCellView(
+                                    cell = cell,
+                                    mode = mode,
+                                    isToday = cell.date == state.today,
+                                    isSelected = cell.date == selectedDate,
+                                    inScope = inScope,
+                                    heat = if (inScope) heat.toFloat() / heatMax else 0f,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { selectedDate = cell.date }
+                                )
+                            }
                         }
                     }
                 }
@@ -1067,7 +1105,12 @@ fun CalendarScreen(
     }
 }
 
-/** 日历里的一个格子：日期数字 + 按当前口径显示的金额。 */
+/**
+ * 日历里的一个格子：日期数字 + 热力底色 + 按当前口径显示的金额。
+ *
+ * 热力：底色随金额深浅变化（GitHub 贡献图那种观感），不再是「只有数字」的裸格子。
+ * 选中态用实心墨色盖过热力；界外日期灰显、不着色。
+ */
 @Composable
 private fun CalendarCellView(
     cell: Reports.DayCell,
@@ -1077,6 +1120,8 @@ private fun CalendarCellView(
     modifier: Modifier = Modifier,
     /** 账期口径下界外的日期：金额一律灰显，日期数字保持可读。 */
     inScope: Boolean = true,
+    /** 当前金额相对可见区间最大值的比例 0..1，驱动热力底色。 */
+    heat: Float = 0f,
     onClick: () -> Unit
 ) {
     val t = cell.totals
@@ -1098,6 +1143,20 @@ private fun CalendarCellView(
     // 界外日期：金额收进灰色，跟「不计入本账期」的灰显同一个语义
     val color = if (inScope) rawColor else Palette.Muted
 
+    // 热力底色：从纸白到琥珀的 5 档插值，金额越高越深；无量则不着色。
+    val heatSafe = heat.coerceIn(0f, 1f)
+    val heatBg = if (inScope && cell.inMonth && heatSafe > 0f) {
+        lerp(Palette.Card, Palette.Orange, (0.12f + 0.72f * heatSafe).coerceIn(0f, 1f))
+    } else {
+        Color.Transparent
+    }
+    // 深色热力底上文字改浅，保证可读（reduced-transparency 由系统主题兜底）
+    val onHeat = heatSafe > 0.55f
+    val inkColor = if (isSelected) Palette.Paper
+        else if (onHeat && inScope) Palette.Card
+        else if (cell.inMonth) Palette.Ink
+        else Palette.Muted
+
     Column(
         modifier = modifier
             .height(52.dp)
@@ -1105,24 +1164,24 @@ private fun CalendarCellView(
             .background(
                 when {
                     isSelected -> Palette.Ink
-                    isToday -> Palette.Card
-                    else -> Color.Transparent
+                    else -> heatBg
                 },
-                RoundedCornerShape(2.dp)
+                RoundedCornerShape(3.dp)
             )
             .border(
                 width = if (isToday || isSelected) 2.dp else 1.dp,
                 color = if (isToday || isSelected) Palette.Line else Color(0xFFDCD8D0),
-                shape = RoundedCornerShape(2.dp)
+                shape = RoundedCornerShape(3.dp)
             )
             .clickable { onClick() }
             .padding(3.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Text(
             if (cell.inMonth) "${cell.day}" else "",
             style = LabelStyle,
-            color = if (isSelected) Palette.Paper else if (cell.inMonth) Palette.Ink else Palette.Muted
+            color = inkColor
         )
         if (text.isNotBlank()) {
             Text(
@@ -1132,7 +1191,7 @@ private fun CalendarCellView(
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                color = if (isSelected) Palette.Paper else color,
+                color = if (isSelected) Palette.Paper else if (onHeat && inScope) Palette.Card else color,
                 maxLines = 1
             )
         }

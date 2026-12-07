@@ -40,10 +40,27 @@ class FocusNotificationTest {
     }
 
     @Test
-    fun `param_island 两个区域必须存在`() {
-        val island = payload().getJSONObject("param_v2").getJSONObject("param_island")
-        assertTrue("大岛区域缺失会被判为结构错误", island.has("bigIslandArea"))
-        assertTrue("小岛区域缺失会被判为结构错误", island.has("smallIslandArea"))
+    fun `param_island 两个区域必须填真实文本组件而不是空对象`() {
+        val island = payload(title = "支出 ¥25.00", content = "余额 ¥100.00")
+            .getJSONObject("param_v2").getJSONObject("param_island")
+        // 空对象 {} 会导致区域空白、甚至整条参数被系统丢弃——这正是上版收支/核对
+        // 都上不了岛的根因。两个区域都必须有 textInfo 且填入真实标题正文。
+        val big = island.getJSONObject("bigIslandArea")
+        val small = island.getJSONObject("smallIslandArea")
+        assertTrue("大岛必须有 textInfo 组件", big.has("textInfo"))
+        assertTrue("小岛必须有 textInfo 组件", small.has("textInfo"))
+        assertEquals("支出 ¥25.00", big.getJSONObject("textInfo").getString("title"))
+        assertEquals("余额 ¥100.00", small.getJSONObject("textInfo").getString("content"))
+    }
+
+    @Test
+    fun `baseInfo 类型必须是文本组件1`() {
+        val base = payload().getJSONObject("param_v2").getJSONObject("baseInfo")
+        assertEquals(
+            "文本组件的 type 是 1，写 2 系统会按别的模板解析导致内容不显示",
+            1,
+            base.getInt("type")
+        )
     }
 
     @Test

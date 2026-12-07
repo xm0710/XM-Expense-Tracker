@@ -60,9 +60,14 @@ object FocusNotification {
     /**
      * 构造岛参数 JSON。
      *
-     * 字段依据澎湃 OS 开发者平台的 `param_v2` 协议：
-     * `business` 必填；`param_island.bigIslandArea/smallIslandArea` 必填（可为空对象）；
-     * `timeout = -1` 表示 5 秒后自动消失——这是「一次提醒」，不是常驻服务。
+     * 字段依据澎湃 OS 开发者平台《开发指南》(pId=2131) 与《超级岛模板库》，
+     * 并参考了真机验证过的开源接入：
+     *  - `bigIslandArea` / `smallIslandArea` **不能是空对象**。空对象在部分版本上
+     *    会被判为「该区域无内容」，整条参数退化成普通通知——这就是之前收支/核对
+     *    都上不了岛的直接原因。这里用纯文本组件 `textInfo` 把标题和正文填进两个区域。
+     *  - `baseInfo.type = 1`（文本组件 1：title + content 一行），不是 2。
+     *  - `filterWhenNoPermission = false`：没权限/不认识的机型上通知照常显示。
+     *  - `timeout = -1` / `islandTimeout = 8`：一次提醒，8 秒后自动收，不常驻。
      */
     fun buildPayload(title: String, content: String, ticker: String): String = JSONObject().apply {
         put(
@@ -70,29 +75,57 @@ object FocusNotification {
             JSONObject().apply {
                 put("business", BUSINESS)
                 put("protocol", 1)
+                put("updatable", true)
                 put("enableFloat", true)
                 put("islandFirstFloat", true)
-                // 一次提醒：5 秒后自动收，别在岛上挂一整天
+                // 一次提醒：几秒后自动收，别在岛上挂一整天
                 put("timeout", -1)
                 // 关键：没权限/不认识的机型上，通知照常显示，只是不上岛
                 put("filterWhenNoPermission", false)
                 put("ticker", ticker)
+                put("aodTitle", title)
                 put(
                     "param_island",
                     JSONObject().apply {
                         put("islandProperty", 1)
                         put("islandTimeout", 8)
-                        put("bigIslandArea", JSONObject())
-                        put("smallIslandArea", JSONObject())
+                        put("highlightColor", "#E5653A")
+                        // 大岛：纯文本组件，A 区标题、正文；B 区正文
+                        put(
+                            "bigIslandArea",
+                            JSONObject().apply {
+                                put(
+                                    "textInfo",
+                                    JSONObject().apply {
+                                        put("title", title)
+                                        put("content", content)
+                                        put("showHighlightColor", true)
+                                    }
+                                )
+                            }
+                        )
+                        // 小岛（摘要态）：同样用文本，保证两个区域都有真实内容
+                        put(
+                            "smallIslandArea",
+                            JSONObject().apply {
+                                put(
+                                    "textInfo",
+                                    JSONObject().apply {
+                                        put("title", title)
+                                        put("content", content)
+                                    }
+                                )
+                            }
+                        )
                     }
                 )
                 put(
                     "baseInfo",
                     JSONObject().apply {
+                        put("type", 1)
                         put("title", title)
                         put("content", content)
                         put("colorTitle", "#E5653A")
-                        put("type", 2)
                     }
                 )
             }
@@ -101,6 +134,13 @@ object FocusNotification {
 
     /**
      * 把岛参数挂到通知上。返回 true = 已挂上（不代表一定出岛）。
+     *
+     * ⚠️ 不要在这里用 [isSupported] 当门禁。真机上岛失败查下来，往往就是
+     * `notification_focus_protocol` 这个属性在部分 ROM / 版本上读不到（返回 0），
+     * 于是我们主动放弃挂参数——本来能出岛的机型也被自己挡掉了。
+     * 既然 payload 里已经写了 `filterWhenNoPermission = false`，挂上去最坏也只是
+     * 「系统不认 → 普通通知照常弹」，没有副作用。所以：探测只用于设置页展示，
+     * 挂参数一律尽力而为。
      *
      * 失败一律吞掉：这条通知的价值在于「提醒用户核对」，
      * 上不上岛只是锦上添花，绝不能因为挂参数失败把通知本身弄没。
@@ -114,7 +154,6 @@ object FocusNotification {
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
         return runCatching {
-            if (!isSupported(context)) return false
             notification.extras.putString(EXTRA_KEY, buildPayload(title, content, ticker))
             true
         }.getOrDefault(false)

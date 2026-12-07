@@ -32,10 +32,14 @@ class Prefs(context: Context) {
      *
      * 开启：收支发生时推超级岛（无岛权限自动降级普通通知）。
      * 关闭：不推送任何岛提醒，仅内部记录。
-     * 默认关闭：装完就开始弹通知不可接受，要用户自己点开（与每日提醒同一原则）。
+     *
+     * v0.12 起默认开启：用户反馈「收支上不了岛」，排查下来除了岛参数结构错，
+     * 这道默认关闭的开关也让收支永远不推。收支是用户主动操作后的即时反馈，
+     * 不是无端打扰（不像每日核对提醒那样需要谨慎默认关），默认开符合预期；
+     * 不想推可以在设置页关掉。Android 13+ 仍受 POST_NOTIFICATIONS 权限约束。
      */
     var budgetIslandEnabled: Boolean
-        get() = sp.getBoolean("budget_island_enabled", false)
+        get() = sp.getBoolean("budget_island_enabled", true)
         set(value) = sp.edit().putBoolean("budget_island_enabled", value).apply()
 
     /** 当前账期 id；空 = 还没有账期。 */
