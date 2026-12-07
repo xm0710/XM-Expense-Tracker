@@ -31,6 +31,7 @@ import com.xm.expense.domain.PeriodNaming
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Repayment
+import com.xm.expense.util.A11yAccess
 import com.xm.expense.util.NotificationAccess
 
 /**
@@ -77,6 +78,9 @@ class AppState(context: Context) {
         private set
     /** 通知使用权是否已授予；回到前台时刷新。 */
     var captureGranted by mutableStateOf(false)
+        private set
+    /** 无障碍服务是否已在系统里启用；回到前台时刷新。 */
+    var a11yGranted by mutableStateOf(false)
         private set
     var snapshot by mutableStateOf<Budget.Snapshot?>(null)
         private set
@@ -163,6 +167,7 @@ class AppState(context: Context) {
         fixedItems = cur?.let { runCatching { repo.fixedItems(it.id) }.getOrDefault(emptyList()) }
             ?: emptyList()
         captureGranted = NotificationAccess.isGranted(appContext)
+        a11yGranted = A11yAccess.isGranted(appContext)
         snapshot = cur?.let { runCatching { Budget.snapshot(it, bills, today) }.getOrNull() }
         overrunDays = cur?.let {
             runCatching { Budget.consecutiveOverrunDays(it, bills, today) }.getOrDefault(0)
@@ -369,6 +374,11 @@ class AppState(context: Context) {
 
     fun setCaptureEnabled(enabled: Boolean) {
         prefs.captureEnabled = enabled
+        refresh()
+    }
+
+    fun setA11yEnabled(enabled: Boolean) {
+        prefs.a11yEnabled = enabled
         refresh()
     }
 

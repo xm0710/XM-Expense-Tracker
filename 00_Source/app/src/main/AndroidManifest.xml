@@ -32,6 +32,24 @@
             </intent-filter>
         </service>
 
+        <!--
+          无障碍捕获：读支付结果页，补上「用户关了支付通知」这个缺口。
+          默认关闭，开关在设置页；packageNames 在 res/xml/payment_accessibility.xml 里
+          由系统层面限定为三个支付应用。只读文本，不 performAction。
+        -->
+        <service
+            android:name=".service.PaymentAccessibilityService"
+            android:exported="true"
+            android:label="@string/a11y_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/payment_accessibility" />
+        </service>
+
         <!-- Shizuku 初始化（官方要求的 Provider；未安装 Shizuku 时不会产生任何行为） -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

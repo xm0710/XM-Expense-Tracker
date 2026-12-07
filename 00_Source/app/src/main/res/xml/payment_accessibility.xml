@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  无障碍服务配置：把「系统能把哪些事件发给我们」在系统层面钉死。
+
+  packageNames 这一行是最重要的一行：它不是一个建议，而是系统侧的过滤条件——
+  列在这里之外的包，系统根本不会投递事件过来。也就是说，
+  「只读三个支付应用」不是靠我们自觉，是系统替我们挡住的。
+
+  事件类型只留 typeWindowStateChanged（页面切换）。内容变化事件随滚动高频触发，
+  既费电，又容易在半截画面上抓到错的数据。
+
+  这个文件里不允许出现 performAction / 点击类能力：本服务只读，不代用户操作。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/a11y_service_description"
+    android:notificationTimeout="300"
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.eg.android.Alipay,com.unionpay"
+    android:settingsActivity="com.xm.expense.ui.MainActivity" />

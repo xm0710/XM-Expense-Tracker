@@ -67,6 +67,25 @@ class Prefs(context: Context) {
         get() = sp.getLong("capture_last_at", 0L)
         set(value) = sp.edit().putLong("capture_last_at", value).apply()
 
+    // ---- 无障碍捕获（可选能力，默认关闭）----
+
+    /**
+     * 是否用无障碍服务读支付结果页。
+     *
+     * 默认关闭，且**与通知捕获是两个独立开关**：
+     * 无障碍在系统里能看到整屏文字，权限面比通知使用权大得多，
+     * 所以不能因为用户开了通知就顺带打开它。很多人只关支付通知、不想要无障碍，
+     * 反过来也成立。
+     */
+    var a11yEnabled: Boolean
+        get() = sp.getBoolean("a11y_enabled", false)
+        set(value) = sp.edit().putBoolean("a11y_enabled", value).apply()
+
+    /** 无障碍服务最近一次解析的时刻，用于节流与设置页展示。 */
+    var a11yLastAt: Long
+        get() = sp.getLong("a11y_last_at", 0L)
+        set(value) = sp.edit().putLong("a11y_last_at", value).apply()
+
     // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
 
     var pendingTag: String

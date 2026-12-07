@@ -46,13 +46,47 @@ class GuardTest {
     // ---------------- 权限边界 ----------------
 
     @Test
-    fun `不许申请无障碍权限，也不许有无障碍服务`() {
-        // 用户的明确要求：只走「通知使用权」，不要无障碍。
-        // 无障碍权限拿到的可读范围远超记账所需，属于越界。
+    fun `无障碍只在三个支付应用上工作，且只读不点、默认关闭`() {
+        // 约定变更记录：
+        //   v0.4 起本应用只走「通知使用权」，明确不申请无障碍。
+        //   v0.5.3 用户要求补上「支付通知被关掉」的场景，改为**可选**支持无障碍。
+        // 既然放开了，就必须用几条硬约束把它钉住，否则下一次改动很容易越界——
+        // 无障碍的默认能力是「能看到整个屏幕」，不设边界就是在裸奔。
         val m = manifest()
-        assertFalse("不许声明无障碍服务", m.contains("AccessibilityService"))
-        assertFalse("不许申请无障碍绑定权限", m.contains("BIND_ACCESSIBILITY_SERVICE"))
-        assertFalse("不许出现在无障碍服务列表里", m.contains("android.accessibilityservice"))
+        assertTrue("必须声明无障碍服务", m.contains("PaymentAccessibilityService"))
+        assertTrue("必须绑定系统权限", m.contains("BIND_ACCESSIBILITY_SERVICE"))
+
+        // ① 包名由系统过滤，而不是靠代码自觉
+        val cfg = File(moduleRoot, "src/main/res/xml/payment_accessibility.xml").readText()
+        val listed = Regex("""android:packageNames="([^"]*)"""")
+            .find(cfg)?.groupValues?.get(1)
+            ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+            ?: emptySet()
+        assertEquals(
+            "系统层面必须把可投递的包锁死在这三个支付应用上",
+            setOf("com.tencent.mm", "com.eg.android.AlipayGphone", "com.eg.android.Alipay", "com.unionpay"),
+            listed
+        )
+        assertTrue("必须能读窗口内容（不然这个服务没有意义）", cfg.contains("canRetrieveWindowContent=\"true\""))
+
+        // ② 只读：不许点击、不许输入、不许手势
+        //    按「调用形态」查而不是按关键字查——注释里正好写了「从不 performAction」，
+        //    只查关键字会把这句说明本身当成违规（这条守卫第一版就误伤了自己）。
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertFalse("服务里不许调用 performAction（会把只读变成可操控）", svc.contains("performAction("))
+        assertFalse("不许调用 performGlobalAction", svc.contains("performGlobalAction("))
+        assertFalse("不许在配置里声明手势能力", cfg.contains("canPerformGestures"))
+
+        // ③ 默认关闭：装上就等于开始读屏幕是不可接受的
+        val prefs = src("data/Prefs.kt")
+        assertTrue(
+            "无障碍开关必须默认 false",
+            prefs.contains("getBoolean(\"a11y_enabled\", false)")
+        )
+
+        // ④ 解析层同样要先查白名单，不能只依赖 service 配置
+        val parser = src("domain/ScreenCaptureParser.kt")
+        assertTrue("解析层必须自己再查一次白名单", parser.contains("WHITELIST"))
     }
 
     @Test

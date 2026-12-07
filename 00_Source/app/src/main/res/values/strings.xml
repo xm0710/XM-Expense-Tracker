@@ -3,6 +3,10 @@
     <string name="app_name">XM记账</string>
     <string name="capture_service_label">XM记账 · 支付通知捕获</string>
 
+    <!-- 无障碍（可选能力，默认关闭） -->
+    <string name="a11y_service_label">XM记账 · 支付页读取</string>
+    <string name="a11y_service_description">只在微信支付、支付宝、云闪付的支付结果页读取金额与商户，生成待确认记账。不点击、不输入、不读取其他应用，不联网。</string>
+
     <!-- 更新系统 -->
     <string name="update_notify_channel">更新提醒</string>
     <string name="update_notify_title">新版本已下载完成</string>
