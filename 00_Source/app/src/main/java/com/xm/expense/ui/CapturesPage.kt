@@ -120,25 +120,27 @@ fun CapturesScreen(
             }
 
             // ---------- 每日提醒 ----------
-            BrutalCard(borderColor = if (state.notifyEnabled) Palette.Base else Palette.Muted) {
+            // v0.16：这里看的是「每日核对这一类到底会不会响」——总闸与本类开关都得开
+            val checkOn = state.notifyEnabled && state.notifyCheck
+            BrutalCard(borderColor = if (checkOn) Palette.Base else Palette.Muted) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("每日核对提醒", style = LabelStyle, color = Palette.Muted, modifier = Modifier.weight(1f))
                     Tag(
-                        if (state.notifyEnabled) "每天 ${state.reminderLabel()}" else "通知已关",
-                        if (state.notifyEnabled) Palette.Base else Palette.Muted
+                        if (checkOn) "每天 ${state.reminderLabel()}" else "通知已关",
+                        if (checkOn) Palette.Base else Palette.Muted
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "到点只在真的有待核对记录时提醒，没有就不打扰。" +
-                        "它和收支回执、待确认共用设置页里的一个通知开关。",
+                        "它和收支回执、待确认合在设置页「通知提醒」里，总开关管全部，三类各有自己的开关。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton("去设置", onOpenSettings, modifier = Modifier.weight(1f))
-                    if (state.notifyEnabled) {
+                    if (checkOn) {
                         GhostButton(
                             "现在提醒一次",
                             onClick = {

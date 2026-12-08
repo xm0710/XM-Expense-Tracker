@@ -15,16 +15,15 @@ import com.xm.expense.ui.MainActivity
 import com.xm.expense.util.island.PromotedIsland
 
 /**
- * 收支回执：每笔收入/支出/退款入账后推**一条普通通知**。
+ * 收支回执：每笔收入/支出/退款入账后推**一条通知**。
  *
- * 三类通知卡片里的第一类（另外两类见 [CaptureNotify] 与 [CheckReminder]），
- * 三者共用 [Prefs.notifyEnabled] 一个总开关：关掉就三类全静默。
+ * 三类通知卡片里的第一类（另外两类见 [CaptureNotify] 与 [CheckReminder]）。
+ * v0.16 起总开关仍是总闸，另加一道本类开关：`有效 = [Prefs.notifyEnabled] && [Prefs.notifyTransaction]`，
+ * 用户想「记账回执照推、每日核对比安静」时不必把三类一起关掉。
  *
- * 定位（v0.14 拍板）：这就是一条通知，不带任何厂商私有参数。
- * 系统怎么展示由系统决定——支持花样的机型自己会把普通通知渲染成更醒目的样子，
- * 系统认不认某种样式，由系统决定；App 侧不判断、也不为某个 ROM 的私有协议写分支。
- * 上一版为了适配一套私有字段付出的代价是「字段没生效、通知也被吞掉」，
- * 这个教训不该再来一次。
+ * 展示方式：走 [com.xm.expense.util.island.PromotedIsland] 的统一投递口，
+ * 支持岛形态的机型会把它渲染成岛卡片，不支持的机型就是一条普通通知——
+ * 能不能弹只由通知权限决定，从不取决于系统认不认那些额外字段。
  *
  * 内容：收支类型 + 金额、余额、安全底线、可自由支配；触线时多说一句。
  * 行为：固定 id，后一笔覆盖前一笔，不在通知栏堆一串；点开进首页。
@@ -96,7 +95,9 @@ object TransactionNotify {
         risk: Boolean
     ): Boolean {
         val app = context.applicationContext
-        if (!Prefs(app).notifyEnabled) return false
+        val prefs = Prefs(app)
+        // 总闸 + 本类开关：两道都得开，缺一条就不发（总闸关掉时用户期待的是「全都别响」）
+        if (!prefs.notifyEnabled || !prefs.notifyTransaction) return false
         if (!canPost(app)) return false
 
         return runCatching {

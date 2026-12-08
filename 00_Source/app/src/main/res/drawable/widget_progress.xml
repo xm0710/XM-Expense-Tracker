@@ -1,21 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  2×2 里的细进度条：底槽深灰、填充浅绿，两端都收 2dp 圆角。
-  触线时由 provider 用 setProgressTintList 把填充改成红色（Android 12+），
-  低版本系统回落成这层默认绿——只变数字颜色，不至于失效。
+  账期进度条（v0.16）：5dp 高、4dp 圆角，底槽浅米、填充墨色。
+
+  含义也换了：不再是「可自由支配占余额的比例」，而是**账期走了多少**（已过天数 / 总天数）——
+  和下面「已过 9/33 天」是同一件事的两种读法，条子给直觉，数字给精确。
+  颜色走 @color/widget_*，深色模式下自动换成暗底亮条。
 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
-            <corners android:radius="2dp" />
-            <solid android:color="#3A3A3F" />
+            <corners android:radius="4dp" />
+            <solid android:color="@color/widget_track" />
         </shape>
     </item>
     <item android:id="@android:id/progress">
         <clip>
             <shape android:shape="rectangle">
-                <corners android:radius="2dp" />
-                <solid android:color="#8BE04E" />
+                <corners android:radius="4dp" />
+                <solid android:color="@color/widget_ink" />
             </shape>
         </clip>
     </item>

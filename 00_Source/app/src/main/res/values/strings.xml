@@ -31,22 +31,19 @@
     <string name="remind_text_detail">%1$s 等 %2$d 笔，点一下核对</string>
 
     <!-- 桌面小组件 · 每日视图 -->
-    <string name="widget_daily_desc">今天还剩多少钱：余额、吃饭安全底线、可自由支配额度</string>
-    <string name="widget_daily_label">XM记账 · 今日</string>
-    <string name="widget_days_left">剩 %1$d 天</string>
-    <string name="widget_floor_left">安全底线 %1$s</string>
-    <string name="widget_free_left">可自由支配 %1$s</string>
-    <string name="widget_risk_below">余额已低于吃饭底线</string>
-    <string name="widget_daily_foot">吃饭保底 %1$s/天</string>
+    <string name="widget_daily_desc">今日支出、本期全貌与账期进度，一屏看完今天花了多少</string>
+    <string name="widget_daily_label">XM·今日</string>
+    <string name="widget_brand">XM·今日</string>
+    <string name="widget_today_label">今日支出</string>
+    <string name="widget_period_spent">本期支出 </string>
+    <string name="widget_balance_label">结余 </string>
+    <string name="widget_elapsed">已过 %1$d/%2$d 天</string>
+    <string name="widget_daily_avg_label">日均 </string>
+    <string name="widget_debt_label">待还</string>
     <string name="widget_no_period">还没有账期</string>
     <string name="widget_no_period_hint">打开 XM记账建一个账期</string>
-    <!-- 2×2 小组件（v0.13.2）：可用宽度只有约 86dp，标签必须压到两个字 -->
-    <string name="widget_floor_short">底线 %1$s</string>
-    <string name="widget_free_short">可花 %1$s</string>
-    <string name="widget_over_floor">已触线</string>
-    <string name="widget_tap_start">点一下开始记账</string>
     <string name="widget_add_title">添加到桌面</string>
-    <string name="widget_add_body">长按桌面 → 小组件 → 找到「XM记账 · 今日」。点下面的按钮可以直接拉起系统的放置确认。</string>
+    <string name="widget_add_body">长按桌面 → 小组件 → 找到「XM·今日」。点下面的按钮可以直接拉起系统的放置确认。</string>
     <string name="widget_add_action">放到桌面</string>
     <string name="widget_add_unsupported">这个桌面不支持一键添加，请按上面的步骤手动加。</string>
 

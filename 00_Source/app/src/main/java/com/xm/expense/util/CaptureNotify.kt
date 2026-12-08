@@ -25,8 +25,8 @@ import com.xm.expense.util.island.PromotedIsland
  * 通知 id 必须与收支回执的 4301 不同：共用一个 id 会被系统当成同一条通知刷新，
  * 两类消息会互相顶掉，用户永远只看到最后来的那一种。
  *
- * 和另外两类一样受 [Prefs.notifyEnabled] 总开关约束：三类卡片共用一个开关，
- * 关掉就全静默。捕获功能本身另有开关（[Prefs.captureEnabled]），两者互不替代——
+ * 和另外两类一样受总开关 [Prefs.notifyEnabled] 与本类开关 [Prefs.notifyCapture] 双重约束：
+ * 关掉就不发。捕获功能本身另有开关（[Prefs.captureEnabled]），两者互不替代——
  * 关通知不等于停止捕获，停止捕获也不该顺手关掉回执。
  */
 object CaptureNotify {
@@ -60,7 +60,9 @@ object CaptureNotify {
      */
     fun notifyCaptured(context: Context, capture: Capture, pendingCount: Int): Boolean {
         val app = context.applicationContext
-        if (!Prefs(app).notifyEnabled) return false
+        val prefs = Prefs(app)
+        // 总闸 + 本类开关（v0.16）：两道都得开
+        if (!prefs.notifyEnabled || !prefs.notifyCapture) return false
         if (!TransactionNotify.canPost(app)) return false
 
         return runCatching {

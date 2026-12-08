@@ -2,6 +2,7 @@ package com.xm.expense
 
 import android.content.Context
 import android.view.View
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.xm.expense.ui.widget.DailyWidgetProvider
@@ -34,19 +35,33 @@ class WidgetDailyTest {
         val root: View = views.apply(ctx, null)
         assertNotNull(root)
 
-        val amount = root.findViewById<TextView>(R.id.widget_amount)
-        assertNotNull("余额必须是 TextView，否则 setTextViewText 会失败", amount)
-        assertTrue("没有账期时也要有占位字符，不能空着", amount.text.toString().isNotBlank())
+        // v0.16 方案 A：主数字＝今日支出
+        val hero = root.findViewById<TextView>(R.id.widget_hero)
+        assertNotNull("主数字必须是 TextView，否则 setTextViewText 会失败", hero)
+        assertTrue("没有账期时也要有占位字符，不能空着", hero.text.toString().isNotBlank())
 
-        assertNotNull("账期名", root.findViewById<TextView>(R.id.widget_period))
-        assertNotNull("天数 / 已触线", root.findViewById<TextView>(R.id.widget_days))
-        assertNotNull("安全底线", root.findViewById<TextView>(R.id.widget_floor))
-        assertNotNull("可自由支配", root.findViewById<TextView>(R.id.widget_free))
+        assertNotNull("日期", root.findViewById<TextView>(R.id.widget_date))
+        assertNotNull("本期支出", root.findViewById<TextView>(R.id.widget_period_value))
+        assertNotNull("结余", root.findViewById<TextView>(R.id.widget_balance_value))
+        assertNotNull("已过 N 天", root.findViewById<TextView>(R.id.widget_elapsed))
+        assertNotNull("日均", root.findViewById<TextView>(R.id.widget_daily))
+        assertNotNull("账期进度条", root.findViewById<ProgressBar>(R.id.widget_bar))
+        assertNotNull("待还金额", root.findViewById<TextView>(R.id.widget_alert_value))
+        assertNotNull("记一笔按钮", root.findViewById<TextView>(R.id.widget_plus))
+    }
+
+    @Test
+    fun `无账期时待还行整行隐藏`() {
+        // 没有账期就没有欠款可谈：留一条空的警示行会让 2×2 看起来像缺了一块
+        val root: View = DailyWidgetProvider.render(context()).apply(context(), null)
+        val alert = root.findViewById<View>(R.id.widget_alert)
+        assertNotNull(alert)
+        assertTrue("无账期时待还行必须隐藏", alert.visibility == View.GONE)
     }
 
     @Test
     fun `渲染结果不能残留旧的五行文案`() {
-        // v0.13.1 及以前是 4×2、五段信息；2×2 里风险改由颜色 + 右上角标签表达，
+        // v0.13.1 及以前是 4×2、五段信息；2×2 里风险改由颜色表达，
         // 这条守住「别再往 2×2 里塞回一整行风险文案」。
         val layout = java.io.File(
             java.io.File(System.getProperty("user.dir") ?: ".").let { dir ->

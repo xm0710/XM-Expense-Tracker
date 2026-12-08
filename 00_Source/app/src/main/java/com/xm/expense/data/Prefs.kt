@@ -55,6 +55,28 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_NOTIFY, true)
         set(value) = sp.edit().putBoolean(KEY_NOTIFY, value).apply()
 
+    /**
+     * 三类通知的分开关（v0.16）。
+     *
+     * 为什么又拆回来：v0.15 只有一个总开关，三类卡片的「开/关」只是文字，
+     * 用户想「记账回执照推，但每日核对别吵」时没有别的办法，只能全关。
+     * 现在总开关仍是**总闸**（关掉全静默、闹钟一并取消），三类各有一个开关，
+     * 但三者都受总闸约束：`有效 = 总开关 && 本类开关`。
+     *
+     * 默认全开：升级上来的用户行为不变，不会因为多了三个开关就少收提醒。
+     */
+    var notifyTransaction: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY_TRANSACTION, true)
+        set(value) = sp.edit().putBoolean(KEY_NOTIFY_TRANSACTION, value).apply()
+
+    var notifyCapture: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY_CAPTURE, true)
+        set(value) = sp.edit().putBoolean(KEY_NOTIFY_CAPTURE, value).apply()
+
+    var notifyCheck: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY_CHECK, true)
+        set(value) = sp.edit().putBoolean(KEY_NOTIFY_CHECK, value).apply()
+
     /** 当前账期 id；空 = 还没有账期。 */
     var currentPeriodId: String
         get() = sp.getString("current_period_id", "") ?: ""
@@ -197,6 +219,9 @@ class Prefs(context: Context) {
 
     private companion object {
         const val KEY_NOTIFY = "notify_enabled"
+        const val KEY_NOTIFY_TRANSACTION = "notify_transaction"
+        const val KEY_NOTIFY_CAPTURE = "notify_capture"
+        const val KEY_NOTIFY_CHECK = "notify_check"
         /** v0.14 及以前的键名，只在迁移时读一次。 */
         const val KEY_LEGACY_NOTIFY = "budget_island_enabled"
     }

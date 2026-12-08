@@ -26,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,16 +35,17 @@ import com.xm.expense.domain.ReminderPlan
 import com.xm.expense.util.island.PromotedIsland
 
 /**
- * 通知提醒（v0.15）：**一个开关管三类卡片**。
+ * 通知提醒（v0.16）：**总闸 + 三类各一个开关**。
  *
  * 三类卡片是：
  *  1. 收支回执——记完一笔，推金额与可花额度（[com.xm.expense.util.TransactionNotify]）；
  *  2. 待确认——捕获到支付时提醒去核对（[com.xm.expense.util.CaptureNotify]）；
  *  3. 每日核对——每天固定时刻，且真有未核记录才响（[com.xm.expense.util.CheckReminder]）。
  *
- * v0.14 及以前这三类各挂各的开关，用户得在三张卡片里分别找；
- * 现在收成一个，关掉就全静默、闹钟一并取消。三类的关系写在开关下面，
- * 不让用户猜「我关了总开关，为什么晚上还响」。
+ * 演进：v0.14 及以前三类各挂各的开关，用户得在三张卡片里分别找；v0.15 收成一个总开关，
+ * 但三类下面只剩「开 / 关」两个字，想「回执照推、每日核对比安静」时没别的办法，
+ * 只能全关。v0.16 折中：总开关仍是**总闸**（关掉全静默、闹钟一并取消），
+ * 三类各自一个真开关，`有效 = 总闸 && 本类`。总闸关着时三行开关变灰但不清零。
  *
  * 「通知捕获」是另一回事：那是**要不要读别人家的通知**，属于权限授权，
  * 不该和「要不要给自己发提醒」挤在一个开关里。它留在自动记账捕获分组。
@@ -100,20 +103,33 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                 }
             },
             desc = if (state.notifyEnabled) {
-                "三类通知都开着，关掉即全部静默"
+                val on = listOf(state.notifyTransaction, state.notifyCapture, state.notifyCheck).count { it }
+                if (on == 3) "总闸开着 · 三类都在响" else "总闸开着 · 三类里有 $on 类在响"
             } else {
-                "全部静默 · 打开后三类一起恢复"
+                "全部静默 · 打开后按各分开关恢复"
             }
         )
 
         DividerLine()
-        Text("这个开关同时管三类卡片", style = LabelStyle, color = Palette.Muted)
+        Text(
+            if (state.notifyEnabled) "三类各管各的，总开关是总闸" else "总闸关着：三类都静默，分开关只记选择",
+            style = LabelStyle,
+            color = Palette.Muted
+        )
         Spacer(Modifier.height(10.dp))
 
+        // v0.16：三行右侧的「开 / 关」换成了真开关。
+        // 之前只是文字，用户想「回执照推、核对比安静」时只能把三类一起关。
         NotifyKindRow(
             title = "收支回执",
             desc = "记完一笔，推金额、余额与可花额度",
-            active = state.notifyEnabled
+            checked = state.notifyTransaction,
+            gateOn = state.notifyEnabled,
+            accent = Palette.Ink,
+            onCheckedChange = { next ->
+                state.applyNotifyTransaction(next)
+                onMessage(if (next) "收支回执已打开" else "收支回执已关闭，另外两类不受影响")
+            }
         )
         Spacer(Modifier.height(8.dp))
         NotifyKindRow(
@@ -123,13 +139,35 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
             } else {
                 "捕获没开，暂时不会有这一类"
             },
-            active = state.notifyEnabled && state.prefs.captureEnabled
+            checked = state.notifyCapture,
+            gateOn = state.notifyEnabled,
+            // 捕获没开时这一类本来就不会响，开关保持可点（用户可以先备好），但用灰点提示
+            accent = if (state.prefs.captureEnabled) Palette.Ink else Palette.Muted,
+            onCheckedChange = { next ->
+                state.applyNotifyCapture(next)
+                onMessage(
+                    when {
+                        !next -> "待确认提醒已关闭，捕获本身不受影响"
+                        !state.prefs.captureEnabled -> "待确认提醒已打开；捕获还关着，暂不会有这一类"
+                        else -> "待确认提醒已打开"
+                    }
+                )
+            }
         )
         Spacer(Modifier.height(8.dp))
         NotifyKindRow(
             title = "每日核对",
             desc = "每天 ${state.reminderLabel()}，有待核对记录才响",
-            active = state.notifyEnabled
+            checked = state.notifyCheck,
+            gateOn = state.notifyEnabled,
+            accent = Palette.Ink,
+            onCheckedChange = { next ->
+                state.applyNotifyCheck(next)
+                onMessage(
+                    if (next) "每日核对已打开，每天 ${state.reminderLabel()} 生效"
+                    else "每日核对已关闭，闹钟一并取消"
+                )
+            }
         )
 
         DividerLine()
@@ -137,7 +175,7 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
             GhostButton(
                 "改时间（${state.reminderLabel()}）",
                 onClick = { showTimePicker = true },
-                enabled = state.notifyEnabled,
+                enabled = state.notifyEnabled && state.notifyCheck,
                 modifier = Modifier.weight(1f)
             )
             GhostButton(
@@ -145,13 +183,14 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                 onClick = {
                     onMessage(
                         when {
-                            !state.notifyEnabled -> "通知提醒关着，先打开"
+                            !state.notifyEnabled -> "通知提醒关着，先打开总开关"
+                            !state.notifyCheck -> "每日核对关着，先在下面把它打开"
                             state.remindNow() -> "已发出一条提醒，看看通知栏"
                             else -> "通知权限没开，系统会拦掉；先去系统设置允许通知"
                         }
                     )
                 },
-                enabled = state.notifyEnabled,
+                enabled = state.notifyEnabled && state.notifyCheck,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -212,31 +251,44 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
  *
  * 不用图标：三个图标会把这一块撑得很高，而且用户真正要看的是「开/关」这两个字。
  */
+/**
+ * 三类卡片各占一行：左边标题与说明，右边一个开关（v0.16 起是真开关）。
+ *
+ * 总闸关着时开关变灰但**不清零**：用户关总闸只是「现在别吵」，
+ * 之前单独关掉的那一类不该被顺手改成开。
+ */
 @Composable
-private fun NotifyKindRow(title: String, desc: String, active: Boolean) {
+private fun NotifyKindRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    gateOn: Boolean,
+    accent: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .background(if (active) Palette.Base else Palette.Muted, CircleShape)
-        )
-        Spacer(Modifier.size(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                color = if (gateOn) Palette.Ink else Palette.Muted
             )
-            Text(desc, style = LabelStyle, color = Palette.Muted)
+            Text(
+                desc,
+                style = LabelStyle,
+                color = if (gateOn) Palette.Muted else Palette.Muted.copy(alpha = 0.65f)
+            )
         }
-        Spacer(Modifier.size(8.dp))
-        Text(
-            if (active) "开" else "关",
-            style = LabelStyle,
-            color = if (active) Palette.Base else Palette.Muted
+        Spacer(Modifier.size(10.dp))
+        SettingSwitch(
+            checked = checked && gateOn,
+            onCheckedChange = { next -> if (gateOn) onCheckedChange(next) },
+            modifier = Modifier.alpha(if (gateOn) 1f else 0.4f),
+            accent = accent
         )
     }
 }

@@ -58,6 +58,7 @@ import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.UpdateChecker
 import com.xm.expense.util.BugReport
+import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.UpdateDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -107,6 +108,12 @@ class MainActivity : ComponentActivity() {
     /** 点提醒通知进来时要落到「待核对」页；用一次性标记，消费掉就复位。 */
     private val wantCaptures = mutableStateOf(false)
 
+    /** 小组件「+」进来：直接弹记一笔（v0.16）。 */
+    private val wantAdd = mutableStateOf(false)
+
+    /** 小组件「待还」行进来：落到账本页（v0.16）。 */
+    private val wantLedger = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         readIntent(intent)
@@ -116,7 +123,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = Palette.Paper
                 ) {
-                    AppRoot(resumeTick, wantCaptures)
+                    AppRoot(resumeTick, wantCaptures, wantAdd, wantLedger)
                 }
             }
         }
@@ -129,9 +136,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(com.xm.expense.util.CheckReminder.EXTRA_OPEN_CAPTURES, false) == true) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(CheckReminder.EXTRA_OPEN_CAPTURES, false)) {
             wantCaptures.value = true
         }
+        // 小组件上的两个快捷入口（v0.16）
+        if (intent.getBooleanExtra(EXTRA_OPEN_ADD, false)) wantAdd.value = true
+        if (intent.getBooleanExtra(EXTRA_OPEN_LEDGER, false)) wantLedger.value = true
     }
 
     override fun onResume() {
@@ -141,8 +152,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        UpdateDownloader.appInForeground = false
         super.onPause()
+        UpdateDownloader.appInForeground = false
+    }
+
+    companion object {
+        /** 小组件「+」：进来后直接弹出记一笔。 */
+        const val EXTRA_OPEN_ADD = "openAdd"
+
+        /** 小组件「待还」行：进来后落到账本页。 */
+        const val EXTRA_OPEN_LEDGER = "openLedger"
     }
 }
 
@@ -152,13 +171,17 @@ private const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
 @Composable
 fun AppRoot(
     resumeTick: androidx.compose.runtime.MutableState<Int> = remember { mutableStateOf(0) },
-    wantCaptures: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) }
+    wantCaptures: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) },
+    wantAdd: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) },
+    wantLedger: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) }
 ) {
     val context = LocalContext.current
     val state = remember { AppState(context) }
     val scope = rememberCoroutineScope()
     val tick by resumeTick
     val openCaptures by wantCaptures
+    val openAdd by wantAdd
+    val openLedger by wantLedger
 
     var tab by remember { mutableStateOf(0) }
     /**
@@ -216,6 +239,23 @@ fun AppRoot(
         showPeriodSummary = false
         tab = 2
         wantCaptures.value = false
+    }
+
+    // 小组件「+」：回到首页并直接弹记一笔（v0.16）
+    LaunchedEffect(openAdd) {
+        if (!openAdd) return@LaunchedEffect
+        popToMain()
+        tab = 0
+        showAddBill = true
+        wantAdd.value = false
+    }
+
+    // 小组件「待还」行：落到账本页（v0.16）
+    LaunchedEffect(openLedger) {
+        if (!openLedger) return@LaunchedEffect
+        popToMain()
+        navigate(AppPage.Ledger)
+        wantLedger.value = false
     }
 
     val localVersion = remember {

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件配色（v0.16，按交接包「方案 A · 今日视角」）。
+
+  深浅色靠 values-night 覆盖同一组名字：layout 与 drawable 只引用 @color/…，
+  不给小组件单独做两套布局——RemoteViews 是宿主（桌面）按当前配置 inflate 的，
+  资源限定符本身就会跟着系统深色模式走。
+-->
+<resources>
+    <!-- 纸面与墨色：和 App 内 BrutalCard 同一套纸感语言 -->
+    <color name="widget_paper">#F7F4EC</color>
+    <color name="widget_ink">#1C1B18</color>
+    <color name="widget_muted">#8A877E</color>
+    <color name="widget_track">#E8E3D6</color>
+
+    <!-- 警示橙：花呗待还那一行 -->
+    <color name="widget_alert_bg">#F6E3D4</color>
+    <color name="widget_alert_border">#D9541E</color>
+    <color name="widget_alert_text">#B8431A</color>
+
+    <!-- 记一笔蓝 -->
+    <color name="widget_blue">#3D5AF1</color>
+    <color name="widget_on_blue">#FFFFFF</color>
+</resources>

@@ -1,115 +1,261 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  每日视图（v0.14 重做）：深色圆角卡片，2×2。
+  XM·今日（v0.16，按交接包「方案 A · 今日视角」实现）：2×2 纸面卡片。
 
-  层级只有四级，从上到下就是「先看什么」的顺序：
-    账期 + 剩余天数（小灰字）→ 余额（大号主角）→ 进度条 → 底线 / 可花（小字）。
+  阅读顺序就是「先看什么」：
+    头（品牌 + 日期 + 记一笔）→ 今日支出（主数字）→ 本期支出 / 结余 →
+    账期进度条 → 已过 N/总 N 天 · 日均 → 待还警示行（无欠款整行隐藏）。
 
-  为什么删掉原来的两行文字排法：
-  - 2×2 实际可用宽度约 82dp，横排两列额度一定会被金额挤断；
-  - 一眼能回答的问题只有一个——「还剩多少」，所以余额必须占掉视觉重量的大半，
-    其余三项降到 9sp 辅助位，扫读时不会和主数字抢注意力。
+  尺寸换算：交接包是 2 倍图，所有 px ÷ 2 = dp（400px 样机 = 200dp 小组件）。
+  2×2 在不同桌面实际 180–220dp，所以纵向留一个 weight=1 的弹簧，
+  拉高时警示行贴底、中间留白撑开，不会挤成一片。
 
-  进度条含义：可自由支配占余额的比例。满了说明钱还没被底线吃掉，
-  贴底说明能自由动的部分快没了。触线时整条转红（Android 12+ 由 provider 染色）。
-
-  深色底 + 24dp 圆角见 drawable/widget_bg.xml；配色在 DailyWidgetProvider 里同步。
+  RemoteViews 的 inflater 有类白名单：只能用 LinearLayout / FrameLayout / TextView /
+  ImageView / ProgressBar 这些，别换成 ConstraintLayout 或自定义 View。
+  颜色一律走 @color/widget_*（values-night 里有一份深色覆盖），所以不做两套布局。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_bg"
+    android:background="@drawable/widget_card"
     android:orientation="vertical"
     android:padding="12dp">
 
-    <!-- 顶部：账期名 + 剩余天数 / 已触线 -->
+    <!-- 头：logo + 品牌 + 日期 + 记一笔 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/widget_period"
+            android:id="@+id/widget_logo"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:background="@drawable/widget_logo_bg"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="X"
+            android:textColor="@color/widget_paper"
+            android:textSize="8sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:includeFontPadding="false"
+            android:text="@string/widget_brand"
+            android:textColor="@color/widget_ink"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_date"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:ellipsize="end"
+            android:gravity="end"
+            android:includeFontPadding="false"
             android:maxLines="1"
-            android:text="账期"
-            android:textColor="#8E8E93"
-            android:textSize="9sp" />
+            android:text="01-01 周一"
+            android:textColor="@color/widget_muted"
+            android:textSize="10sp"
+            android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/widget_days"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:maxLines="1"
-            android:text="剩 0 天"
-            android:textColor="#8E8E93"
-            android:textSize="9sp" />
+            android:id="@+id/widget_plus"
+            android:layout_width="21dp"
+            android:layout_height="21dp"
+            android:layout_marginStart="7dp"
+            android:background="@drawable/widget_plus_bg"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="+"
+            android:textColor="@color/widget_on_blue"
+            android:textSize="13sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 主角：余额。金额可能很长（¥123,456.78），autoSize 保证 2×2 里不被截断 -->
+    <!-- 主数字的标签与数字 -->
     <TextView
-        android:id="@+id/widget_amount"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:includeFontPadding="false"
+        android:text="@string/widget_today_label"
+        android:textColor="@color/widget_muted"
+        android:textSize="10.5sp"
+        android:textStyle="bold" />
+
+    <!-- 金额可能很长（¥123,456.78），autoSize 保证 2×2 里不被截断 -->
+    <TextView
+        android:id="@+id/widget_hero"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:autoSizeMaxTextSize="23sp"
-        android:autoSizeMinTextSize="12sp"
+        android:autoSizeMaxTextSize="26sp"
+        android:autoSizeMinTextSize="13sp"
         android:autoSizeStepGranularity="1sp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:text="¥0.00"
-        android:textColor="#F5F5F7"
-        android:textSize="23sp"
+        android:textColor="@color/widget_ink"
+        android:textSize="26sp"
         android:textStyle="bold" />
+
+    <!-- 次级行：本期支出 / 结余 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="9dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:text="@string/widget_period_spent"
+            android:textColor="@color/widget_muted"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/widget_period_value"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="¥0.00"
+            android:textColor="@color/widget_ink"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:text="@string/widget_balance_label"
+            android:textColor="@color/widget_muted"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/widget_balance_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="¥0.00"
+            android:textColor="@color/widget_ink"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <ProgressBar
         android:id="@+id/widget_bar"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="4dp"
-        android:layout_marginTop="7dp"
+        android:layout_height="5dp"
+        android:layout_marginTop="10dp"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/widget_progress" />
 
+    <!-- 进度说明：已过 N/总 N 天 · 日均 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_elapsed"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="已过 0/0 天"
+            android:textColor="@color/widget_muted"
+            android:textSize="9.5sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:text="@string/widget_daily_avg_label"
+            android:textColor="@color/widget_muted"
+            android:textSize="9.5sp" />
+
+        <TextView
+            android:id="@+id/widget_daily"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="¥0.00"
+            android:textColor="@color/widget_ink"
+            android:textSize="9.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <!--
-      两行额度压到底部，中间留白，2×2 才不显得塞满。
-      必须用 LinearLayout 撑 weight：RemoteViews 的 inflater 有类白名单，
-      直接放一个 <View> 当占位会抛 "Class not allowed to be inflated android.view.View"。
+      弹簧：把待还行压到底部。必须是带 weight 的 LinearLayout——
+      RemoteViews 放一个裸 <View> 会抛 "Class not allowed to be inflated"。
     -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="bottom"
-        android:orientation="vertical">
+        android:orientation="vertical" />
+
+    <!-- 待还警示行：无欠款时整行隐藏，不留空条 -->
+    <LinearLayout
+        android:id="@+id/widget_alert"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/widget_alert_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingTop="5.5dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="5.5dp">
 
         <TextView
-            android:id="@+id/widget_floor"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="底线 ¥0"
-            android:textColor="#8E8E93"
-            android:textSize="9sp" />
+            android:id="@+id/widget_alert_ic"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:background="@drawable/widget_alert_ic_bg"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:text="!"
+            android:textColor="@color/widget_on_blue"
+            android:textSize="8sp"
+            android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/widget_free"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
-            android:ellipsize="end"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:includeFontPadding="false"
+            android:text="@string/widget_debt_label"
+            android:textColor="@color/widget_alert_text"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_alert_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
             android:maxLines="1"
-            android:text="可花 ¥0"
-            android:textColor="#8BE04E"
-            android:textSize="9sp" />
+            android:text="¥0.00"
+            android:textColor="@color/widget_alert_text"
+            android:textSize="10sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

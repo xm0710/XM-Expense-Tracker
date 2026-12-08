@@ -598,16 +598,32 @@ class GuardTest {
     }
 
     @Test
-    fun `三类通知必须共用一个总开关`() {
-        // v0.15 拍板：三类卡片只留一个开关，关掉即全静默（定时闹钟也一并取消）。
-        // 这条守卫防的是「哪天又在某一类上单独加个开关」，那样用户又得三处找。
-        for (file in listOf("util/TransactionNotify.kt", "util/CaptureNotify.kt", "util/CheckReminder.kt")) {
+    fun `三类通知受总闸与本类开关双重约束`() {
+        // v0.15 曾经只留一个总开关；v0.16 按用户要求把三类各自的「开/关」文字换成了真开关，
+        // 但总闸不能失效：**关掉总闸必须全静默**，所以每一类都得同时读两道。
+        val kinds = mapOf(
+            "util/TransactionNotify.kt" to "notifyTransaction",
+            "util/CaptureNotify.kt" to "notifyCapture",
+            "util/CheckReminder.kt" to "notifyCheck"
+        )
+        kinds.forEach { (file, key) ->
             val body = src(file)
-            // 必须真的拿开关去拦，而不是只在注释里提一句
-            val guard = Regex("(Prefs\\(app\\)|prefs)\\.notifyEnabled")
-            assertTrue("$file 必须真的读 Prefs.notifyEnabled 做拦截", guard.containsMatchIn(body))
+            assertTrue(
+                "$file 必须真的读总闸 Prefs.notifyEnabled（关总闸要全静默）",
+                Regex("(Prefs\\(app\\)|prefs)\\.notifyEnabled").containsMatchIn(body)
+            )
+            assertTrue("$file 必须真的读本类开关 $key", body.contains("prefs.$key"))
         }
-        // 旧的三处独立开关名不许再回到源码里
+        // 分开关的默认值必须是开：升级上来的用户行为不该因为多了三个开关就少收提醒
+        val prefs = src("data/Prefs.kt")
+        kinds.values.forEach { key ->
+            assertTrue(
+                "$key 必须默认开（升级后行为不变）",
+                Regex("""var $key: Boolean\s*\n\s*get\(\) = sp\.getBoolean\([^)]*,\s*true\)""")
+                    .containsMatchIn(prefs)
+            )
+        }
+        // 旧的三处独立开关名不许再回来
         val root = File(moduleRoot, "src/main/java")
         val offenders = root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
@@ -615,6 +631,17 @@ class GuardTest {
             .map { it.name }
             .toList()
         assertTrue("通知开关又分散了：$offenders", offenders.isEmpty())
+    }
+
+    @Test
+    fun `通知面板三类必须是开关而不是文字`() {
+        // 用户明确要求：三行右侧的「开 / 关」换成开关按钮。
+        // 断言「这三行由 SettingSwitch 承担」，而不是断言某一版布局的具体写法。
+        val panel = src("ui/NotifyPanel.kt")
+        assertTrue("三类行必须用真开关", panel.contains("SettingSwitch("))
+        assertFalse("不该再退回「开 / 关」两个字", panel.contains("if (active) \"开\" else \"关\""))
+        // 总闸关着时开关要变灰但不清零：分开关存的是用户的选择，不是有效值
+        assertTrue("总闸关着时开关必须禁用而不是被改写", panel.contains("if (gateOn) onCheckedChange(next)"))
     }
 
     @Test
@@ -698,22 +725,49 @@ class GuardTest {
     }
 
     @Test
-    fun `小组件必须是深色圆角卡片且带进度条`() {
-        // v0.14 重做视觉：白纸 + 粗边框那套在深色桌面上像贴了张纸，改成深灰圆角卡片。
-        // 进度条是可自由支配的另一种读法——条子贴底比再读一个数字快。
-        val bg = File(moduleRoot, "src/main/res/drawable/widget_bg.xml").readText()
-        assertTrue("组件底必须是深色实心", bg.contains("<solid") && bg.contains("#232326"))
-        assertTrue("圆角要够大（24dp），不然不像一块卡片", bg.contains("android:radius=\"24dp\""))
+    fun `小组件必须是纸面描边卡且按今日视角排版`() {
+        // v0.16 按交接包「方案 A · 今日视角」重做：纸面 + 2dp 墨描边 + 22dp 圆角，
+        // 主数字从「余额」换成「今日支出」。守卫断言的是交接包里定死的规格，
+        // 而不是某一种实现写法（换实现但规格不变，不该误报）。
+        val card = File(moduleRoot, "src/main/res/drawable/widget_card.xml").readText()
+        assertTrue("卡片底必须是纸面色（走 @color/widget_paper，深色由 values-night 换）",
+            card.contains("@color/widget_paper"))
+        assertTrue("必须有墨色描边", card.contains("<stroke") && card.contains("@color/widget_ink"))
+        assertTrue("圆角必须 22dp（样机 44px ÷2）", card.contains("android:radius=\"22dp\""))
+
+        // 深色不是另画一套布局，而是同一组色名在 values-night 里覆盖
+        val night = File(moduleRoot, "src/main/res/values-night/colors.xml")
+        assertTrue("必须提供深色覆盖", night.exists())
+        assertTrue("深色纸面必须变暗", night.readText().contains("<color name=\"widget_paper\">#1D1C19</color>"))
 
         val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
-        assertTrue("必须有进度条", layout.contains("<ProgressBar"))
+        assertTrue("必须有主数字", layout.contains("@+id/widget_hero"))
+        assertTrue("必须有账期进度条", layout.contains("<ProgressBar"))
         assertTrue("进度条要用自定义 drawable", layout.contains("@drawable/widget_progress"))
         assertTrue("主数字要能自适应长度", layout.contains("autoSizeTextType=\"uniform\""))
+        assertTrue("必须有待还警示行", layout.contains("@+id/widget_alert"))
+        assertTrue("必须有记一笔按钮", layout.contains("@+id/widget_plus"))
 
         val provider = src("ui/widget/DailyWidgetProvider.kt")
         assertTrue("必须真的设置进度", provider.contains("setProgressBar("))
-        assertTrue("触线要把进度条染红（Android 12+）", provider.contains("setProgressTintList"))
         assertTrue("无账期也要给 0 进度，不能留着上一次的值", provider.contains("widget_bar, 100, 0, false"))
+        assertTrue("待还 0 要整行隐藏，不许显示「待还 ¥0.00」", provider.contains("widget_alert, View.GONE"))
+        assertTrue("整卡要能打开 App", provider.contains("widget_root"))
+        assertTrue("「+」要能直达记一笔", provider.contains("EXTRA_OPEN_ADD"))
+        assertTrue("待还行走账本页", provider.contains("EXTRA_OPEN_LEDGER"))
+    }
+
+    @Test
+    fun `小组件日期必须每天自己翻篇`() {
+        // 组件不靠系统轮询（updatePeriodMillis = 0）：自己排 00:05 的闹钟，
+        // 到点重画并把下一次排上；开机/覆盖安装也要能恢复，否则日期会停在重启那天。
+        val provider = src("ui/widget/DailyWidgetProvider.kt")
+        assertTrue("必须自己排每日刷新", provider.contains("fun scheduleDaily("))
+        assertTrue("必须用非精确闹钟（不许为它申请精确闹钟权限）", provider.contains("setAndAllowWhileIdle"))
+        assertTrue("接收器必须重画并续排", src("ui/widget/WidgetTickReceiver.kt").contains("scheduleDaily(context)"))
+        val boot = src("service/BootReceiver.kt")
+        assertTrue("重启后要恢复组件闹钟", boot.contains("DailyWidgetProvider.scheduleDaily(context)"))
+        assertTrue("组件被移除要撤闹钟", provider.contains("fun cancelDaily("))
     }
 
     // ---------------- v0.13：图表动效与热力图语义色 ----------------

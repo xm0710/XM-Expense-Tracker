@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件配色 · 深色（v0.16，对应交接包「方案 D」的深色底）。
+
+  只覆盖纸面/墨/灰/进度槽与警示色；记一笔蓝在深色下仍用 #3D5AF1——
+  描边跟着 widget_ink 变亮，按钮在深色桌面上依然立得住。
+-->
+<resources>
+    <color name="widget_paper">#1D1C19</color>
+    <color name="widget_ink">#F2EFE6</color>
+    <color name="widget_muted">#A39D8C</color>
+    <color name="widget_track">#39362E</color>
+
+    <color name="widget_alert_bg">#3C2417</color>
+    <color name="widget_alert_border">#FF7A3D</color>
+    <color name="widget_alert_text">#FFAB7E</color>
+
+    <color name="widget_blue">#3D5AF1</color>
+    <color name="widget_on_blue">#FFFFFF</color>
+</resources>

@@ -1,4 +1,4 @@
-﻿package com.xm.expense.ui
+package com.xm.expense.ui
 
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -100,6 +100,18 @@ class AppState(context: Context) {
     /** 通知提醒总开关：三类卡片（收支回执 / 待确认 / 每日核对）都读它。 */
     var notifyEnabled by mutableStateOf(true)
         private set
+    /**
+     * 三类分开关（v0.16，只存「本类想不想要」，是否真发还要看总闸）。
+     *
+     * 保存的是用户的选择而不是「有效值」：总闸关掉再打开时，用户之前单独关掉那类
+     * 不该被悄悄重置成开。
+     */
+    var notifyTransaction by mutableStateOf(true)
+        private set
+    var notifyCapture by mutableStateOf(true)
+        private set
+    var notifyCheck by mutableStateOf(true)
+        private set
     /** 本地 Markdown 长文：公告与帮助。离线存、离线渲染。 */
     var documents by mutableStateOf<List<DocPage>>(emptyList())
         private set
@@ -170,6 +182,9 @@ class AppState(context: Context) {
         today = Dates.today()
         keepZeroImports = prefs.keepZeroImports
         notifyEnabled = prefs.notifyEnabled
+        notifyTransaction = prefs.notifyTransaction
+        notifyCapture = prefs.notifyCapture
+        notifyCheck = prefs.notifyCheck
         val all = runCatching { repo.periods() }.getOrDefault(emptyList())
         periods = all.filter { it.hasUsableDates() }
         brokenPeriods = all.filter { !it.hasUsableDates() }
@@ -658,25 +673,55 @@ class AppState(context: Context) {
         refresh()
     }
 
-    // ---------------- 通知提醒（三类卡片共用一套开关） ----------------
+    // ---------------- 通知提醒（总闸 + 三类分开关） ----------------
 
     /**
-     * 开/关三类通知卡片。
+     * 开/关三类通知卡片（总闸）。
      *
-     * 关掉时连闹钟和已弹出的核对提醒一起撤掉：三类共用一个开关，
-     * 就不能留下「开关关了、定时器还在排」的半开状态，否则用户会在某个晚上
+     * 关掉时连闹钟和已弹出的核对提醒一起撤掉：总闸关掉就不能留下
+     * 「开关关了、定时器还在排」的半开状态，否则用户会在某个晚上
      * 又收到一条他以为已经关掉的提醒。
+     *
+     * 重新打开时按「每日核对」自己的开关决定要不要恢复闹钟——
+     * 用户单独关掉的那类，不该被总闸重开悄悄带回。
      */
     fun applyNotifyEnabled(enabled: Boolean) {
         prefs.notifyEnabled = enabled
         notifyEnabled = enabled
-        if (enabled) CheckReminder.schedule(appContext, prefs) else CheckReminder.cancel(appContext)
+        if (enabled && prefs.notifyCheck) {
+            CheckReminder.schedule(appContext, prefs)
+        } else {
+            CheckReminder.cancel(appContext)
+        }
+    }
+
+    /** 收支回执分开关：不影响另外两类，也不改总闸。 */
+    fun applyNotifyTransaction(enabled: Boolean) {
+        prefs.notifyTransaction = enabled
+        notifyTransaction = enabled
+    }
+
+    /** 待确认分开关。 */
+    fun applyNotifyCapture(enabled: Boolean) {
+        prefs.notifyCapture = enabled
+        notifyCapture = enabled
+    }
+
+    /** 每日核对分开关：关掉要立刻撤闹钟，打开要按当前时刻排上。 */
+    fun applyNotifyCheck(enabled: Boolean) {
+        prefs.notifyCheck = enabled
+        notifyCheck = enabled
+        if (enabled && prefs.notifyEnabled) {
+            CheckReminder.schedule(appContext, prefs)
+        } else {
+            CheckReminder.cancel(appContext)
+        }
     }
 
     fun setReminderTime(hour: Int, minute: Int) {
         prefs.remindHour = hour
         prefs.remindMinute = minute
-        if (prefs.notifyEnabled) CheckReminder.schedule(appContext, prefs)
+        if (prefs.notifyEnabled && prefs.notifyCheck) CheckReminder.schedule(appContext, prefs)
         refresh()
     }
 

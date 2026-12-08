@@ -104,6 +104,13 @@
                 android:resource="@xml/widget_daily_info" />
         </receiver>
 
+        <!--
+          小组件的每日重画（v0.16）：自己排的闹钟，到点换日期、推进进度条，不导出。
+        -->
+        <receiver
+            android:name=".ui.widget.WidgetTickReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
