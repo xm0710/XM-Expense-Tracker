@@ -1,15 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  XM·今日（v0.16.1，按交接包「方案 A · 今日视角」实现并压过一版高度）：2×2 纸面卡片。
+  XM·今日（v0.16.2，按交接包「方案 A · 今日视角」实现，第三版比例）：
+  2×2 纸面卡片，把「今天花了多少」做成唯一的主角。
 
   阅读顺序就是「先看什么」：
-    头（品牌 + 日期 + 记一笔）→ 今日支出（主数字）→ 本期支出 / 结余 →
-    账期进度条 → 已过 N/总 N 天 · 日均 → 待还警示行（无欠款整行隐藏）。
+    头（品牌 + 日期 + 记一笔）→ 今日支出（主数字，唯一的大字号）→ 本期 / 结余 →
+    账期进度条 → 已过 N/总 N 天 · 日均 → 待还（实心橙块，无欠款整行隐藏）。
 
-  尺寸换算：交接包是 2 倍图，样机 px ÷ 2 = dp（400px 样机 = 200dp 小组件）。
-  但真机 2×2 常常只有 150~170dp 高（小米 4×7 桌面实测就是偏矮的那档），
-  按样机 1:1 落会正好把待还那行顶出卡片——v0.16.1 把固定高度整体压了约 30dp，
-  并把数字行的「弹性」交给 weight 弹簧，宁可比样机紧一点，也不能缺一块。
+  v0.16.2 的取舍（用户「可以再大胆一点」之后定的）：
+    1. 主数字 22 → 30sp，其余字号一律降到 8.5~11sp——只有一档大字，层次才立得住；
+    2. 次行的标签从「本期支出」收成「本期」，省下的宽度全给金额（9 → 10sp 加粗）；
+    3. 待还从「浅橙底 + 橙描边」改成**实心橙块 + 反白字**，这是整张卡唯一的高饱和块；
+    4. 卡片描边 2 → 3dp、圆角 22 → 26dp，进度条 4 → 6dp，更像张贴纸而不是一块面板。
+
+  尺寸换算：交接包是 2 倍图，样机 px ÷ 2 = dp（400px 样机 = 200dp）。
+  真机 2×2 实测约 156×180dp（小米 4×7 桌面），按样机 1:1 落会正好把待还顶出卡片，
+  所以固定高度只按「180dp 装得下、150dp 走矮版也装得下」来排：
+  满配约 157dp，矮版（收起 capline）约 144dp。
 
   RemoteViews 的 inflater 有类白名单：只能用 LinearLayout / FrameLayout / TextView /
   ImageView / ProgressBar 这些，别换成 ConstraintLayout 或自定义 View。
@@ -32,24 +39,24 @@
 
         <TextView
             android:id="@+id/widget_logo"
-            android:layout_width="12dp"
-            android:layout_height="12dp"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
             android:background="@drawable/widget_logo_bg"
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="X"
             android:textColor="@color/widget_paper"
-            android:textSize="7sp"
+            android:textSize="8sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
+            android:layout_marginStart="5dp"
             android:includeFontPadding="false"
             android:text="@string/widget_brand"
             android:textColor="@color/widget_ink"
-            android:textSize="10.5sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <!--
@@ -75,55 +82,60 @@
 
         <TextView
             android:id="@+id/widget_plus"
-            android:layout_width="18dp"
-            android:layout_height="18dp"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/widget_plus_bg"
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="+"
             android:textColor="@color/widget_on_blue"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 主数字的标签与数字 -->
+    <!-- 主数字的标签：小、灰、带字距，退到数字后面去 -->
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="5dp"
         android:includeFontPadding="false"
+        android:letterSpacing="0.06"
         android:text="@string/widget_today_label"
         android:textColor="@color/widget_muted"
-        android:textSize="9.5sp"
+        android:textSize="9sp"
         android:textStyle="bold" />
 
-    <!-- 金额可能很长（¥123,456.78），autoSize 保证 2×2 里不被截断 -->
+    <!--
+      主数字：整张卡唯一的大字号（30sp），金额再长就 autoSize 缩，绝不截断。
+      letterSpacing 收一点，让「¥229.83」更紧凑、更有重量。
+    -->
     <TextView
         android:id="@+id/widget_hero"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:autoSizeMaxTextSize="22sp"
-        android:autoSizeMinTextSize="12sp"
+        android:autoSizeMaxTextSize="30sp"
+        android:autoSizeMinTextSize="15sp"
         android:autoSizeStepGranularity="1sp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
         android:includeFontPadding="false"
+        android:letterSpacing="-0.02"
         android:maxLines="1"
         android:text="¥0.00"
         android:textColor="@color/widget_ink"
-        android:textSize="22sp"
+        android:textSize="30sp"
         android:textStyle="bold" />
 
     <!--
-      次级行：本期支出 / 结余。
+      次级行：本期 / 结余。标签收成两个字，宽度全让给金额。
       两组各自「标签+金额」贴着，中间的弹簧吃掉多余宽度——
       之前把 weight 给了金额，宽度一紧它先被省略成「¥1,200.」。
     -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="5dp"
         android:orientation="horizontal">
 
         <TextView
@@ -132,7 +144,7 @@
             android:includeFontPadding="false"
             android:text="@string/widget_period_spent"
             android:textColor="@color/widget_muted"
-            android:textSize="9sp" />
+            android:textSize="8.5sp" />
 
         <TextView
             android:id="@+id/widget_period_value"
@@ -142,7 +154,7 @@
             android:maxLines="1"
             android:text="¥0.00"
             android:textColor="@color/widget_ink"
-            android:textSize="9sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -157,7 +169,7 @@
             android:includeFontPadding="false"
             android:text="@string/widget_balance_label"
             android:textColor="@color/widget_muted"
-            android:textSize="9sp" />
+            android:textSize="8.5sp" />
 
         <TextView
             android:id="@+id/widget_balance_value"
@@ -167,7 +179,7 @@
             android:maxLines="1"
             android:text="¥0.00"
             android:textColor="@color/widget_ink"
-            android:textSize="9sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -175,8 +187,8 @@
         android:id="@+id/widget_bar"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="4dp"
-        android:layout_marginTop="7dp"
+        android:layout_height="6dp"
+        android:layout_marginTop="6dp"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/widget_progress" />
@@ -226,7 +238,7 @@
     </LinearLayout>
 
     <!--
-      弹簧：把待还行压到底部。必须是带 weight 的 LinearLayout——
+      弹簧：把待还压到底部。必须是带 weight 的 LinearLayout——
       RemoteViews 放一个裸 <View> 会抛 "Class not allowed to be inflated"。
       高度不够时它会先被压到 0，所以上面每一项都必须自己收敛，别指望这里兜底。
     -->
@@ -236,7 +248,7 @@
         android:layout_weight="1"
         android:orientation="vertical" />
 
-    <!-- 待还警示行：无欠款时整行隐藏，不留空条 -->
+    <!-- 待还：实心橙块 + 反白字，无欠款时整行隐藏，不留空条 -->
     <LinearLayout
         android:id="@+id/widget_alert"
         android:layout_width="match_parent"
@@ -244,31 +256,32 @@
         android:background="@drawable/widget_alert_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="7dp"
-        android:paddingTop="4.5dp"
-        android:paddingEnd="7dp"
-        android:paddingBottom="4.5dp">
+        android:paddingStart="8dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="5dp">
 
         <TextView
             android:id="@+id/widget_alert_ic"
-            android:layout_width="11dp"
-            android:layout_height="11dp"
+            android:layout_width="13dp"
+            android:layout_height="13dp"
             android:background="@drawable/widget_alert_ic_bg"
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="!"
-            android:textColor="@color/widget_on_blue"
-            android:textSize="7sp"
+            android:textColor="@color/widget_alert_solid"
+            android:textSize="8sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:includeFontPadding="false"
+            android:letterSpacing="0.04"
             android:text="@string/widget_debt_label"
-            android:textColor="@color/widget_alert_text"
+            android:textColor="@color/widget_on_alert"
             android:textSize="9.5sp"
             android:textStyle="bold" />
 
@@ -279,8 +292,8 @@
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text="¥0.00"
-            android:textColor="@color/widget_alert_text"
-            android:textSize="9.5sp"
+            android:textColor="@color/widget_on_alert"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 小组件「+」按钮底（v0.16）：记一笔蓝圆钮 + 1.5dp 墨色描边（样机 3px ÷2）。 -->
+<!-- 小组件「+」按钮底（v0.16.2）：记一笔蓝圆钮 + 2dp 墨色描边（加粗一档，跟卡片描边对齐）。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="oval">
     <solid android:color="@color/widget_blue" />
     <stroke
-        android:width="1.5dp"
+        android:width="2dp"
         android:color="@color/widget_ink" />
 </shape>

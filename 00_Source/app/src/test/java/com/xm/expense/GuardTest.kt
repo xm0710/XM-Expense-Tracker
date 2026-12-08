@@ -726,14 +726,16 @@ class GuardTest {
 
     @Test
     fun `小组件必须是纸面描边卡且按今日视角排版`() {
-        // v0.16 按交接包「方案 A · 今日视角」重做：纸面 + 2dp 墨描边 + 22dp 圆角，
-        // 主数字从「余额」换成「今日支出」。守卫断言的是交接包里定死的规格，
+        // v0.16 按交接包「方案 A · 今日视角」重做：纸面 + 墨描边 + 大圆角，
+        // 主数字从「余额」换成「今日支出」。守卫断言的是设计规格，
         // 而不是某一种实现写法（换实现但规格不变，不该误报）。
+        // v0.16.2「再大胆一点」按真机 156dp 宽加了一档：描边 3dp、圆角 26dp。
         val card = File(moduleRoot, "src/main/res/drawable/widget_card.xml").readText()
         assertTrue("卡片底必须是纸面色（走 @color/widget_paper，深色由 values-night 换）",
             card.contains("@color/widget_paper"))
         assertTrue("必须有墨色描边", card.contains("<stroke") && card.contains("@color/widget_ink"))
-        assertTrue("圆角必须 22dp（样机 44px ÷2）", card.contains("android:radius=\"22dp\""))
+        assertTrue("圆角必须 26dp（v0.16.2 从 22dp 加一档）", card.contains("android:radius=\"26dp\""))
+        assertTrue("描边必须 3dp（真机 156dp 宽，2dp 太软）", card.contains("android:width=\"3dp\""))
 
         // 深色不是另画一套布局，而是同一组色名在 values-night 里覆盖
         val night = File(moduleRoot, "src/main/res/values-night/colors.xml")
@@ -755,6 +757,31 @@ class GuardTest {
         assertTrue("整卡要能打开 App", provider.contains("widget_root"))
         assertTrue("「+」要能直达记一笔", provider.contains("EXTRA_OPEN_ADD"))
         assertTrue("待还行走账本页", provider.contains("EXTRA_OPEN_LEDGER"))
+    }
+
+    @Test
+    fun `小组件只许有一档大字且待还必须是实心块`() {
+        // v0.16.2 用户「可以再大胆一点」之后定下的两条版式原则：
+        // 1) 整张卡只有主数字一档大字，其余全部压到 11sp 以下——
+        //    两三个字号都很大时层次会互相抵消，看着「挤」而不是「有重点」；
+        // 2) 待还从浅色提示条升级为实心橙块：它是卡里唯一的高饱和面，
+        //    也是唯一带行动含义的一行，必须一眼扫到。
+        val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
+        val sizes = Regex("android:textSize=\"([0-9.]+)sp\"").findAll(layout)
+            .map { it.groupValues[1].toDouble() }.toList()
+        assertTrue("主数字必须 30sp", sizes.contains(30.0))
+        val mids = sizes.filter { it >= 12.0 && it < 30.0 }
+        assertTrue("除了主数字与「+」符号，不许有 12~29sp 的字号，实际有 $mids", mids.isEmpty())
+        assertTrue("主数字要能缩到装得下", layout.contains("android:autoSizeMinTextSize=\"15sp\""))
+        assertTrue("次行标签必须收短，宽度让给金额", layout.contains("@string/widget_period_spent"))
+
+        val alertBg = File(moduleRoot, "src/main/res/drawable/widget_alert_bg.xml").readText()
+        assertTrue("待还底必须是实心橙块", alertBg.contains("@color/widget_alert_solid"))
+        assertTrue("实心块不再描边", !alertBg.contains("<stroke"))
+        assertTrue("块内文字必须反白（走 on_alert，不写死白）",
+            layout.contains("@color/widget_on_alert"))
+        val night = File(moduleRoot, "src/main/res/values-night/colors.xml").readText()
+        assertTrue("深色下实心块要换亮橙", night.contains("<color name=\"widget_alert_solid\">#FF7A3D</color>"))
     }
 
     @Test

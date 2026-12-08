@@ -6,6 +6,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.xm.expense.ui.widget.DailyWidgetProvider
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,6 +24,7 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class WidgetDailyTest {
 
     private fun context(): Context = ApplicationProvider.getApplicationContext()
@@ -77,6 +79,46 @@ class WidgetDailyTest {
             "正常版要显示说明行",
             full.findViewById<View>(R.id.widget_capline).visibility == View.VISIBLE
         )
+    }
+
+    @Test
+    fun `真实 2x2 尺寸里待还行不能被顶出卡片`() {
+        // 这是 v0.16 / v0.16.1 两次真机返工的教训：
+        // 只断言「id 在、文字在」是测不出「最底一块被裁掉」的——必须真的量一遍高度。
+        // 小米 4×7 桌面 2×2 实测约 156×180dp（矮的那档约 150dp 高，走 compact）。
+        val ctx = context()
+        val dm = ctx.resources.displayMetrics.density
+
+        fun fits(heightDp: Int, compact: Boolean): String? {
+            val root = DailyWidgetProvider.render(ctx, compact = compact).apply(ctx, null)
+            // 没有账期时待还原本是 GONE，这里显式打开，要量的就是「最满」的样子
+            root.findViewById<View>(R.id.widget_alert).visibility = View.VISIBLE
+            val w = (156 * dm).toInt()
+            val h = (heightDp * dm).toInt()
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, w, h)
+            val alert = root.findViewById<View>(R.id.widget_alert)
+            val overflow = alert.bottom - root.height
+            if (overflow > 1) {
+                val trace = (root as android.view.ViewGroup).let { g ->
+                    (0 until g.childCount).joinToString(" / ") { i ->
+                        val c = g.getChildAt(i)
+                        "${c.javaClass.simpleName}@${c.top}-${c.bottom}"
+                    }
+                }
+                return "${heightDp}dp（compact=$compact）下待还超出 ${overflow}px / 卡高 ${root.height}px｜$trace"
+            }
+            // 横向同理：金额不许被压到 0 宽
+            val period = root.findViewById<View>(R.id.widget_period_value)
+            if (period.width <= 0) return "${heightDp}dp 下「本期」金额被压成 0 宽"
+            return null
+        }
+
+        assertEquals("180dp 满配应装得下（真机实测高度）", null, fits(180, compact = false))
+        assertEquals("150dp 矮版应装得下（更小的 2×2）", null, fits(150, compact = true))
     }
 
     @Test
