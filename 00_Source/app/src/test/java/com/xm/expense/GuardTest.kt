@@ -43,6 +43,48 @@ class GuardTest {
 
     private fun buildGradle() = File(moduleRoot, "build.gradle.kts").readText()
 
+    // ---------------- 通知上岛 ----------------
+
+    @Test
+    fun `三类通知必须走同一个岛投递口，不许各自直发`() {
+        // v0.15 的坑：岛链路被整条删掉后，三类通知各自 NotificationManager.notify，
+        // 结果一条都上不了岛，而且没有自检入口，真机上根本判断不出是哪次改动弄坏的。
+        // 约定：岛参数只有一份实现，三类通知都必须经它投递。
+        val entry = src("util/island/PromotedIsland.kt")
+        assertTrue("投递口必须有 post()", entry.contains("fun post("))
+        assertTrue("必须挂 superx 模板参数", entry.contains("KEY_TEMPLATE"))
+        assertTrue("必须挂 island_data", entry.contains("KEY_ISLAND_DATA"))
+        assertTrue("岛卡片必须限时收回", entry.contains("HOLD_MS"))
+
+        listOf(
+            "util/TransactionNotify.kt",
+            "util/CaptureNotify.kt",
+            "util/CheckReminder.kt"
+        ).forEach { path ->
+            val body = src(path)
+            assertTrue("$path 必须经 PromotedIsland.post 投递", body.contains("PromotedIsland.post("))
+            assertFalse(
+                "$path 不许自己 notify（会漏掉岛参数，直接退回普通通知）",
+                Regex("""\bnm\.notify\(""").containsMatchIn(body)
+            )
+        }
+    }
+
+    @Test
+    fun `上岛所需权限与自检入口必须都在`() {
+        assertTrue(
+            "缺 POST_PROMOTED_NOTIFICATIONS：Android 16 上没有它岛根本不出现",
+            manifest().contains("android.permission.POST_PROMOTED_NOTIFICATIONS")
+        )
+        val panel = src("ui/NotifyPanel.kt")
+        assertTrue("设置页必须有岛自检入口，否则没法验证", panel.contains("岛自检"))
+        assertTrue("设置页必须能申请提升通知权限", panel.contains("PromotedIsland.PERMISSION_PROMOTED"))
+        assertTrue(
+            "自检必须走生产同一条投递路径",
+            src("util/island/PromotedIsland.kt").contains("fun selfTest(")
+        )
+    }
+
     // ---------------- 权限边界 ----------------
 
     @Test
@@ -587,15 +629,21 @@ class GuardTest {
     }
 
     @Test
-    fun `三类提醒都必须是干净的标准通知`() {
-        // 三类提醒都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
-        // v0.14 起彻底删掉私有协议链路：只剩 NotificationCompat 一条路，没有第二条分支可走。
+    fun `三类提醒必须是标准通知，岛参数只做装饰`() {
+        // v0.15.1 的取舍：岛参数是「装饰层」——能不能弹只由 POST_NOTIFICATIONS 决定，
+        // 系统不认岛参数时仍必须是一条能弹、点得开的普通通知（v0.12 就栽在「认不出就整条消失」）。
+        // 所以三类文件只负责造一条标准通知，投递统一交给 PromotedIsland（见上一条守卫）。
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             val body = src(file)
             assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
-            assertTrue("$file 必须真的发出去（nm.notify）", body.contains("nm.notify("))
             // 小图标必须是单色 24dp 矢量：拿 108dp 彩色启动图当小图标，状态栏会渲染成一块色
             assertTrue("$file 通知小图标必须统一用 ic_notify", body.contains("setSmallIcon(R.drawable.ic_notify)"))
+            assertFalse("$file 不许借媒体样式换岛皮肤（皮肤该由岛协议决定）", body.contains("MediaStyle"))
+            assertFalse("$file 不许自己 setOngoing（收回由投递口统一计时）", body.contains("setOngoing("))
+            assertFalse(
+                "$file 不许自己往 extras 里塞协议字段（只许经 PromotedIsland）",
+                body.contains("notification.superx") || body.contains("miui.focus") || body.contains("island_data")
+            )
         }
         val icon = File(moduleRoot, "src/main/res/drawable/ic_notify.xml").readText()
         assertTrue("通知小图标必须是矢量", icon.contains("<vector"))
@@ -603,26 +651,26 @@ class GuardTest {
     }
 
     @Test
-    fun `源码里不许再出现私有通知协议的痕迹`() {
-        // v0.14 把整条私有协议链路删了，v0.15 连渠道 id、偏好键和逆向取证的字样一起清掉。
-        // 这条守卫防的是「哪天又被翻出来」：注释、变量名、字符串都算——
-        // 留着就会有人以为还要装什么，才能让通知长得不一样。
-        val banned = listOf(
-            "miui.focus", "superx", "SuperxIsland", "IslandPoster", "IslandProbe",
-            "MediaIsland", "XmsfGate", "超级岛", "上岛", "媒体岛", "灵动复刻",
-            "灵动蓝盒", "蓝盒", "实验台"
+    fun `厂商协议字样只许出现在岛投递层里`() {
+        // v0.14 把整条协议删了，v0.15.1 只在 util/island/ 里接回一份实现。
+        // 这条守卫防两头：一是又被「顺手清理」删掉，二是协议字段散到业务代码里、
+        // 下次谁改哪一处都说不清通知为什么不上岛。
+        val protocol = listOf(
+            "miui.focus", "notification.superx", "island_data",
+            "FLAG_SUPERX", "MediaIsland", "XmsfGate", "IslandProbe"
         )
         val root = File(moduleRoot, "src/main/java")
         val offenders = mutableListOf<String>()
         root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
+            .filter { !it.path.replace('\\', '/').contains("/util/island/") }
             .forEach { f ->
                 val body = f.readText()
-                banned.forEach { word ->
+                protocol.forEach { word ->
                     if (body.contains(word)) offenders += "${f.name}: $word"
                 }
             }
-        assertTrue("这些文件里还留着私有协议相关字样：$offenders", offenders.isEmpty())
+        assertTrue("这些文件绕过投递层直写了协议字段：$offenders", offenders.isEmpty())
     }
 
     @Test

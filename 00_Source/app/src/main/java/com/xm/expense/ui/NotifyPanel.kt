@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.ReminderPlan
+import com.xm.expense.util.island.PromotedIsland
 
 /**
  * 通知提醒（v0.15）：**一个开关管三类卡片**。
@@ -60,6 +61,16 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
         } else {
             onMessage("通知权限被拒绝，提醒发不出来；可在系统设置里重新允许")
         }
+    }
+
+    // Android 16 的「提升通知」：没有它，岛卡片不会出现（普通通知还照常弹）。
+    val promotedPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        onMessage(
+            if (granted) "已允许提升通知，再点一次「岛自检」看岛"
+            else "提升通知被拒：岛不会出现，可去系统设置 → 通知 → 提升通知里允许"
+        )
     }
 
     fun turnOn() {
@@ -141,6 +152,39 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                     )
                 },
                 enabled = state.notifyEnabled,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // v0.15.1：把「能不能上岛」变成可点的自检。
+        // v0.14 删掉实验台后，岛上不上得去只能靠猜；这里用与生产完全相同的一条路径发样本卡。
+        DividerLine()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton(
+                "岛自检",
+                onClick = {
+                    val keys = state.islandSelfTest()
+                    onMessage(
+                        when {
+                            keys < 0 -> "通知权限没开，先允许通知再自检"
+                            keys == 0 -> "样本卡没发出去（无渠道或投递被拦），先点「现在试一次」确认通知通"
+                            else -> "已发样本卡（$keys 个岛键，正常 8）：岛应显示 20 秒。没上岛就点右边授权提升通知"
+                        }
+                    )
+                },
+                enabled = state.notifyEnabled,
+                modifier = Modifier.weight(1f)
+            )
+            GhostButton(
+                if (state.needsPromotedPermission()) "授权提升通知" else "提升通知已就绪",
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        promotedPermission.launch(PromotedIsland.PERMISSION_PROMOTED)
+                    } else {
+                        onMessage("这台机器不是 Android 16，没有提升通道，直接点「岛自检」看岛")
+                    }
+                },
+                enabled = state.needsPromotedPermission(),
                 modifier = Modifier.weight(1f)
             )
         }

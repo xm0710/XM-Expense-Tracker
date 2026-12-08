@@ -16,6 +16,7 @@ import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.ReminderPlan
 import com.xm.expense.service.ReminderReceiver
 import com.xm.expense.ui.MainActivity
+import com.xm.expense.util.island.PromotedIsland
 
 /**
  * 每日「核对捕获记录」提醒——三类通知卡片的第三类。
@@ -168,7 +169,6 @@ object CheckReminder {
     }
 
     private fun notifyPending(context: Context, count: Int, preview: String) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(EXTRA_OPEN_CAPTURES, true)
@@ -184,17 +184,16 @@ object CheckReminder {
         } else {
             context.getString(R.string.remind_text_detail, preview, count)
         }
-        // 只发干净的标准通知，不挂任何厂商私有字段：
-        // 曾经在这条通知上挂过厂商私有参数，结果参数不被认可时整条通知都没了——
-        // 提醒能不能弹，绝不能取决于某个 ROM 认不认我们的字段。
+        val title = context.getString(R.string.remind_title, count)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(context.getString(R.string.remind_title, count))
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pi)
-            .setAutoCancel(true)
             .build()
-        runCatching { nm.notify(NOTIFY_ID, notification) }
+        // v0.15.1：三类通知统一经 PromotedIsland 投递（岛参数 + 20 秒收回）。
+        // 岛参数只是「装饰层」：系统认就上岛，不认仍是一条普通提醒，不会像 v0.12 那样被吞掉。
+        PromotedIsland.post(context, NOTIFY_ID, notification, title, text, "待核对 $count 笔")
     }
 }

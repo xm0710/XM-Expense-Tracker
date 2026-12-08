@@ -683,6 +683,18 @@ class AppState(context: Context) {
     /** 设置页「现在提醒一次」：验证通知权限与渠道是否通。 */
     fun remindNow(): Boolean = CheckReminder.notifyNow(appContext, pendingCaptures.size)
 
+    /**
+     * 设置页「岛自检」：用生产同一条路径发一张样本岛卡片。
+     *
+     * 返回值：挂上的岛键数量（正常 8），-1 = 没有通知权限，0 = 投递失败。
+     */
+    fun islandSelfTest(): Int =
+        com.xm.expense.util.island.PromotedIsland.selfTest(appContext)
+
+    /** 这台机器要不要「提升通知」权限（Android 16+ 才需要）。 */
+    fun needsPromotedPermission(): Boolean =
+        com.xm.expense.util.island.PromotedIsland.needsPromotedPermission(appContext)
+
     fun reminderLabel(): String =
         com.xm.expense.domain.ReminderPlan.label(remindHour, remindMinute)
 

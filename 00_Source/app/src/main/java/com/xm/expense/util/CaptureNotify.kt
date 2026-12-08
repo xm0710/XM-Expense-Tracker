@@ -12,6 +12,7 @@ import com.xm.expense.data.Prefs
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
+import com.xm.expense.util.island.PromotedIsland
 
 /**
  * 待确认提醒：捕获到一笔支付、落进「待确认」表之后立刻推一条普通通知。
@@ -78,21 +79,18 @@ object CaptureNotify {
             }
             val body = listOf(detail, more).filter { it.isNotBlank() }.joinToString(" · ")
 
-            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(
-                NOTIFY_ID,
-                NotificationCompat.Builder(app, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_notify)
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                    .setAutoCancel(true)
-                    .setContentIntent(openCaptures(app))
-                    .build()
-            )
-            true
+            val n = NotificationCompat.Builder(app, CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setContentIntent(openCaptures(app))
+                .build()
+
+            // v0.15.1：与收支回执同一条投递口径（岛参数 + 20 秒收回）。
+            PromotedIsland.post(app, NOTIFY_ID, n, title, body, amount)
         }.getOrDefault(false)
     }
 

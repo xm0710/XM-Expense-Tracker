@@ -12,6 +12,7 @@ import com.xm.expense.data.Prefs
 import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
+import com.xm.expense.util.island.PromotedIsland
 
 /**
  * 收支回执：每笔收入/支出/退款入账后推**一条普通通知**。
@@ -125,22 +126,20 @@ object TransactionNotify {
                 money
             }
 
-            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(
-                NOTIFY_ID,
-                NotificationCompat.Builder(app, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_notify)
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    // 正文比一行长：折叠态给摘要，展开态给全句，不让关键数字被省略号吃掉
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setCategory(NotificationCompat.CATEGORY_STATUS)
-                    .setAutoCancel(true)
-                    .setContentIntent(openApp(app, NOTIFY_ID))
-                    .build()
-            )
-            true
+            val n = NotificationCompat.Builder(app, CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(title)
+                .setContentText(body)
+                // 正文比一行长：折叠态给摘要，展开态给全句，不让关键数字被省略号吃掉
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setContentIntent(openApp(app, NOTIFY_ID))
+                .build()
+
+            // v0.15.1：三类通知统一经 PromotedIsland 投递（岛参数 + 20 秒收回）。
+            // 只在各自的 notify 前「装饰一下」，渠道/图标/点击意图仍归这里管。
+            PromotedIsland.post(app, NOTIFY_ID, n, title, body, Money.formatYuan(amountCents))
         }.getOrDefault(false)
     }
 
