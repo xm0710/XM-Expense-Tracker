@@ -21,8 +21,9 @@ import org.robolectric.annotation.GraphicsMode
  * 塞错图不会编译报错、也不会崩，只会在真机上表现成「缩小态显示成默认图」——
  * v0.16.3 及以前就是这样：六个槽位全塞彩色桌标位图，胶囊认不了，退回系统默认图。
  *
- * 约定：缩小态（small_icon）+ 状态栏 ticker + AOD（global_light）必须是**单色资源**；
- * 展开态（big_icon）+ 通知大图（expand_icon）+ 背景（global_dark）必须是**彩色位图**。
+ * 约定：胶囊（small_icon）+ 展开态（big_icon）+ 通知大图（expand_icon）+ 背景（global_dark）
+ * 都是**原色资源图标**（桌面那张）；状态栏 ticker 与 AOD（global_light）是**单色剪影资源**。
+ * 关键约束是「必须是资源 Icon」——位图 Icon 会被岛静默丢掉。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -48,26 +49,29 @@ class IslandIconTest {
     }
 
     @Test
-    fun `缩小态三个槽位必须是单色资源图标`() {
+    fun `胶囊拿原色图标，状态栏与 AOD 拿单色剪影`() {
         val pics = decorated().extras.getBundle(PromotedIsland.EXTRA_PICS)
         assertNotNull("必须挂上图片槽位", pics)
-        for (name in listOf("small_icon", "ticker", "global_light")) {
-            val icon = slot(pics!!, name)
-            assertEquals("$name 必须是资源 Icon（能被系统染色）", Icon.TYPE_RESOURCE, icon.type)
+
+        val pill = slot(pics!!, "small_icon")
+        assertEquals("胶囊必须是资源 Icon（位图会被系统丢掉）", Icon.TYPE_RESOURCE, pill.type)
+        assertEquals("胶囊必须指向桌面原图标 ic_launcher", R.drawable.ic_launcher, pill.resId)
+
+        for (name in listOf("ticker", "global_light")) {
+            val icon = slot(pics, name)
+            assertEquals("$name 必须是资源 Icon", Icon.TYPE_RESOURCE, icon.type)
             assertEquals("$name 必须指向单色剪影 ic_island_mono", R.drawable.ic_island_mono, icon.resId)
         }
     }
 
     @Test
-    fun `展开态三个槽位必须是彩色原图标`() {
+    fun `展开态三个槽位必须是原色图标`() {
         val pics = decorated().extras.getBundle(PromotedIsland.EXTRA_PICS)
         assertNotNull("必须挂上图片槽位", pics)
         for (name in listOf("big_icon", "expand_icon", "global_dark")) {
             val icon = slot(pics!!, name)
-            // 真机上是 getApplicationIcon 抽出来的位图；单测环境取不到桌标时会退到系统图，
-            // 所以这里断言的是「不许复用单色剪影」，而不是死盯 TYPE_BITMAP。
-            val isMono = icon.type == Icon.TYPE_RESOURCE && icon.resId == R.drawable.ic_island_mono
-            assertEquals("$name 必须是原图标，不能是缩小态那张单色剪影", false, isMono)
+            assertEquals("$name 必须是资源 Icon", Icon.TYPE_RESOURCE, icon.type)
+            assertEquals("$name 必须指向桌面原图标", R.drawable.ic_launcher, icon.resId)
         }
     }
 

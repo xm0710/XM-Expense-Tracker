@@ -4,10 +4,6 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
@@ -143,7 +139,7 @@ object PromotedIsland {
         text: String,
         shortCritical: String
     ): Notification {
-        val icon = appIcon(context)
+        val icon = colorIcon(context)
         val mono = monoIcon(context)
 
         n.extras.putAll(
@@ -267,17 +263,23 @@ object PromotedIsland {
     }
 
     /**
-     * 六个槽位按「单色 / 彩色」分开填。
+     * 六个槽位按「单色 / 原色」分开填。
      *
-     * - 缩小态胶囊（`small_icon`）、状态栏 ticker、AOD 常亮：只吃单色剪影 → [mono]；
-     * - 展开卡左侧图标（`big_icon`）、通知大图（`expand_icon`）、深色背景图（`global_dark`）：给彩色原图标。
+     * v0.16.5 的关键认知（真机实测）：
+     * - 缩小态胶囊**确实是原样渲染**给它的图，不会强制染色——给白色剪影就出来三条白杠，
+     *   所以想让它显示「原本的图标」，就得给彩色原图标；
+     * - 但**必须是资源 Icon**：之前给的是 `Icon.createWithBitmap` 的位图，胶囊读不了，
+     *   才退成了系统默认图。资源形式的矢量图它认。
+     *
+     * 于是：胶囊（`small_icon`）→ 彩色原图标资源；状态栏 ticker 与 AOD 仍用单色剪影
+     * （那两处是真的只收白色剪影，给彩色会糊）；展开卡与通知大图 → 彩色原图标。
      *
      * 值必须是 Icon（Parcelable）；Bitmap 直接塞进 Bundle 系统读不出来。
      */
     private fun picsBundle(color: Icon, mono: Icon): Bundle = Bundle().apply {
         putParcelable(SLOT_TICKER, mono)
         putParcelable(SLOT_BIG_ICON, color)
-        putParcelable(SLOT_SMALL_ICON, mono)
+        putParcelable(SLOT_SMALL_ICON, color)
         putParcelable(SLOT_EXPAND_ICON, color)
         putParcelable(SLOT_GLOBAL_LIGHT, mono)
         putParcelable(SLOT_GLOBAL_DARK, color)
@@ -345,42 +347,28 @@ object PromotedIsland {
         }.toString()
 
     /**
-     * 彩色原图标：直接取桌面图标，不做任何裁切/重绘——「原本的图标」就是它。
+     * 彩色原图标：直接指到 `ic_launcher` 这份矢量——和桌面图标是同一张图。
      *
-     * 取不到时退到自家的 `ic_launcher` 资源，**不许退系统信息图标**：
-     * 岛上出现一个「i」比不出现更让人困惑（v0.16.4 之前就是这条退路）。
+     * 为什么不再用 `getApplicationIcon` 抽位图：真机上岛内槽位对「位图 Icon」不认，
+     * 会静默退回系统默认图（v0.16.3 及以前岛上不是自家图标就是这个原因）。
+     * 资源 Icon 它认，而且深色/浅色、大小屏都由系统按需光栅化。
      */
-    private fun appIcon(context: Context): Icon = runCatching {
-        val drawable = context.packageManager.getApplicationIcon(context.packageName)
-        Icon.createWithBitmap(drawableToBitmap(drawable))
-    }.getOrElse {
+    private fun colorIcon(context: Context): Icon =
         Icon.createWithResource(context, R.drawable.ic_launcher)
-    }
 
     /**
-     * 单色剪影：给缩小态胶囊、ticker、AOD 用（`ic_island_mono`，与桌面图标同形）。
+     * 单色剪影：只给状态栏 ticker 与 AOD 常亮（`ic_island_mono`，与桌面图标同形）。
      *
-     * 走资源 Icon 而不是位图：系统自己按胶囊/状态栏配色染色，深色浅色都不会出现「白块」。
+     * 走资源 Icon 而不是位图：系统自己按状态栏配色染色，深色浅色都不会出现「白块」。
      */
     private fun monoIcon(context: Context): Icon =
         Icon.createWithResource(context, R.drawable.ic_island_mono)
 
     /**
      * 供三类通知设置 `setLargeIcon`：通知本体（下拉通知栏）显示的也是这张原图标，
-     * 不要和岛内那张单色剪影混用——通知栏是彩色的，用剪影会显得像别人的通知。
+     * 不要和状态栏那张单色剪影混用——通知栏是彩色的，用剪影会显得像别人的通知。
      */
-    fun largeIcon(context: Context): Icon = appIcon(context)
-
-    private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) return drawable.bitmap
-        val w = maxOf(drawable.intrinsicWidth, 96)
-        val h = maxOf(drawable.intrinsicHeight, 96)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawable.setBounds(0, 0, w, h)
-        drawable.draw(canvas)
-        return bmp
-    }
+    fun largeIcon(context: Context): Icon = colorIcon(context)
 
     /** 诊断用：这条通知里到底挂上了几个岛键（少一个都说明代码没跑到）。 */
     fun countIslandKeys(n: Notification?): Int {

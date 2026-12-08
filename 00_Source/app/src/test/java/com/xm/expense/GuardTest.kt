@@ -678,14 +678,25 @@ class GuardTest {
     }
 
     @Test
-    fun `岛的缩小态必须是单色剪影而展开态用原图标`() {
-        // v0.16.4 真机反馈：岛上不显示「原本的图标」。原因是六个图片槽位一律塞了彩色桌标位图，
-        // 缩小态胶囊只吃「单色、透明底」，拿到彩色图就被替换成默认图。
-        // 约定：small_icon / ticker / global_light 给单色剪影；big_icon / expand_icon / global_dark 给原色图。
+    fun `岛内图标必须是资源 Icon 且胶囊给原色`() {
+        // v0.16.4 真机：缩小态胶囊出来的是三条白杠。两件事同时定了下来：
+        // 1) 胶囊是**原样渲染**给它的图，不强制染色——想要「原本的图标」就得给彩色原图；
+        // 2) 它只认**资源 Icon**，`Icon.createWithBitmap` 的位图会被静默丢掉、
+        //    退回系统默认图（v0.16.3 及以前岛上不是自家图标，根因就在这里）。
+        // 所以：胶囊/展开卡/通知大图 → 原色资源；ticker/AOD → 单色剪影资源。
         val provider = src("util/island/PromotedIsland.kt")
-        assertTrue("缩小态槽位必须给单色图", provider.contains("putParcelable(SLOT_SMALL_ICON, mono)"))
-        assertTrue("展开态槽位必须给原色图", provider.contains("putParcelable(SLOT_BIG_ICON, color)"))
-        assertTrue("单色图必须走资源 Icon（系统自己染色）", provider.contains("R.drawable.ic_island_mono"))
+        assertTrue("胶囊槽位必须给原色图", provider.contains("putParcelable(SLOT_SMALL_ICON, color)"))
+        assertTrue("状态栏与 AOD 必须给单色剪影", provider.contains("putParcelable(SLOT_TICKER, mono)"))
+        assertTrue("AOD 槽位也必须单色", provider.contains("putParcelable(SLOT_GLOBAL_LIGHT, mono)"))
+        assertTrue("原色图必须指向 ic_launcher 资源", provider.contains("Icon.createWithResource(context, R.drawable.ic_launcher)"))
+        assertTrue("单色图必须走资源 Icon", provider.contains("R.drawable.ic_island_mono"))
+        val codeOnly = provider.lines()
+            .filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("//") || it.trimStart().startsWith("/*") }
+            .joinToString("\n")
+        assertFalse(
+            "岛投递层不许再出现位图 Icon（胶囊读不了，会退回默认图）",
+            codeOnly.contains("Icon.createWithBitmap")
+        )
         assertTrue("通知大图要能拿到原图标", provider.contains("fun largeIcon("))
 
         val mono = File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml")
@@ -694,7 +705,7 @@ class GuardTest {
         val fills = Regex("android:fillColor=\"(#[0-9A-Fa-f]{6,8})\"").findAll(text)
             .map { it.groupValues[1].uppercase() }.toSet()
         assertEquals("单色剪影只能有一种填充色", setOf("#FFFFFF"), fills)
-        assertFalse("单色剪影不许带底色方块（胶囊本身就是深色）", text.contains("M0,0h108v108"))
+        assertFalse("单色剪影不许带底色方块（状态栏本身就窄）", text.contains("M0,0h108v108"))
 
         // 形状必须和桌面图标一致：三条横条、前两条等长、第三条短
         val launcher = File(moduleRoot, "src/main/res/drawable/ic_launcher.xml").readText()
