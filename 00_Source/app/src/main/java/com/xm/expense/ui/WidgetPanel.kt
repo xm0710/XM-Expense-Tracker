@@ -226,10 +226,10 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
     }
 
     BrutalCard(borderColor = Palette.Line) {
-        Text("岛链路实验台（只有媒体通道有效）", style = LabelStyle, color = Palette.Muted)
+        Text("岛链路实验台（生产用媒体通道）", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "真机结论：焦点参数、官方实况、防聚合全部只当普通通知弹；唯一能出岛的是媒体通道。日常只用「媒体·退后台」验证，其余按钮留给换机或系统升级后复验。",
+            "真机结论：焦点参数、官方实况、防聚合全部只当普通通知弹；唯一稳定出岛的是媒体通道。新加了「灵动复刻」——照搬灵动蓝盒 1.7.1 的 superx 新协议 + Android 16 提升通知，先点「授权提升通知」再点它。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )
@@ -244,6 +244,11 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
             GhostButton("焦点·完整", onClick = { runLab("焦点完整") { IslandLab.postFocusFull(it) } })
             GhostButton("焦点·退后台", onClick = { runLab("焦点退后台") { IslandLab.postFocusFullRetreat(it) } })
             GhostButton("媒体·退后台", onClick = { runLab("媒体退后台") { IslandLab.postMediaRetreat(it) } })
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("灵动复刻", onClick = { runLab("灵动复刻") { IslandLab.postSuperx(it) } })
+            GhostButton("授权提升通知", onClick = { runLab("授权提升通知") { IslandLab.requestPromoted(it) } })
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

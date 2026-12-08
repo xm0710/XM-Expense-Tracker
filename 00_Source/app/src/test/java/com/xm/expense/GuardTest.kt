@@ -780,4 +780,65 @@ class GuardTest {
         // 否则永远在「自己脸上弹自己的岛」这个不可能成立的场景里打转。
         assertTrue("焦点也必须能退后台再测", lab.contains("fun postFocusFullRetreat("))
     }
+
+    @Test
+    fun `灵动复刻必须挂齐三层且不许污染生产`() {
+        // v0.13.11：逆向灵动蓝盒 1.7.1 的 MiuiGlowTester 后发现，它比我们多挂了三层：
+        // ① notification.superx.* 新协议开关；② island_data 包；③ Android 16 官方提升通道。
+        // 这三层任缺一层系统就不给岛，所以每层都得有守卫锚点。
+        val superx = src("util/island/SuperxIsland.kt")
+
+        // ① 新协议开关：template=7 / islandNotify=1 / showNotify=1 / operation=1 / legacy=true
+        assertTrue("必须挂 template", superx.contains("notification.superx.template"))
+        assertTrue("template 必须取 7（灵动蓝盒的值）", superx.contains("putInt(KEY_TEMPLATE, 7)"))
+        assertTrue("必须挂 islandNotify", superx.contains("notification.superx.islandNotify"))
+        assertTrue("必须挂 showNotify", superx.contains("notification.superx.showNotify"))
+        assertTrue("必须挂 operation", superx.contains("notification.superx.operation"))
+        assertTrue("必须挂 legacy 兼容位", superx.contains("notification.superx.legacy"))
+
+        // ② island_data 包：左图标 + baseInfos（岛上正文从这里读，不是只从 JSON 读）
+        assertTrue("必须塞 island_data 包", superx.contains("\"island_data\""))
+        assertTrue("必须有左图标槽", superx.contains("island.superx.leftInfo.icon"))
+        assertTrue("必须有 baseInfos 正文", superx.contains("notification.superx.baseInfos.content"))
+        assertTrue("baseInfos 图标值必须是 Icon", superx.contains("putParcelable(KEY_BASE_ICON, icon)"))
+
+        // ③ Android 16 官方提升：extras 布尔 + 反射两个 Builder 方法 + 权限常量
+        assertTrue("必须挂官方向导布尔", superx.contains("android.requestPromotedOngoing"))
+        assertTrue("必须反射 setRequestPromotedOngoing", superx.contains("setRequestPromotedOngoing"))
+        assertTrue("必须反射 setShortCriticalText", superx.contains("setShortCriticalText"))
+        assertTrue("必须有短文案键", superx.contains("android.shortCriticalText"))
+        assertTrue(
+            "必须有提升通知权限常量",
+            superx.contains("android.permission.POST_PROMOTED_NOTIFICATIONS")
+        )
+        assertTrue("反射只能在 SDK>=36 时做", superx.contains("Build.VERSION.SDK_INT >= 36"))
+
+        // 旧协议仍要保留：三层同时挂才有对照意义
+        assertTrue("必须保留 miui.focus.param", superx.contains("miui.focus.param"))
+        assertTrue("必须保留 miui.focus.pics", superx.contains("miui.focus.pics"))
+        assertTrue("图片槽位名要对齐 ticker/big_icon/...", superx.contains("\"big_icon\""))
+        assertTrue("flags 必须带灵动蓝盒那个岛位", superx.contains("FLAG_SUPERX = 0x00040000"))
+
+        // 实验台必须能一键复刻，并报出「到底挂上了几条键」
+        val lab = src("util/island/IslandLab.kt")
+        assertTrue("实验台必须有灵动复刻", lab.contains("fun postSuperx("))
+        assertTrue("灵动复刻必须用独立 id 4397", lab.contains("ID_SUPERX = 4397"))
+        assertTrue("实验台必须能申请提升通知", lab.contains("fun requestPromoted("))
+        assertTrue("必须自检键数", lab.contains("countSuperxKeys"))
+
+        // 生产不许被污染：媒体通道是唯一被真机证实的路径，没验证前不能换
+        assertTrue(
+            "收支卡片仍必须走媒体岛",
+            src("util/BudgetIsland.kt").contains("MediaIsland.post(")
+        )
+        assertTrue(
+            "待确认卡片仍必须走媒体岛",
+            src("util/CaptureIsland.kt").contains("MediaIsland.post(")
+        )
+        assertTrue(
+            "superx 只许出现在实验台，不许进生产投递",
+            !src("util/BudgetIsland.kt").contains("SuperxIsland") &&
+                !src("util/CaptureIsland.kt").contains("SuperxIsland")
+        )
+    }
 }

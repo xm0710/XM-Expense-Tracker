@@ -38,7 +38,12 @@ object IslandLab {
     private const val ID_GROUPED = 4395
     private const val ID_FOCUS_FULL = 4396
 
-    private val LAB_IDS = intArrayOf(ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED, ID_FOCUS_FULL)
+    /** v0.13.11：复刻灵动蓝盒的 superx 新协议 + Android 16 官方提升通道。 */
+    private const val ID_SUPERX = 4397
+
+    private val LAB_IDS = intArrayOf(
+        ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED, ID_FOCUS_FULL, ID_SUPERX
+    )
 
     /** 媒体实验必须保住 session 引用，token 失效就不算播放类了。 */
     private var mediaSession: MediaSession? = null
@@ -211,10 +216,19 @@ object IslandLab {
         })
     }.toString()
 
-    /** 图片包：键名必须是 `miui.focus.pic_*`，值必须是 Icon（Parcelable），Bitmap 不行。 */
+    /**
+     * 图片包：值必须是 Icon（Parcelable），Bitmap 不行。
+     *
+     * v0.13.11 更正槽位名：逆向灵动蓝盒发现它对外的键是
+     * `ticker / big_icon / small_icon / expand_icon / global_light / global_dark`，
+     * JSON 里的 `pic` 字段直接引用这些名字；此前用的 `miui.focus.pic_*` 是 HyperBridge
+     * 的自命名，两者都能被解析，但先按主流写法对齐。
+     */
     private fun picsBundle(context: Context): android.os.Bundle {
         val icon = appIcon(context)
         return android.os.Bundle().apply {
+            listOf("ticker", "big_icon", "small_icon", "expand_icon", "global_light", "global_dark")
+                .forEach { putParcelable(it, icon) }
             putParcelable("miui.focus.pic_imageText", icon)
             putParcelable("miui.focus.pic_large_icon", icon)
             putParcelable("miui.focus.pic_app_icon", icon)
@@ -261,6 +275,65 @@ object IslandLab {
             runCatching { activity.moveTaskToBack(true) }
         }, 2500)
         return "$verdict｜2.5 秒后自动退到桌面，请回桌面看岛"
+    }
+
+    /**
+     * 2d) 灵动复刻：把第三方 App（灵动蓝盒 1.7.1）那套「能出岛」的完整挂法照搬一次。
+     *
+     * 它比我们此前所有的尝试都多了三层，缺一层系统就不认（详见 [SuperxIsland] 类注释）：
+     *  - `notification.superx.*` 新协议开关（template=7 / islandNotify=1 / showNotify=1）；
+     *  - `island_data` 包（左图标 + baseInfos 标题正文图标）；
+     *  - Android 16 官方提升通道（`android.requestPromotedOngoing` + 反射
+     *    `setRequestPromotedOngoing(true)` + `android.shortCriticalText`）。
+     *
+     * 返回值把「系统到底收到了什么」一起报出来：键数、flags、提升权限、全库参数条数、
+     * focusType。这样一次点击就能分清是「没挂上」还是「挂上了但不画」。
+     */
+    fun postSuperx(context: Context): String {
+        val app = context.applicationContext
+        ensureChannel(app)
+        SuperxIsland.ensureChannel(app)
+        clearLab(app)
+        val title = "支出 ¥25.00"
+        val text = "微信 · 待确认"
+        val short = "¥25.00"
+        val n = SuperxIsland.build(app, title, text, short, null)
+        val ok = runCatching { nm(app)?.notify(ID_SUPERX, n); true }.getOrDefault(false)
+        val keys = SuperxIsland.countSuperxKeys(n)
+        Thread.sleep(700)
+        val active = runCatching {
+            nm(app)?.activeNotifications?.firstOrNull { it.id == ID_SUPERX }
+        }.getOrNull()
+        val alive = active != null
+        val flags = active?.notification?.flags
+        val a = if (RootShell.available()) RootShell.run("dumpsys notification --noredact | grep -c 'miui.focus.param'", allowNonZero = true)?.trim() else null
+        val focus = if (RootShell.available()) {
+            RootShell.run(
+                "dumpsys notification --noredact | grep -A 6 'pkg=$app.packageName' | grep -o 'focusType=[^ ]*' | sort | uniq -c",
+                allowNonZero = true
+            )?.trim()
+        } else null
+        val promoted = when {
+            Build.VERSION.SDK_INT < 36 -> "SDK ${Build.VERSION.SDK_INT} 无提升通道"
+            SuperxIsland.promotedGranted(app) -> "提升通知已授权"
+            else -> "提升通知未授权（先点「授权提升通知」）"
+        }
+        return buildString {
+            append("灵动复刻：投递=").append(ok)
+            append("｜还在=").append(alive)
+            append("｜superx 键=").append(keys).append("/8")
+            append("｜flags=").append(flags)
+            append("｜").append(promoted)
+            append("｜全库参数=").append(a ?: "无 root")
+            append("｜focusType=").append(focus?.ifBlank { "无" } ?: "无 root")
+        }
+    }
+
+    /** 申请 Android 16 的「提升通知」权限（运行时权限，不授权官方通道走不通）。 */
+    fun requestPromoted(context: Context): String {
+        val activity = activityOf(context)
+            ?: return "提升通知：拿不到 Activity，请去系统设置手动授予"
+        return SuperxIsland.requestPromoted(activity)
     }
 
     /**

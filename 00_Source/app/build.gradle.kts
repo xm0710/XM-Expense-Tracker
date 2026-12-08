@@ -45,8 +45,8 @@ android {
         //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
         // v0.13.10：媒体卡内容改由 session metadata 决定——不更新 metadata 三类卡片全长得一样；
         //       投递时写 title/artist，停 15 秒后自动 cancel + STATE_NONE
-        versionCode = 27
-        versionName = "0.13.10"
+        versionCode = 28
+        versionName = "0.13.11"
     }
 
     testOptions {
