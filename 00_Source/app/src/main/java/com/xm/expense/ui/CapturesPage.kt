@@ -120,25 +120,25 @@ fun CapturesScreen(
             }
 
             // ---------- 每日提醒 ----------
-            BrutalCard(borderColor = if (state.remindEnabled) Palette.Base else Palette.Muted) {
+            BrutalCard(borderColor = if (state.notifyEnabled) Palette.Base else Palette.Muted) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("每日核对提醒", style = LabelStyle, color = Palette.Muted, modifier = Modifier.weight(1f))
                     Tag(
-                        if (state.remindEnabled) "每天 ${state.reminderLabel()}" else "未开启",
-                        if (state.remindEnabled) Palette.Base else Palette.Muted
+                        if (state.notifyEnabled) "每天 ${state.reminderLabel()}" else "通知已关",
+                        if (state.notifyEnabled) Palette.Base else Palette.Muted
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "到点只在真的有待核对记录时提醒，没有就不打扰。" +
-                        "时间、开关都在设置页里改。",
+                        "它和收支回执、待确认共用设置页里的一个通知开关。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton("去设置", onOpenSettings, modifier = Modifier.weight(1f))
-                    if (state.remindEnabled) {
+                    if (state.notifyEnabled) {
                         GhostButton(
                             "现在提醒一次",
                             onClick = {

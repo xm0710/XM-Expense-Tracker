@@ -380,11 +380,16 @@ class GuardTest {
     }
 
     @Test
-    fun `每日提醒默认关闭且重启后要能自己恢复`() {
+    fun `提醒时刻有默认值且重启后要能自己恢复`() {
+        // v0.15 起每日提醒没有独立开关，只剩「几点」；默认值必须在，否则没设过时排不出闹钟。
         val prefs = src("data/Prefs.kt")
         assertTrue(
-            "提醒开关必须默认 false，装完就开始弹通知不可接受",
-            prefs.contains("getBoolean(\"remind_enabled\", false)")
+            "提醒小时必须有默认值（21 点）",
+            prefs.contains("getInt(\"remind_hour\", 21)")
+        )
+        assertTrue(
+            "提醒分钟必须有默认值（30 分）",
+            prefs.contains("getInt(\"remind_minute\", 30)")
         )
         // 闹钟不跨重启保留：没有这条，用户设的提醒会在下次重启后永久消失
         val m = manifest()
@@ -417,7 +422,7 @@ class GuardTest {
         assertTrue("标签归一化必须走 Tags", repo.contains("Tags.normalize"))
     }
 
-    // ---------------- v0.7：双档位 / 批量修改 / 小组件 / 超级岛（v0.10 起守卫改为底线模型） ----------------
+    // ---------------- v0.7：双档位 / 批量修改 / 小组件（v0.10 起守卫改为底线模型） ----------------
 
     @Test
     fun `记账链路必须走底线风险确认，不再有池参数`() {
@@ -531,14 +536,43 @@ class GuardTest {
     }
 
     @Test
-    fun `收支提醒总开关必须默认开`() {
-        // 收支提醒是用户主动操作后的即时反馈，默认关开箱就等于没提醒。
-        // 存储键沿用 budget_island_enabled：老用户关过的不该被重置回开。
+    fun `通知提醒总开关必须默认开且有旧键迁移`() {
+        // 收支回执是用户主动操作后的即时反馈，默认关开箱就等于没提醒。
+        // v0.15 起三类卡片共用一个键 `notify_enabled`；旧键只在迁移时读一次，
+        // 老用户关过这个开关的不会被重置回开。
         val prefs = src("data/Prefs.kt")
         assertTrue(
-            "预算提醒必须默认开",
-            prefs.contains("getBoolean(\"budget_island_enabled\", true)")
+            "通知提醒必须默认开",
+            prefs.contains("getBoolean(KEY_NOTIFY, true)")
         )
+        assertTrue(
+            "必须有新键定义",
+            prefs.contains("KEY_NOTIFY = \"notify_enabled\"")
+        )
+        assertTrue(
+            "必须承认旧键并迁移（否则老用户的关闭状态会丢）",
+            prefs.contains("KEY_LEGACY_NOTIFY") && prefs.contains("remove(KEY_LEGACY_NOTIFY)")
+        )
+    }
+
+    @Test
+    fun `三类通知必须共用一个总开关`() {
+        // v0.15 拍板：三类卡片只留一个开关，关掉即全静默（定时闹钟也一并取消）。
+        // 这条守卫防的是「哪天又在某一类上单独加个开关」，那样用户又得三处找。
+        for (file in listOf("util/TransactionNotify.kt", "util/CaptureNotify.kt", "util/CheckReminder.kt")) {
+            val body = src(file)
+            // 必须真的拿开关去拦，而不是只在注释里提一句
+            val guard = Regex("(Prefs\\(app\\)|prefs)\\.notifyEnabled")
+            assertTrue("$file 必须真的读 Prefs.notifyEnabled 做拦截", guard.containsMatchIn(body))
+        }
+        // 旧的三处独立开关名不许再回到源码里
+        val root = File(moduleRoot, "src/main/java")
+        val offenders = root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { body -> body.readText().let { it.contains("remindEnabled") || it.contains("transactionNotifyEnabled") } }
+            .map { it.name }
+            .toList()
+        assertTrue("通知开关又分散了：$offenders", offenders.isEmpty())
     }
 
     @Test
@@ -555,7 +589,7 @@ class GuardTest {
     @Test
     fun `三类提醒都必须是干净的标准通知`() {
         // 三类提醒都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
-        // v0.14 起彻底删掉超级岛链路：只剩 NotificationCompat 一条路，没有第二条分支可走。
+        // v0.14 起彻底删掉私有协议链路：只剩 NotificationCompat 一条路，没有第二条分支可走。
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             val body = src(file)
             assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
@@ -569,12 +603,14 @@ class GuardTest {
     }
 
     @Test
-    fun `源码里不许再出现超级岛与实验台字样`() {
-        // v0.14 把整条私有协议链路删了。这条守卫防的是「哪天又被翻出来」：
-        // 注释、变量名、字符串都算——留着就会有人以为要装什么才能上岛。
+    fun `源码里不许再出现私有通知协议的痕迹`() {
+        // v0.14 把整条私有协议链路删了，v0.15 连渠道 id、偏好键和逆向取证的字样一起清掉。
+        // 这条守卫防的是「哪天又被翻出来」：注释、变量名、字符串都算——
+        // 留着就会有人以为还要装什么，才能让通知长得不一样。
         val banned = listOf(
             "miui.focus", "superx", "SuperxIsland", "IslandPoster", "IslandProbe",
-            "MediaIsland", "XmsfGate", "超级岛", "上岛", "媒体岛", "灵动复刻"
+            "MediaIsland", "XmsfGate", "超级岛", "上岛", "媒体岛", "灵动复刻",
+            "灵动蓝盒", "蓝盒", "实验台"
         )
         val root = File(moduleRoot, "src/main/java")
         val offenders = mutableListOf<String>()
@@ -586,15 +622,19 @@ class GuardTest {
                     if (body.contains(word)) offenders += "${f.name}: $word"
                 }
             }
-        assertTrue("这些文件里还留着超级岛相关字样：$offenders", offenders.isEmpty())
+        assertTrue("这些文件里还留着私有协议相关字样：$offenders", offenders.isEmpty())
     }
 
     @Test
-    fun `通知渠道名不许再叫岛`() {
-        // 渠道 id 可以沿用旧键（用户设置延续），但用户看得到的渠道名必须是「收支提醒」。
+    fun `通知渠道必须是中性名且旧渠道被清掉`() {
+        // v0.15：渠道 id 从旧链路名改成 xm_transaction，旧渠道在 ensureChannel 里删掉；
+        // 否则系统设置里会留下一条用户看不懂、又关不掉的空渠道。
+        val notify = src("util/TransactionNotify.kt")
+        assertTrue("渠道 id 必须是 xm_transaction", notify.contains("CHANNEL = \"xm_transaction\""))
+        assertTrue("旧渠道必须被删除", notify.contains("deleteNotificationChannel(LEGACY_CHANNEL)"))
         val strings = File(moduleRoot, "src/main/res/values/strings.xml").readText()
         assertTrue("收支提醒渠道名必须是「收支提醒」", strings.contains("<string name=\"transaction_channel\">收支提醒</string>"))
-        assertFalse("渠道名不许出现超级岛", strings.contains("超级岛"))
+        assertFalse("渠道名不许出现私有协议字样", strings.contains("超级岛"))
     }
 
     @Test

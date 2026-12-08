@@ -83,9 +83,7 @@ class AppState(context: Context) {
     /** 无障碍服务是否已在系统里启用；回到前台时刷新。 */
     var a11yGranted by mutableStateOf(false)
         private set
-    /** 每日核对提醒：开关与时刻。改完立刻重排闹钟。 */
-    var remindEnabled by mutableStateOf(false)
-        private set
+    /** 每日核对提醒的时刻。开关不在这里：三类通知统一由 [notifyEnabled] 管。 */
     var remindHour by mutableStateOf(com.xm.expense.domain.ReminderPlan.DEFAULT_HOUR)
         private set
     var remindMinute by mutableStateOf(com.xm.expense.domain.ReminderPlan.DEFAULT_MINUTE)
@@ -99,8 +97,8 @@ class AppState(context: Context) {
     /** 导入时是否保留 0 元流水（导入弹窗的开关，跨次记住）。 */
     var keepZeroImports by mutableStateOf(false)
         private set
-    /** 收支提醒（普通通知）总开关。 */
-    var transactionNotifyEnabled by mutableStateOf(true)
+    /** 通知提醒总开关：三类卡片（收支回执 / 待确认 / 每日核对）都读它。 */
+    var notifyEnabled by mutableStateOf(true)
         private set
     /** 本地 Markdown 长文：公告与帮助。离线存、离线渲染。 */
     var documents by mutableStateOf<List<DocPage>>(emptyList())
@@ -119,8 +117,8 @@ class AppState(context: Context) {
     /**【保护吃饭底线】开关（界面与记账链路都读它）。 */
     val protectFloorEnabled: Boolean get() = prefs.protectMealFloor
 
-    /**【预算提醒】开关。 */
-    val transactionNotifyOn: Boolean get() = prefs.transactionNotifyEnabled
+    /** 通知提醒总开关（只读镜像，供界面判断）。 */
+    val notifyOn: Boolean get() = prefs.notifyEnabled
     var today by mutableStateOf(Dates.today())
         private set
 
@@ -171,7 +169,7 @@ class AppState(context: Context) {
     fun refresh() {
         today = Dates.today()
         keepZeroImports = prefs.keepZeroImports
-        transactionNotifyEnabled = prefs.transactionNotifyEnabled
+        notifyEnabled = prefs.notifyEnabled
         val all = runCatching { repo.periods() }.getOrDefault(emptyList())
         periods = all.filter { it.hasUsableDates() }
         brokenPeriods = all.filter { !it.hasUsableDates() }
@@ -189,7 +187,6 @@ class AppState(context: Context) {
         repayments = runCatching { repo.repayments() }.getOrDefault(emptyList())
         captureGranted = NotificationAccess.isGranted(appContext)
         a11yGranted = A11yAccess.isGranted(appContext)
-        remindEnabled = prefs.remindEnabled
         remindHour = prefs.remindHour
         remindMinute = prefs.remindMinute
         snapshot = cur?.let {
@@ -661,19 +658,25 @@ class AppState(context: Context) {
         refresh()
     }
 
-    // ---------------- 每日核对提醒 ----------------
+    // ---------------- 通知提醒（三类卡片共用一套开关） ----------------
 
-    /** 开关 + 立刻重排闹钟。关掉时连已弹出的提醒一起撤掉。 */
-    fun setReminderEnabled(enabled: Boolean) {
-        prefs.remindEnabled = enabled
+    /**
+     * 开/关三类通知卡片。
+     *
+     * 关掉时连闹钟和已弹出的核对提醒一起撤掉：三类共用一个开关，
+     * 就不能留下「开关关了、定时器还在排」的半开状态，否则用户会在某个晚上
+     * 又收到一条他以为已经关掉的提醒。
+     */
+    fun applyNotifyEnabled(enabled: Boolean) {
+        prefs.notifyEnabled = enabled
+        notifyEnabled = enabled
         if (enabled) CheckReminder.schedule(appContext, prefs) else CheckReminder.cancel(appContext)
-        refresh()
     }
 
     fun setReminderTime(hour: Int, minute: Int) {
         prefs.remindHour = hour
         prefs.remindMinute = minute
-        if (prefs.remindEnabled) CheckReminder.schedule(appContext, prefs)
+        if (prefs.notifyEnabled) CheckReminder.schedule(appContext, prefs)
         refresh()
     }
 
@@ -719,15 +722,10 @@ class AppState(context: Context) {
         return null
     }
 
-    /** 设置开关：保护吃饭底线 / 预算提醒。 */
+    /** 设置开关：保护吃饭底线。 */
     fun setProtectMealFloor(enabled: Boolean) {
         prefs.protectMealFloor = enabled
         refresh()
-    }
-
-    fun applyTransactionNotifyEnabled(enabled: Boolean) {
-        prefs.transactionNotifyEnabled = enabled
-        transactionNotifyEnabled = enabled
     }
 
     fun ignoreCapture(id: String) {

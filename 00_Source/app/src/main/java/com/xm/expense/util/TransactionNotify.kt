@@ -14,7 +14,10 @@ import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
 
 /**
- * 收支提醒：每笔收入/支出/退款入账后推**一条普通通知**。
+ * 收支回执：每笔收入/支出/退款入账后推**一条普通通知**。
+ *
+ * 三类通知卡片里的第一类（另外两类见 [CaptureNotify] 与 [CheckReminder]），
+ * 三者共用 [Prefs.notifyEnabled] 一个总开关：关掉就三类全静默。
  *
  * 定位（v0.14 拍板）：这就是一条通知，不带任何厂商私有参数。
  * 系统怎么展示由系统决定——支持花样的机型自己会把普通通知渲染成更醒目的样子，
@@ -25,16 +28,20 @@ import com.xm.expense.ui.MainActivity
  * 内容：收支类型 + 金额、余额、安全底线、可自由支配；触线时多说一句。
  * 行为：固定 id，后一笔覆盖前一笔，不在通知栏堆一串；点开进首页。
  *
- * 开关：Prefs.transactionNotifyEnabled（设置页「预算提醒」），关闭后完全不推。
  * 所有系统调用都包 runCatching——通知失败绝不能影响记账本身。
  */
 object TransactionNotify {
 
     /**
-     * 渠道 id 沿用旧值：这样老用户在这个渠道上做过的静音/横幅设置能延续下来，
-     * 不会因为换名字凭空多出一个"新渠道"再把通知响一次。
+     * 渠道 id。v0.14 及以前叫 `budget_island`（旧链路的遗留名），v0.15 改成中性名。
+     *
+     * 旧渠道会在 [ensureChannel] 里删掉，避免系统设置里留下一个用户永远看不懂、
+     * 又关不掉的空渠道。
      */
-    const val CHANNEL = "budget_island"
+    const val CHANNEL = "xm_transaction"
+
+    /** 旧渠道 id，只用于清理。 */
+    private const val LEGACY_CHANNEL = "budget_island"
 
     /** 固定通知 id：每笔收支刷新同一条。 */
     private const val NOTIFY_ID = 4301
@@ -48,6 +55,8 @@ object TransactionNotify {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // 旧渠道先清掉：它只是一个改名前的壳子，留着只会让系统设置里多一条用户看不懂的条目。
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL) }
         // 渠道一旦建过，名字和描述就归用户所有，这里不覆盖用户改过的设置；
         // 只在不存在时按当前文案建一次。
         if (nm.getNotificationChannel(CHANNEL) != null) return
@@ -86,7 +95,7 @@ object TransactionNotify {
         risk: Boolean
     ): Boolean {
         val app = context.applicationContext
-        if (!Prefs(app).transactionNotifyEnabled) return false
+        if (!Prefs(app).notifyEnabled) return false
         if (!canPost(app)) return false
 
         return runCatching {

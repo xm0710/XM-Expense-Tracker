@@ -18,7 +18,10 @@ import com.xm.expense.service.ReminderReceiver
 import com.xm.expense.ui.MainActivity
 
 /**
- * 每日「核对捕获记录」提醒。
+ * 每日「核对捕获记录」提醒——三类通知卡片的第三类。
+ *
+ * 开关不在这里：和 [TransactionNotify]、[CaptureNotify] 共用 [Prefs.notifyEnabled] 一个总开关。
+ * 关掉总开关会连闹钟一起取消，所以不存在「开关关了但每天晚上还在排」的情况。
  *
  * 为什么用 AlarmManager 而不是 WorkManager：本项目一个依赖都不想多背，
  * 而且需求就是「每天固定时刻响一次」，闹钟本身就能做到。代价是要自己处理重启，
@@ -86,10 +89,11 @@ object CheckReminder {
      * 按当前偏好重排下一次闹钟。
      *
      * 每次都先取消再排：改时间后旧闹钟必须消失，否则会在旧时刻多响一次。
+     * 总开关关着就直接取消，连渠道都不建——关了通知还建渠道，系统设置里会凭空多一条。
      */
     fun schedule(context: Context, prefs: Prefs) {
         val app = context.applicationContext
-        if (!prefs.remindEnabled) {
+        if (!prefs.notifyEnabled) {
             cancel(app)
             return
         }
@@ -118,7 +122,7 @@ object CheckReminder {
 
     /** 开机 / 更新后按偏好重排；App 冷启动也会调一次，兜住被系统清掉的闹钟。 */
     fun rescheduleFromPrefs(context: Context, prefs: Prefs) {
-        if (prefs.remindEnabled) schedule(context, prefs) else cancel(context)
+        if (prefs.notifyEnabled) schedule(context, prefs) else cancel(context)
     }
 
     /**
@@ -129,6 +133,11 @@ object CheckReminder {
     fun onAlarm(context: Context): Int {
         val app = context.applicationContext
         val prefs = Prefs(app)
+        // 总开关被关掉之后，残留的闹钟不能再响：一声不响地收摊，并把下一次也取消。
+        if (!prefs.notifyEnabled) {
+            cancel(app)
+            return 0
+        }
         val pending = runCatching {
             Repo.get(app).captures(CaptureStatus.PENDING)
         }.getOrDefault(emptyList())
@@ -151,6 +160,7 @@ object CheckReminder {
     /** 设置页「现在提醒一次」：用来确认通知权限和渠道都是通的。 */
     fun notifyNow(context: Context, pendingCount: Int): Boolean {
         val app = context.applicationContext
+        if (!Prefs(app).notifyEnabled) return false
         if (!canPost(app)) return false
         ensureChannel(app)
         notifyPending(app, pendingCount, "")

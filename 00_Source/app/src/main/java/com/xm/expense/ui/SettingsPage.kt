@@ -43,8 +43,8 @@ import kotlinx.coroutines.delay
  *  2. 不常用但确实存在的（无障碍捕获、历史公告）折叠起来，默认收起；
  *  3. 说明只留一句，长的进折叠面板——一屏塞满解释文字，等于什么都没说。
  *
- * 上一版留在这里的「厂商私有协议适配」与「链路实验台」已整体移除：
- * 那条路依赖私有字段与设备白名单，个人分发包走不通，留着只会让人以为还要装什么。
+ * 早前试过的「厂商私有通知协议适配」已整体移除：那条路依赖私有字段与设备白名单，
+ * 个人分发包走不通，留着只会让人以为还要装什么。现在只发标准通知。
  */
 @Composable
 fun SettingsPage(
@@ -155,25 +155,13 @@ fun SettingsPage(
                         "仅展示底线数字，任何消费都不拦截"
                     }
                 )
-
-                DividerLine()
-
-                SettingToggleRow(
-                    title = "预算提醒",
-                    checked = state.transactionNotifyEnabled,
-                    onCheckedChange = { next ->
-                        state.applyTransactionNotifyEnabled(next)
-                        onMessage(if (next) "已开启：收支入账后推一条通知" else "已关闭收支提醒")
-                    },
-                    desc = "收支发生时推一条通知，展示金额、余额与可花额度"
-                )
             }
 
-            // ---------- 2. 自动记账捕获 ----------
-            CapturePanel(state = state, onMessage = onMessage)
+            // ---------- 2. 通知提醒（三类卡片共用一个开关） ----------
+            NotifyPanel(state = state, onMessage = onMessage)
 
-            // ---------- 3. 核对提醒 ----------
-            ReminderPanel(state = state, onMessage = onMessage)
+            // ---------- 3. 自动记账捕获 ----------
+            CapturePanel(state = state, onMessage = onMessage)
 
             // ---------- 4. 桌面小组件 ----------
             WidgetPanel(state = state, onMessage = onMessage)

@@ -1,5 +1,6 @@
 package com.xm.expense.ui
 
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -7,12 +8,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,21 +24,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.ReminderPlan
 
 /**
- * 每日核对提醒（v0.14 重排）：开关、改时间、试一次，一行解决。
+ * 通知提醒（v0.15）：**一个开关管三类卡片**。
  *
- * 三个必须说清楚的点，压进了开关下方那一句：
- *  1. 只在真有「待核对」记录时提醒——否则用户会以为这是个准点报时器；
- *  2. 用普通闹钟，可能晚几分钟，但不需要额外的精确闹钟权限；
- *  3. 通知权限（Android 13+）没给的话提醒发不出来，开关会当场说明白。
+ * 三类卡片是：
+ *  1. 收支回执——记完一笔，推金额与可花额度（[com.xm.expense.util.TransactionNotify]）；
+ *  2. 待确认——捕获到支付时提醒去核对（[com.xm.expense.util.CaptureNotify]）；
+ *  3. 每日核对——每天固定时刻，且真有未核记录才响（[com.xm.expense.util.CheckReminder]）。
+ *
+ * v0.14 及以前这三类各挂各的开关，用户得在三张卡片里分别找；
+ * 现在收成一个，关掉就全静默、闹钟一并取消。三类的关系写在开关下面，
+ * 不让用户猜「我关了总开关，为什么晚上还响」。
+ *
+ * 「通知捕获」是另一回事：那是**要不要读别人家的通知**，属于权限授权，
+ * 不该和「要不要给自己发提醒」挤在一个开关里。它留在自动记账捕获分组。
  */
 @Composable
-fun ReminderPanel(state: AppState, onMessage: (String) -> Unit) {
+fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
     val context = LocalContext.current
     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -42,60 +55,92 @@ fun ReminderPanel(state: AppState, onMessage: (String) -> Unit) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            state.setReminderEnabled(true)
-            onMessage("已开启：每天 ${state.reminderLabel()} 提醒核对")
+            state.applyNotifyEnabled(true)
+            onMessage("已开启：三类通知都会推")
         } else {
             onMessage("通知权限被拒绝，提醒发不出来；可在系统设置里重新允许")
         }
     }
 
     fun turnOn() {
-        if (Build.VERSION.SDK_INT >= 33 &&
+        val needsPermission = Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
+            PackageManager.PERMISSION_GRANTED
+        if (needsPermission) {
             permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            state.setReminderEnabled(true)
-            onMessage("已开启：每天 ${state.reminderLabel()} 提醒核对")
+            state.applyNotifyEnabled(true)
+            onMessage("已开启：三类通知都会推")
         }
     }
 
-    SettingsGroup(title = "核对提醒") {
+    SettingsGroup(title = "通知提醒") {
         SettingToggleRow(
-            title = "每日核对提醒",
-            checked = state.remindEnabled,
+            title = "通知提醒",
+            checked = state.notifyEnabled,
             onCheckedChange = { next ->
-                if (!next) {
-                    state.setReminderEnabled(false)
-                    onMessage("已关闭每日提醒")
-                } else if (state.remindEnabled) {
-                    onMessage("提醒已经开着")
-                } else {
-                    turnOn()
+                when {
+                    next && state.notifyEnabled -> onMessage("通知提醒已经开着")
+                    next -> turnOn()
+                    else -> {
+                        state.applyNotifyEnabled(false)
+                        onMessage("已关闭：三类通知全部静默，定时提醒也一并取消")
+                    }
                 }
             },
-            desc = if (state.remindEnabled) {
-                "每天 ${state.reminderLabel()}；只有存在待核对记录时才提醒"
+            desc = if (state.notifyEnabled) {
+                "三类通知都开着，关掉即全部静默"
             } else {
-                "关闭中 · 默认关闭，需要你自己打开"
+                "全部静默 · 打开后三类一起恢复"
             }
         )
+
+        DividerLine()
+        Text("这个开关同时管三类卡片", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(10.dp))
+
+        NotifyKindRow(
+            title = "收支回执",
+            desc = "记完一笔，推金额、余额与可花额度",
+            active = state.notifyEnabled
+        )
+        Spacer(Modifier.height(8.dp))
+        NotifyKindRow(
+            title = "待确认",
+            desc = if (state.prefs.captureEnabled) {
+                "捕获到支付时，提醒去核对"
+            } else {
+                "捕获没开，暂时不会有这一类"
+            },
+            active = state.notifyEnabled && state.prefs.captureEnabled
+        )
+        Spacer(Modifier.height(8.dp))
+        NotifyKindRow(
+            title = "每日核对",
+            desc = "每天 ${state.reminderLabel()}，有待核对记录才响",
+            active = state.notifyEnabled
+        )
+
+        DividerLine()
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton(
                 "改时间（${state.reminderLabel()}）",
                 onClick = { showTimePicker = true },
+                enabled = state.notifyEnabled,
                 modifier = Modifier.weight(1f)
             )
             GhostButton(
                 "现在试一次",
                 onClick = {
                     onMessage(
-                        if (state.remindNow()) "已发出一条提醒，看看通知栏"
-                        else "通知权限没开，系统会拦掉；先去系统设置允许通知"
+                        when {
+                            !state.notifyEnabled -> "通知提醒关着，先打开"
+                            state.remindNow() -> "已发出一条提醒，看看通知栏"
+                            else -> "通知权限没开，系统会拦掉；先去系统设置允许通知"
+                        }
                     )
                 },
+                enabled = state.notifyEnabled,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -110,10 +155,44 @@ fun ReminderPanel(state: AppState, onMessage: (String) -> Unit) {
                 state.setReminderTime(h, m)
                 showTimePicker = false
                 onMessage(
-                    if (state.remindEnabled) "提醒时间改为 ${state.reminderLabel()}"
-                    else "时间已设为 ${state.reminderLabel()}，提醒还是关着的"
+                    if (state.notifyEnabled) "提醒时间改为 ${state.reminderLabel()}"
+                    else "时间已设为 ${state.reminderLabel()}，通知提醒还关着"
                 )
             }
+        )
+    }
+}
+
+/**
+ * 三类卡片各占一行：小圆点表示「这一类现在会不会响」。
+ *
+ * 不用图标：三个图标会把这一块撑得很高，而且用户真正要看的是「开/关」这两个字。
+ */
+@Composable
+private fun NotifyKindRow(title: String, desc: String, active: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(if (active) Palette.Base else Palette.Muted, CircleShape)
+        )
+        Spacer(Modifier.size(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(desc, style = LabelStyle, color = Palette.Muted)
+        }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            if (active) "开" else "关",
+            style = LabelStyle,
+            color = if (active) Palette.Base else Palette.Muted
         )
     }
 }
@@ -192,7 +271,7 @@ private fun androidx.compose.foundation.layout.RowScope.TimeCell(
             )
             .clickable { onClick() }
             .padding(vertical = 7.dp),
-        contentAlignment = androidx.compose.ui.Alignment.Center
+        contentAlignment = Alignment.Center
     ) {
         Text(
             label,

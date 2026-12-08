@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xm.expense.R
+import com.xm.expense.data.Prefs
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
@@ -15,16 +16,17 @@ import com.xm.expense.ui.MainActivity
 /**
  * 待确认提醒：捕获到一笔支付、落进「待确认」表之后立刻推一条普通通知。
  *
- * 和 [TransactionNotify] 的分工：
+ * 三类通知卡片里的第二类。和 [TransactionNotify] 的分工：
  *  - [TransactionNotify] 是「已经入账」的回执，点开进首页看余额；
  *  - 这里是「还没入账」的待办，点开要直达待核对页，所以复用
  *    [CheckReminder.EXTRA_OPEN_CAPTURES] 这个既有入口，不另造一套跳转。
  *
- * 通知 id 必须与收支提醒的 4301 不同：共用一个 id 会被系统当成同一条通知刷新，
+ * 通知 id 必须与收支回执的 4301 不同：共用一个 id 会被系统当成同一条通知刷新，
  * 两类消息会互相顶掉，用户永远只看到最后来的那一种。
  *
- * 不受「预算提醒」总开关约束——那是收支回执的开关；待确认是待办，
- * 只要捕获开着、通知权限有，就该提醒。关掉的办法是把通知捕获本身关掉。
+ * 和另外两类一样受 [Prefs.notifyEnabled] 总开关约束：三类卡片共用一个开关，
+ * 关掉就全静默。捕获功能本身另有开关（[Prefs.captureEnabled]），两者互不替代——
+ * 关通知不等于停止捕获，停止捕获也不该顺手关掉回执。
  */
 object CaptureNotify {
 
@@ -57,6 +59,7 @@ object CaptureNotify {
      */
     fun notifyCaptured(context: Context, capture: Capture, pendingCount: Int): Boolean {
         val app = context.applicationContext
+        if (!Prefs(app).notifyEnabled) return false
         if (!TransactionNotify.canPost(app)) return false
 
         return runCatching {

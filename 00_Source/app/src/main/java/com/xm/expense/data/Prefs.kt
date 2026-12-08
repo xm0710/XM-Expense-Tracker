@@ -10,6 +10,17 @@ class Prefs(context: Context) {
     private val sp = context.applicationContext
         .getSharedPreferences("xmexpense_prefs", Context.MODE_PRIVATE)
 
+    init {
+        // 旧版本的键名带着已删除链路的字样；这里迁移一次并删掉旧键，
+        // 避免两个键并存、读哪个都说不清。只搬值，不改用户的选择。
+        if (!sp.contains(KEY_NOTIFY) && sp.contains(KEY_LEGACY_NOTIFY)) {
+            sp.edit()
+                .putBoolean(KEY_NOTIFY, sp.getBoolean(KEY_LEGACY_NOTIFY, true))
+                .remove(KEY_LEGACY_NOTIFY)
+                .apply()
+        }
+    }
+
     /** 保底吃饭线（分/天）。新建账期时的默认值，也是安全底线的单价。 */
     var floorDailyCents: Long
         get() = sp.getLong("floor_daily_cents", 2500L)
@@ -28,20 +39,21 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("protect_meal_floor", value).apply()
 
     /**
-     * 【预算提醒】开关：收支发生时推一条通知。独立于保护开关。
+     * 【通知提醒】总开关（v0.15）：一个开关管三类通知卡片。
      *
-     * 开启：每笔收支入账后推一条普通通知（金额 + 余额 + 底线 + 可花）。
-     * 关闭：完全不推，仅内部记录。
+     *  - 收支回执：记完一笔推金额与余额（[com.xm.expense.util.TransactionNotify]）；
+     *  - 待确认：捕获到支付后提醒去核对（[com.xm.expense.util.CaptureNotify]）；
+     *  - 每日核对：每天到点、且真有未核记录时才提醒（[com.xm.expense.util.CheckReminder]）。
      *
-     * 默认开启：收支是用户主动操作后的即时反馈，不是无端打扰
-     * （不像每日核对提醒那样需要谨慎默认关）；不想推可以在设置页关掉。
-     * Android 13+ 仍受 POST_NOTIFICATIONS 权限约束。
+     * 关掉即三路全静默，**闹钟也一并取消**——不允许出现「开关关了、定时器还在排」的半开状态，
+     * 用户关掉之后不该再被任何一条打扰。
      *
-     * 存储键沿用 `budget_island_enabled`：老用户关过这个开关的，升级后不该被重置回开。
+     * 默认开启：收支回执是用户主动记账后的即时反馈，不是无端打扰。
+     * Android 13+ 仍受 POST_NOTIFICATIONS 权限约束，没给权限就什么都发不出去。
      */
-    var transactionNotifyEnabled: Boolean
-        get() = sp.getBoolean("budget_island_enabled", true)
-        set(value) = sp.edit().putBoolean("budget_island_enabled", value).apply()
+    var notifyEnabled: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY, true)
+        set(value) = sp.edit().putBoolean(KEY_NOTIFY, value).apply()
 
     /** 当前账期 id；空 = 还没有账期。 */
     var currentPeriodId: String
@@ -117,17 +129,11 @@ class Prefs(context: Context) {
     // ---- 每日核对提醒 ----
 
     /**
-     * 每天到点提醒核对捕获记录。默认关闭。
+     * 提醒时刻（0..23）。默认 21:30：晚饭后、睡前，正好把当天花的钱核一遍。
      *
-     * 默认关的理由和通知捕获一样：**装完就开始弹通知**是不可接受的。
-     * 而且只有真的存在待核对记录时才提醒（见 CheckReminder），
-     * 没有待办时也弹，用户三天就会把通知关掉，之后就再也不看了。
+     * 这里只剩「几点」，没有独立的开关：每天要不要提醒，统一由 [notifyEnabled] 决定，
+     * 三类通知共用一个开关，不再让用户在三处分别找开关。
      */
-    var remindEnabled: Boolean
-        get() = sp.getBoolean("remind_enabled", false)
-        set(value) = sp.edit().putBoolean("remind_enabled", value).apply()
-
-    /** 提醒时刻（0..23）。默认 21:30：晚饭后、睡前，正好把当天花的钱核一遍。 */
     var remindHour: Int
         get() = sp.getInt("remind_hour", 21).coerceIn(0, 23)
         set(value) = sp.edit().putInt("remind_hour", value.coerceIn(0, 23)).apply()
@@ -187,5 +193,11 @@ class Prefs(context: Context) {
     fun saveUpdateNotes(tag: String, notes: String) {
         updateNotesTag = tag
         updateNotes = notes
+    }
+
+    private companion object {
+        const val KEY_NOTIFY = "notify_enabled"
+        /** v0.14 及以前的键名，只在迁移时读一次。 */
+        const val KEY_LEGACY_NOTIFY = "budget_island_enabled"
     }
 }
