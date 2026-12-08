@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  2×2 里的细进度条：底槽深灰、填充浅绿，两端都收 2dp 圆角。
+  触线时由 provider 用 setProgressTintList 把填充改成红色（Android 12+），
+  低版本系统回落成这层默认绿——只变数字颜色，不至于失效。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background">
+        <shape android:shape="rectangle">
+            <corners android:radius="2dp" />
+            <solid android:color="#3A3A3F" />
+        </shape>
+    </item>
+    <item android:id="@android:id/progress">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="2dp" />
+                <solid android:color="#8BE04E" />
+            </shape>
+        </clip>
+    </item>
+</layer-list>

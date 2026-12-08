@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 与 App 内的 BrutalCard 同一套语言：暖白底 + 2dp 墨色粗边框 + 4dp 小圆角 -->
+<!--
+  深色卡片底（v0.14 重做）：2×2 小方块用深灰圆角，和系统深色桌面融在一起，
+  而不是在桌面上贴一张白纸。24dp 圆角是 2×2 卡片在主流桌面上看起来最「成块」的档位。
+  不用描边：深色卡片靠明度差和圆角立起来，加边框反而显脏。
+-->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#FFFDFA" />
-    <stroke
-        android:width="2dp"
-        android:color="#1C1B19" />
-    <corners android:radius="4dp" />
+    <solid android:color="#232326" />
+    <corners android:radius="24dp" />
 </shape>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知小图标（v0.14）：24dp 单色剪影，三条不等长横条 = 账目行。
+
+  为什么不能直接拿 ic_launcher 当小图标：那是一张 108dp 的彩色矢量，
+  状态栏会把它当整块图塞进 18dp 的位置，渲染出来是一个色块。
+  通知图标要的是「单色、透明底、一眼认得出形状」，系统会自己按状态栏配色染色。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,4.6h18v2.4h-18z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,10.8h12.5v2.4h-12.5z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,17h7.5v2.4h-7.5z" />
+</vector>

@@ -28,17 +28,18 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("protect_meal_floor", value).apply()
 
     /**
-     * 【预算提醒上岛】开关（v0.10）。独立于保护开关。
+     * 【预算提醒】开关：收支发生时推一条通知。独立于保护开关。
      *
-     * 开启：收支发生时推超级岛（无岛权限自动降级普通通知）。
-     * 关闭：不推送任何岛提醒，仅内部记录。
+     * 开启：每笔收支入账后推一条普通通知（金额 + 余额 + 底线 + 可花）。
+     * 关闭：完全不推，仅内部记录。
      *
-     * v0.12 起默认开启：用户反馈「收支上不了岛」，排查下来除了岛参数结构错，
-     * 这道默认关闭的开关也让收支永远不推。收支是用户主动操作后的即时反馈，
-     * 不是无端打扰（不像每日核对提醒那样需要谨慎默认关），默认开符合预期；
-     * 不想推可以在设置页关掉。Android 13+ 仍受 POST_NOTIFICATIONS 权限约束。
+     * 默认开启：收支是用户主动操作后的即时反馈，不是无端打扰
+     * （不像每日核对提醒那样需要谨慎默认关）；不想推可以在设置页关掉。
+     * Android 13+ 仍受 POST_NOTIFICATIONS 权限约束。
+     *
+     * 存储键沿用 `budget_island_enabled`：老用户关过这个开关的，升级后不该被重置回开。
      */
-    var budgetIslandEnabled: Boolean
+    var transactionNotifyEnabled: Boolean
         get() = sp.getBoolean("budget_island_enabled", true)
         set(value) = sp.edit().putBoolean("budget_island_enabled", value).apply()
 
@@ -150,33 +151,6 @@ class Prefs(context: Context) {
     var keepZeroImports: Boolean
         get() = sp.getBoolean("keep_zero_imports", false)
         set(value) = sp.edit().putBoolean("keep_zero_imports", value).apply()
-
-    /**
-     * 超级岛 / 焦点通知开关（v0.13.1 起语义变了，仍是这个键，不新增存储）。
-     *
-     * 开启：收支回执与待确认卡片会尝试**真挂** `miui.focus.param` 上岛——
-     * 但 `IslandPoster` 会先用 Shizuku 把小米服务框架的网络掐断，掐网成功才挂参数，
-     * notify 后恢复网络并复查，被系统吞掉就摘参数重发。所以「关掉」和「没装 Shizuku」
-     * 的结果一样：都是干净标准通知，提醒一定收得到。
-     * 关闭：不尝试上岛，只发普通通知（等同于 v0.12.1 的行为）。
-     *
-     * 默认开启的理由：这条路上任何一步失败都会自动降级，不会出现 v0.12 那种
-     * 「既上不了岛、通知也没了」，所以不需要靠默认关来保平安。
-     */
-    var islandEnabled: Boolean
-        get() = sp.getBoolean("island_enabled", true)
-        set(value) = sp.edit().putBoolean("island_enabled", value).apply()
-
-    /**
-     * root 掐网是否已经验证成功过（KernelSU / Magisk）。
-     *
-     * Shizuku 只能拿 shell 身份，`setUidFirewallRule` 在部分 HyperOS 上要系统级权限，
-     * 所以 v0.13.3 加了 iptables 兜底。su 会弹授权，不能在每次投递前探测，
-     * 只在第一次真正掐网成功后置真，之后 [com.xm.expense.util.island.XmsfGate.canAttempt] 认这个值。
-     */
-    var islandRootGate: Boolean
-        get() = sp.getBoolean("island_root_gate", false)
-        set(value) = sp.edit().putBoolean("island_root_gate", value).apply()
 
     // ---- 「待安装」包的持久化状态机（无包 → 下载中 → 待安装 → 已安装/失效）----
 

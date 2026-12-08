@@ -6,6 +6,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.os.Build
 import android.widget.RemoteViews
 import com.xm.expense.R
 import com.xm.expense.data.Prefs
@@ -16,14 +18,17 @@ import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
 
 /**
- * 桌面小组件（v0.13.2 重新设计为 2×2）：余额 + 吃饭安全底线 + 可自由支配。
+ * 桌面小组件（v0.14 重做）：深色圆角 2×2，余额是主角，一条进度表示可自由支配。
  *
  * 只回答两个问题——**还剩多少钱、其中多少能随便花**。
  * 数据直接从库里算（不在组件里缓存）：账本变了立刻反映，不会出现
  * 「组件上还能花 80，点进去已经触线」这种账本两套口径的事。
  *
- * 2×2 的版面只有约 86dp 宽，所以额度用两行单列而不是两列并排（并排会被金额挤断），
- * 风险靠颜色和右上角标签表达，不额外占一行。
+ * 版面取舍：2×2 可用宽度只有约 82dp，所以额度用两行单列而不是两列并排（并排会被金额挤断）；
+ * 主数字吃掉大半视觉重量，其余三项压到 9sp 辅助位；风险靠颜色表达，不额外占一行文案。
+ *
+ * 进度条 = 可自由支配 / 余额。它比再多一个数字更快被理解：
+ * 条子贴底就是「能自由动的部分快没了」，不需要读金额。
  */
 class DailyWidgetProvider : AppWidgetProvider() {
 
@@ -42,11 +47,12 @@ class DailyWidgetProvider : AppWidgetProvider() {
 
     companion object {
 
-        /** 与 App 内 Palette 同一套色值：墨、次要灰、底线蓝、风险红。 */
-        private const val INK = 0xFF1C1B19.toInt()
-        private const val MUTED = 0xFF6E6B66.toInt()
-        private const val FLOOR_BLUE = 0xFF3E6E8E.toInt()
-        private const val RISK = 0xFFB3261E.toInt()
+        /** 深色卡片上的一套色值（与 layout / drawable 逐处对齐）。 */
+        private const val WHITE = 0xFFF5F5F7.toInt()     // 主数字：近白
+        private const val MUTED = 0xFF8E8E93.toInt()    // 辅助文字：中灰
+        private const val GREEN = 0xFF8BE04E.toInt()    // 可自由支配：浅绿
+        private const val RISK = 0xFFFF5A52.toInt()     // 触线：浅红
+
         /** 账本变动后由 App 主动推一次；不用等系统的 onUpdate 周期。 */
         fun refreshAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
@@ -76,10 +82,10 @@ class DailyWidgetProvider : AppWidgetProvider() {
         }
 
         /**
-         * 渲染一屏（2×2，v0.13.2 重做布局）。
+         * 渲染一屏（深色 2×2）。
          *
-         * 层级只有四级：账期 → 余额（主角）→ 底线 → 可花。
-         * 触线不额外占一行文案：余额、底线、右上角标签三处同时转红，右上角从「剩 N 天」换成「已触线」。
+         * 触线不额外占一行文案：余额、进度条、右上角标签三处同时转红，
+         * 右上角从「剩 N 天」换成「已触线」。
          *
          * 任何一步失败都降级成「先建账期」，绝不抛异常——
          * 小组件崩了的表现是桌面上留一块空白，比数字不准更糟。
@@ -91,10 +97,11 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_period, context.getString(R.string.widget_no_period))
                 views.setTextViewText(R.id.widget_days, "")
                 views.setTextViewText(R.id.widget_amount, "—")
-                views.setTextColor(R.id.widget_amount, INK)
+                views.setTextColor(R.id.widget_amount, MUTED)
                 views.setTextViewText(R.id.widget_floor, "")
                 views.setTextViewText(R.id.widget_free, context.getString(R.string.widget_tap_start))
                 views.setTextColor(R.id.widget_free, MUTED)
+                views.setProgressBar(R.id.widget_bar, 100, 0, false)
                 return views
             }
 
@@ -108,19 +115,38 @@ class DailyWidgetProvider : AppWidgetProvider() {
             views.setTextColor(R.id.widget_days, if (data.below) RISK else MUTED)
 
             views.setTextViewText(R.id.widget_amount, Money.formatYuan(data.balance))
-            views.setTextColor(R.id.widget_amount, if (data.below) RISK else INK)
+            views.setTextColor(R.id.widget_amount, if (data.below) RISK else WHITE)
 
             views.setTextViewText(
                 R.id.widget_floor,
                 context.getString(R.string.widget_floor_short, Money.formatYuan(data.floor))
             )
-            views.setTextColor(R.id.widget_floor, if (data.below) RISK else FLOOR_BLUE)
+            views.setTextColor(R.id.widget_floor, if (data.below) RISK else MUTED)
 
             views.setTextViewText(
                 R.id.widget_free,
                 context.getString(R.string.widget_free_short, Money.formatYuan(data.free))
             )
-            views.setTextColor(R.id.widget_free, if (data.free < 0L) RISK else INK)
+            views.setTextColor(
+                R.id.widget_free,
+                when {
+                    data.below || data.free < 0L -> RISK
+                    else -> GREEN
+                }
+            )
+
+            views.setProgressBar(R.id.widget_bar, 100, data.freeRatioPercent(), false)
+            // 触线把进度条染红：Android 12 起 RemoteViews 才有 setColorStateList，
+            // 更低版本保持默认绿——只少一层颜色信息，不影响读数。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    views.setColorStateList(
+                        R.id.widget_bar,
+                        "setProgressTintList",
+                        ColorStateList.valueOf(if (data.below) RISK else GREEN)
+                    )
+                }
+            }
             return views
         }
 
@@ -131,7 +157,19 @@ class DailyWidgetProvider : AppWidgetProvider() {
             val floor: Long,
             val free: Long,
             val below: Boolean
-        )
+        ) {
+            /**
+             * 可自由支配占余额的比例（0..100）。
+             *
+             * 余额 ≤ 0 时给 0：这时候「还能自由花多少」这个问题的答案本来就是零，
+             * 让进度条空着比让它满着更诚实。
+             */
+            fun freeRatioPercent(): Int {
+                if (balance <= 0L) return 0
+                val safeFree = free.coerceIn(0L, balance)
+                return (safeFree * 100 / balance).toInt().coerceIn(0, 100)
+            }
+        }
 
         private fun load(context: Context): Data? {
             val app = context.applicationContext

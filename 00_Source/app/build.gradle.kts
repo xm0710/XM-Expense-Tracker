@@ -47,8 +47,12 @@ android {
         //       投递时写 title/artist，停 15 秒后自动 cancel + STATE_NONE
         // v0.13.14：岛卡片计时按 id 互相顶掉——同 id 重发先撤旧定时器，第二笔不再被提前收走；
         //       回到 App（onResume/onNewIntent）主动收卡，腾出岛位。DB 无结构变更
-        versionCode = 31
-        versionName = "0.13.14"
+        // v0.14：设置页整体重构 + 删掉整条厂商私有协议链路
+        //       设置按频率重排（预算底线→自动记账→核对提醒→小组件→数据→更新），
+        //       开关与数值改动立即落库回显，不常用的折叠；通知统一改回标准 NotificationCompat；
+        //       小组件改深色圆角 2×2 + 可自由支配进度条。DB 无结构变更（沿用 v11）
+        versionCode = 32
+        versionName = "0.14"
     }
 
     testOptions {

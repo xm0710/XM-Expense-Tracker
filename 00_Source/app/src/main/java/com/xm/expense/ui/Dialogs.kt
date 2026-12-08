@@ -576,7 +576,13 @@ fun CategoryGrid(
 
 /** 单选片。 */
 @Composable
-fun ChoiceChip(label: String, selected: Boolean, color: Color, onClick: () -> Unit) {
+fun ChoiceChip(
+    label: String,
+    selected: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     // 选中不是瞬间换色：150ms 过渡让眼睛能跟上「我刚点的是这个」，
     // 快速切换档位时也不会闪成一片
     val bg by animateColorAsState(
@@ -590,7 +596,7 @@ fun ChoiceChip(label: String, selected: Boolean, color: Color, onClick: () -> Un
         label = "chipScale"
     )
     Box(
-        modifier = Modifier
+        modifier = modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale

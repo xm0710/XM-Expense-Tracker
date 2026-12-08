@@ -34,9 +34,9 @@ import com.xm.expense.domain.SettleStatus
 import com.xm.expense.domain.Tags
 import com.xm.expense.ui.widget.DailyWidgetProvider
 import com.xm.expense.util.A11yAccess
-import com.xm.expense.util.BudgetIsland
 import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.NotificationAccess
+import com.xm.expense.util.TransactionNotify
 
 /**
  * 界面状态持有者。
@@ -99,8 +99,8 @@ class AppState(context: Context) {
     /** 导入时是否保留 0 元流水（导入弹窗的开关，跨次记住）。 */
     var keepZeroImports by mutableStateOf(false)
         private set
-    /** 小米超级岛（焦点通知）适配开关。 */
-    var islandEnabled by mutableStateOf(true)
+    /** 收支提醒（普通通知）总开关。 */
+    var transactionNotifyEnabled by mutableStateOf(true)
         private set
     /** 本地 Markdown 长文：公告与帮助。离线存、离线渲染。 */
     var documents by mutableStateOf<List<DocPage>>(emptyList())
@@ -119,8 +119,8 @@ class AppState(context: Context) {
     /**【保护吃饭底线】开关（界面与记账链路都读它）。 */
     val protectFloorEnabled: Boolean get() = prefs.protectMealFloor
 
-    /**【预算提醒上岛】开关。 */
-    val budgetIslandEnabled: Boolean get() = prefs.budgetIslandEnabled
+    /**【预算提醒】开关。 */
+    val transactionNotifyOn: Boolean get() = prefs.transactionNotifyEnabled
     var today by mutableStateOf(Dates.today())
         private set
 
@@ -171,7 +171,7 @@ class AppState(context: Context) {
     fun refresh() {
         today = Dates.today()
         keepZeroImports = prefs.keepZeroImports
-        islandEnabled = prefs.islandEnabled
+        transactionNotifyEnabled = prefs.transactionNotifyEnabled
         val all = runCatching { repo.periods() }.getOrDefault(emptyList())
         periods = all.filter { it.hasUsableDates() }
         brokenPeriods = all.filter { !it.hasUsableDates() }
@@ -380,7 +380,7 @@ class AppState(context: Context) {
      *
      * 支出只有一个来源：余额。吃饭不吃饭都在内，不再分池；
      * 底线校验由调用方先用 [previewBill] 弹确认（人确认后照记，不在这里二次拦）。
-     * 收入只是事实记录：不进余额、不触发上岛（岛只在支出/风险时给金额变化），
+     * 收入只是事实记录：不进余额、不影响安全底线（底线只在支出时才被问到），
      * 归属到覆盖该日期的账期（没有就挂到当前账期，因为 bills 表有外键）。
      *
      * @return 失败原因；null = 成功
@@ -421,7 +421,7 @@ class AppState(context: Context) {
                 excludeReason = excludeReason
             )
             refresh()
-            notifyBudgetIsland(BudgetIsland.Kind.INCOME, amountCents)
+            notifyTransaction(TransactionNotify.Kind.INCOME, amountCents)
             return null
         }
 
@@ -451,21 +451,21 @@ class AppState(context: Context) {
             settleStatus = if (isLiability) SettleStatus.PENDING else SettleStatus.SETTLED
         )
         refresh()
-        notifyBudgetIsland(
-            if (type == BillType.REFUND) BudgetIsland.Kind.REFUND else BudgetIsland.Kind.EXPENSE,
+        notifyTransaction(
+            if (type == BillType.REFUND) TransactionNotify.Kind.REFUND else TransactionNotify.Kind.EXPENSE,
             amountCents
         )
         return null
     }
 
     /**
-     * 收支入账后推一次上岛提醒（仅当【预算提醒上岛】开启）。
+     * 收支入账后推一条通知（仅当【预算提醒】开启）。
      * 快照取 refresh 之后的最新值：余额已含本笔影响，风险标注看「现在是否已在底线以下」。
-     * 任何失败都吞掉：上岛只是锦上添花，绝不能影响记账。
+     * 任何失败都吞掉：提醒只是锦上添花，绝不能影响记账。
      */
-    private fun notifyBudgetIsland(kind: BudgetIsland.Kind, amountCents: Long) {
+    private fun notifyTransaction(kind: TransactionNotify.Kind, amountCents: Long) {
         val snap = snapshot ?: return
-        runCatching { BudgetIsland.notifyTransaction(appContext, kind, amountCents, snap, snap.isBelowFloor) }
+        runCatching { TransactionNotify.notifyTransaction(appContext, kind, amountCents, snap, snap.isBelowFloor) }
     }
 
     /**
@@ -719,15 +719,15 @@ class AppState(context: Context) {
         return null
     }
 
-    /** 设置开关：保护吃饭底线 / 预算提醒上岛。 */
+    /** 设置开关：保护吃饭底线 / 预算提醒。 */
     fun setProtectMealFloor(enabled: Boolean) {
         prefs.protectMealFloor = enabled
         refresh()
     }
 
-    fun setBudgetIslandEnabled(enabled: Boolean) {
-        prefs.budgetIslandEnabled = enabled
-        refresh()
+    fun applyTransactionNotifyEnabled(enabled: Boolean) {
+        prefs.transactionNotifyEnabled = enabled
+        transactionNotifyEnabled = enabled
     }
 
     fun ignoreCapture(id: String) {
@@ -860,12 +860,6 @@ class AppState(context: Context) {
     fun rememberKeepZeroImports(value: Boolean) {
         prefs.keepZeroImports = value
         keepZeroImports = value
-    }
-
-    /** 小米超级岛开关：关掉只是不发焦点参数，普通通知照常。 */
-    fun applyIslandEnabled(value: Boolean) {
-        prefs.islandEnabled = value
-        islandEnabled = value
     }
 
     /**

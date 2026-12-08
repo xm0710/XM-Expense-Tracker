@@ -4,8 +4,6 @@
     <!-- 仅「检查更新 / 下载更新包」时联网；记账本身零网络请求 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 上岛实验台用：Android 16 的官方「实况 / 推广通知」通道，老系统自动忽略 -->
-    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 后台下载保活：前台服务（Android 14+ 需声明具体类型） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -35,16 +33,6 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
-
-        <!--
-          岛实验 4398：前台服务版 superx 探针。
-          灵动蓝盒的岛上卡片就是常驻 FGS 的通知，这条用来验证「是不是必须挂 FGS 才给岛」。
-          只在设置页手动触发，12 秒后自己停。
-        -->
-        <service
-            android:name=".service.IslandProbeService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
 
         <!--
           无障碍捕获：读支付结果页，补上「用户关了支付通知」这个缺口。

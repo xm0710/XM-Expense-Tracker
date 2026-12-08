@@ -174,10 +174,11 @@ object CheckReminder {
         } else {
             context.getString(R.string.remind_text_detail, preview, count)
         }
-        // 只发干净的标准通知：上岛交给用户手机上可能装着的 HyperIsland 之类的模块。
-        // v0.12 曾在这里塞 miui.focus.param，鉴权失败会把通知吞成轻提示——别再加回来。
+        // 只发干净的标准通知，不挂任何厂商私有字段：
+        // 曾经在这条通知上挂过厂商私有参数，结果参数不被认可时整条通知都没了——
+        // 提醒能不能弹，绝不能取决于某个 ROM 认不认我们的字段。
         val notification = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(context.getString(R.string.remind_title, count))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

@@ -1,14 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  每日视图（v0.13.2）：2×2 规格重新设计。
+  每日视图（v0.14 重做）：深色圆角卡片，2×2。
 
-  设计取舍：
-  - 2×2 只有约 86dp 的可用宽度，横向并排「安全底线 / 可自由支配」会被金额挤断，
-    所以额度改成纵向两行、每行「标签 + 金额」单行省略；
-  - 只留一个主角数字——余额。它是「今天还能花多少」这个问题的答案；
-  - 风险不再单独占一行文案：触线时余额、底线、右上角标签三处一起转红，
-    右上角从「剩 N 天」换成「已触线」，比多一行字更省地方也更快被看见；
-  - 配色与 App 内 BrutalCard 同一套（暖白纸底 + 2dp 墨色描边）。
+  层级只有四级，从上到下就是「先看什么」的顺序：
+    账期 + 剩余天数（小灰字）→ 余额（大号主角）→ 进度条 → 底线 / 可花（小字）。
+
+  为什么删掉原来的两行文字排法：
+  - 2×2 实际可用宽度约 82dp，横排两列额度一定会被金额挤断；
+  - 一眼能回答的问题只有一个——「还剩多少」，所以余额必须占掉视觉重量的大半，
+    其余三项降到 9sp 辅助位，扫读时不会和主数字抢注意力。
+
+  进度条含义：可自由支配占余额的比例。满了说明钱还没被底线吃掉，
+  贴底说明能自由动的部分快没了。触线时整条转红（Android 12+ 由 provider 染色）。
+
+  深色底 + 24dp 圆角见 drawable/widget_bg.xml；配色在 DailyWidgetProvider 里同步。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -32,41 +37,51 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="账期"
-            android:textColor="#6E6B66"
-            android:textSize="10sp" />
+            android:textColor="#8E8E93"
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/widget_days"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="4dp"
             android:maxLines="1"
             android:text="剩 0 天"
-            android:textColor="#6E6B66"
-            android:textSize="10sp" />
+            android:textColor="#8E8E93"
+            android:textSize="9sp" />
     </LinearLayout>
 
-    <!-- 主角：余额。金额可能很长（¥123,456.78），用 autoSize 保证 2×2 里不被截断 -->
+    <!-- 主角：余额。金额可能很长（¥123,456.78），autoSize 保证 2×2 里不被截断 -->
     <TextView
         android:id="@+id/widget_amount"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:autoSizeMaxTextSize="26sp"
-        android:autoSizeMinTextSize="13sp"
+        android:layout_marginTop="2dp"
+        android:autoSizeMaxTextSize="23sp"
+        android:autoSizeMinTextSize="12sp"
         android:autoSizeStepGranularity="1sp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:text="¥0.00"
-        android:textColor="#1C1B19"
-        android:textSize="26sp"
+        android:textColor="#F5F5F7"
+        android:textSize="23sp"
         android:textStyle="bold" />
 
+    <ProgressBar
+        android:id="@+id/widget_bar"
+        style="@android:style/Widget.ProgressBar.Horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginTop="7dp"
+        android:max="100"
+        android:progress="0"
+        android:progressDrawable="@drawable/widget_progress" />
+
     <!--
-      把两行额度压到底部，中间留白，2×2 才不显得塞满。
-      这里必须用 LinearLayout 撑 weight：RemoteViews 的 inflater 有类白名单，
+      两行额度压到底部，中间留白，2×2 才不显得塞满。
+      必须用 LinearLayout 撑 weight：RemoteViews 的 inflater 有类白名单，
       直接放一个 <View> 当占位会抛 "Class not allowed to be inflated android.view.View"。
     -->
     <LinearLayout
@@ -83,18 +98,18 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="底线 ¥0"
-            android:textColor="#3E6E8E"
-            android:textSize="10sp" />
+            android:textColor="#8E8E93"
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/widget_free"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="可花 ¥0"
-            android:textColor="#1C1B19"
-            android:textSize="10sp" />
+            android:textColor="#8BE04E"
+            android:textSize="9sp" />
     </LinearLayout>
 </LinearLayout>

@@ -9,27 +9,42 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.Money
+import kotlinx.coroutines.delay
 
 /**
- * 「设置 · 关于」页。
+ * 「设置」页（v0.14 整体重构）。
  *
- * 这些内容原来全塞在抽屉里，一屏放不下、也说不清分组。现在抽屉只负责导航，
- * 设置项集中到这一页：从上到下按「我为什么打开设置」排——
- * 先看公告和版本，再调规则，最后才是导入导出这种重操作。
+ * 排序原则：**按打开设置的真实频率排**，不是按功能重要程度排。
+ * 每天会动的只有底线和提醒；导入导出一个月一次；清空数据一辈子一次——所以它垫底且红框。
  *
- * 危险动作（清空）永远在最后一屏，且红框：手上滑着点错的人不该删掉账本。
+ * 三条交互约定（这次重构的主要工作量）：
+ *  1. 开关和数值改动**立刻落库、立刻回显**，没有「保存」按钮，也不需要退出重进；
+ *  2. 不常用但确实存在的（无障碍捕获、历史公告）折叠起来，默认收起；
+ *  3. 说明只留一句，长的进折叠面板——一屏塞满解释文字，等于什么都没说。
+ *
+ * 上一版留在这里的「厂商私有协议适配」与「链路实验台」已整体移除：
+ * 那条路依赖私有字段与设备白名单，个人分发包走不通，留着只会让人以为还要装什么。
  */
 @Composable
 fun SettingsPage(
@@ -51,7 +66,7 @@ fun SettingsPage(
     Column(modifier = Modifier.fillMaxSize()) {
         TopBar(
             leading = { IconSquare(Icons.Outlined.ArrowBack, "返回", onBack) },
-            center = { Text("设置 · 关于", style = MaterialTheme.typography.titleMedium) },
+            center = { Text("设置", style = MaterialTheme.typography.titleMedium) },
             trailing = { }
         )
 
@@ -60,157 +75,113 @@ fun SettingsPage(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // ---------- 关于 ----------
-            BrutalCard {
-                Text("XM记账", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(2.dp))
-                Text("版本 $localVersion（$localCode）", style = LabelStyle, color = Palette.Muted)
-                Spacer(Modifier.height(8.dp))
+            // ---------- 顶部：版本 + 简介 + 折叠公告 ----------
+            SettingsGroup(title = "关于") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "XM记账",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Tag("v$localVersion")
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "纯离线单机记账。没有账号、没有云同步，账本只在这台手机上；" +
-                        "唯一联网的动作是检查更新，且只访问 GitHub 的版本号。",
+                    "纯离线单机记账，仅版本检查访问 GitHub。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
-            }
-
-            // ---------- 公告与帮助 ----------
-            val docs = state.documents
-            if (docs.isNotEmpty()) {
-                BrutalCard {
-                    Text("公告与帮助", style = LabelStyle, color = Palette.Muted)
-                    Spacer(Modifier.height(4.dp))
-                    Column {
-                        docs.forEachIndexed { i, d ->
-                            DocRow(
-                                title = d.title,
-                                subtitle = if (d.versionTag.isBlank()) "" else d.versionTag,
-                                unread = !d.isRead,
-                                onClick = { onOpenDoc(d.id) }
-                            )
-                            if (i != docs.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 1.dp,
-                                    color = Palette.Line.copy(alpha = 0.12f)
+                val docs = state.documents
+                if (docs.isNotEmpty()) {
+                    DividerLine()
+                    FoldSection(
+                        title = "历史更新公告",
+                        hint = "${docs.size} 条"
+                    ) {
+                        Column {
+                            docs.forEachIndexed { i, d ->
+                                DocRow(
+                                    title = d.title,
+                                    subtitle = if (d.versionTag.isBlank()) "" else d.versionTag,
+                                    unread = !d.isRead,
+                                    onClick = { onOpenDoc(d.id) }
                                 )
+                                if (i != docs.lastIndex) {
+                                    DividerLine()
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // ---------- 保底吃饭线 ----------
-            BrutalCard {
-                Text("每日吃饭保底", style = LabelStyle, color = Palette.Muted)
+            // ---------- 1. 预算底线（最高频） ----------
+            SettingsGroup(title = "预算底线") {
+                Text("每日吃饭保底", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
-                Text(Money.formatYuan(state.prefs.floorDailyCents) + " / 天", style = MoneySmall)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "安全底线 = 剩余天数 × 本值。底线内的钱只有吃饭消费能自由消耗；" +
-                        "换城市、涨价都能调，当前账期在账本页里改。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.Muted
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FloorDailyField(state = state, onMessage = onMessage)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1500L, 2000L, 2500L, 3000L, 4000L).forEach { v ->
-                        GhostButton(
-                            Money.format(v),
-                            onClick = { state.setFloorDaily(v) },
+                        ChoiceChip(
+                            (v / 100).toString(),
+                            state.prefs.floorDailyCents == v,
+                            Palette.Ink,
                             modifier = Modifier.weight(1f)
+                        ) {
+                            state.setFloorDaily(v)
+                            onMessage("每日吃饭保底已改为 ${Money.formatYuan(v)}")
+                        }
+                    }
+                }
+
+                DividerLine()
+
+                SettingToggleRow(
+                    title = "保护吃饭底线",
+                    checked = state.protectFloorEnabled,
+                    onCheckedChange = { next ->
+                        state.setProtectMealFloor(next)
+                        onMessage(
+                            if (next) "已开启：非吃饭支出触底线会先确认"
+                            else "已关闭：不再校验底线，底线仅作展示"
                         )
+                    },
+                    desc = if (state.protectFloorEnabled) {
+                        "非吃饭支出触底线时弹风险确认；吃饭支出不受限制"
+                    } else {
+                        "仅展示底线数字，任何消费都不拦截"
                     }
-                }
-            }
-
-            // ---------- 保护吃饭底线 ----------
-            BrutalCard(borderColor = if (state.protectFloorEnabled) Palette.Base else Palette.Muted) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "保护吃饭底线",
-                        style = LabelStyle,
-                        color = Palette.Muted,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Tag(
-                        if (state.protectFloorEnabled) "已开启" else "已关闭",
-                        if (state.protectFloorEnabled) Palette.Base else Palette.Muted
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "开启：非吃饭消费会把余额压到安全底线以下时，先弹风险提示、由你确认后才记；" +
-                        "吃饭支出不受限制，可以消耗底线内的资金。\n" +
-                        "关闭：全部消费不校验底线、无提醒，底线数字仅作展示参考。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.Muted
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("保护：开", state.protectFloorEnabled, Palette.Base) {
-                        state.setProtectMealFloor(true)
-                        onMessage("已开启底线保护")
-                    }
-                    ChoiceChip("保护：关", !state.protectFloorEnabled, Palette.Muted) {
-                        state.setProtectMealFloor(false)
-                        onMessage("已关闭底线保护，不再校验底线")
-                    }
-                }
-            }
 
-            // ---------- 预算提醒上岛 ----------
-            BrutalCard(borderColor = if (state.budgetIslandEnabled) Palette.Flex else Palette.Muted) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "预算提醒上岛",
-                        style = LabelStyle,
-                        color = Palette.Muted,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Tag(
-                        if (state.budgetIslandEnabled) "已开启" else "已关闭",
-                        if (state.budgetIslandEnabled) Palette.Flex else Palette.Muted
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "开启后每笔收入、支出发生时推一次超级岛：展示收支类型、金额、当前安全底线与" +
-                        "可自由支配额度；触线时额外标注风险。点击通知展开明细，无持续常驻告警。\n" +
-                        "没有超级岛权限的机型自动降级为普通通知，记账校验逻辑不变。" +
-                        "关闭则不推送，仅内部记录。本开关独立于上面的底线保护。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.Muted
+                DividerLine()
+
+                SettingToggleRow(
+                    title = "预算提醒",
+                    checked = state.transactionNotifyEnabled,
+                    onCheckedChange = { next ->
+                        state.applyTransactionNotifyEnabled(next)
+                        onMessage(if (next) "已开启：收支入账后推一条通知" else "已关闭收支提醒")
+                    },
+                    desc = "收支发生时推一条通知，展示金额、余额与可花额度"
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("上岛：开", state.budgetIslandEnabled, Palette.Flex) {
-                        state.setBudgetIslandEnabled(true)
-                        onMessage("已开启预算提醒上岛")
-                    }
-                    ChoiceChip("上岛：关", !state.budgetIslandEnabled, Palette.Muted) {
-                        state.setBudgetIslandEnabled(false)
-                        onMessage("已关闭上岛提醒，不再推送")
-                    }
-                }
             }
 
-            // ---------- 通知记账 ----------
+            // ---------- 2. 自动记账捕获 ----------
             CapturePanel(state = state, onMessage = onMessage)
 
-            // ---------- 每日核对提醒 ----------
+            // ---------- 3. 核对提醒 ----------
             ReminderPanel(state = state, onMessage = onMessage)
 
-            // ---------- 桌面小组件 / 超级岛 ----------
+            // ---------- 4. 桌面小组件 ----------
             WidgetPanel(state = state, onMessage = onMessage)
 
-            // ---------- 数据 ----------
-            BrutalCard {
-                Text("离线导出 / 导入", style = LabelStyle, color = Palette.Muted)
-                Spacer(Modifier.height(6.dp))
+            // ---------- 5. 数据管理 ----------
+            SettingsGroup(title = "数据管理") {
                 Text(
-                    "本应用没有云同步，导出是唯一的数据携带方式。JSON 可用于备份，CSV 方便用表格看。",
+                    "没有云同步，导出是唯一的数据携带方式。JSON 用于备份，CSV 方便用表格看。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
@@ -219,31 +190,37 @@ fun SettingsPage(
                     GhostButton("导出 JSON", onExportJson, modifier = Modifier.weight(1f))
                     GhostButton("导出 CSV", onExportCsv, modifier = Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(8.dp))
-                GhostButton("导入账单（xlsx / csv / 压缩包）", onImport, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
+
+                DividerLine()
+
+                GhostButton(
+                    "导入账单（xlsx / csv / 压缩包）",
+                    onImport,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "支持钱迹、微信支付、支付宝导出的账单。带密码的压缩包可以在导入时填密码。",
+                    "支持钱迹、微信支付、支付宝导出的账单；带密码的压缩包会在导入时问密码。",
+                    style = LabelStyle,
+                    color = Palette.Muted
+                )
+
+                DividerLine()
+
+                GhostButton(
+                    "导出故障报告",
+                    onExportBugReport,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "打不开或数据不对时发给我；只含堆栈和设备信息，不含任何账本金额。",
                     style = LabelStyle,
                     color = Palette.Muted
                 )
             }
 
-            // ---------- 故障报告 ----------
-            BrutalCard {
-                Text("故障报告", style = LabelStyle, color = Palette.Muted)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "App 打不开或者数据不对时，导出这份报告发给我，能直接定位问题。" +
-                        "报告只含崩溃堆栈和设备信息，不含任何账本金额。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Palette.Muted
-                )
-                Spacer(Modifier.height(10.dp))
-                GhostButton("导出故障报告", onExportBugReport, modifier = Modifier.fillMaxWidth())
-            }
-
-            // ---------- 更新 ----------
+            // ---------- 6. 版本与更新 ----------
             UpdatePanel(
                 context = context,
                 localVersion = localVersion,
@@ -253,20 +230,85 @@ fun SettingsPage(
                 onMessage = onMessage
             )
 
-            // ---------- 危险操作 ----------
-            BrutalCard(borderColor = Palette.Red) {
-                Text("清空全部数据", style = LabelStyle, color = Palette.Red)
-                Spacer(Modifier.height(6.dp))
+            // ---------- 危险区：红框、垫底、和上面拉开距离 ----------
+            SettingsGroup(title = "危险操作", borderColor = Palette.Red) {
                 Text(
-                    "删掉所有账期与账单，且无法恢复。导出备份后再做这一步。",
+                    "清空全部数据",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = Palette.Red
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "删掉所有账期与账单，无法恢复。先导出备份再动这一步。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
                 Spacer(Modifier.height(10.dp))
-                GhostButton("清空", onClearAll, modifier = Modifier.fillMaxWidth())
+                GhostButton("清空全部数据", onClearAll, modifier = Modifier.fillMaxWidth())
             }
 
             Spacer(Modifier.height(28.dp))
         }
+    }
+}
+
+/**
+ * 每日吃饭保底的输入框。
+ *
+ * 两条硬约束：
+ *  - **输入即保存**：停手 350ms 就落库，绝不要求用户找「保存」按钮；
+ *    点上面快捷档位时，这里也会跟着变（外部值变了才回填，避免打断正在输入的数字）。
+ *  - 只收 1~9999 元、最多两位小数：低于 1 元算不出有意义的底线，
+ *    超了多半是手滑多打一位，静默接受还不如让输入框自己挡掉。
+ */
+@Composable
+private fun FloorDailyField(state: AppState, onMessage: (String) -> Unit) {
+    var text by remember { mutableStateOf(Money.toPlain(state.prefs.floorDailyCents)) }
+
+    // 外部改动（快捷档位、别的页面改了账期保底）→ 回填。数值相同就不动，避免打断输入。
+    LaunchedEffect(state.prefs.floorDailyCents) {
+        val cents = state.prefs.floorDailyCents
+        if (Money.parseYuan(text) != cents) {
+            text = Money.toPlain(cents)
+        }
+    }
+
+    // 输入落库：停手 350ms 提交一次，连续敲字不会每一下都写库。
+    LaunchedEffect(text) {
+        delay(350)
+        val cents = Money.parseYuan(text) ?: return@LaunchedEffect
+        if (cents < 100L || cents > 999_900L) return@LaunchedEffect
+        if (cents != state.prefs.floorDailyCents) state.setFloorDaily(cents)
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("¥", style = MoneySmall, color = Palette.Ink, modifier = Modifier.padding(end = 8.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { raw ->
+                // 只允许数字 + 最多两位小数；多余字符直接不进输入框，比事后报错友好
+                if (raw.length <= 8 && raw.matches(Regex("""\d{0,4}(\.\d{0,2})?"""))) text = raw
+            },
+            singleLine = true,
+            textStyle = MoneySmall,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { focus ->
+                    if (!focus.isFocused) {
+                        val cents = Money.parseYuan(text)
+                        if (cents != null && cents in 100L..999_900L) {
+                            onMessage("每日吃饭保底已设为 ${Money.formatYuan(cents)}")
+                        }
+                    }
+                }
+        )
+        Text(
+            "/ 天",
+            style = LabelStyle,
+            color = Palette.Muted,
+            modifier = Modifier.padding(start = 8.dp)
+        )
     }
 }

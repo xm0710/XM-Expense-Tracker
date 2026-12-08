@@ -50,21 +50,19 @@
     <string name="widget_add_action">放到桌面</string>
     <string name="widget_add_unsupported">这个桌面不支持一键添加，请按上面的步骤手动加。</string>
 
-    <!-- 小米超级岛 / 焦点通知 -->
-    <string name="island_title">小米超级岛适配</string>
-    <string name="island_body">在澎湃 OS 上，核对提醒与预算上岛会以「焦点通知 / 超级岛」出现，别的机型没有影响。</string>
+    <!-- 收支提醒：普通通知，不做任何厂商私有适配 -->
+    <string name="transaction_channel">收支提醒</string>
+    <string name="transaction_channel_desc">每笔收支发生时推一条，展示金额、余额与可自由支配额度。</string>
+    <string name="transaction_title">%1$s %2$s</string>
+    <string name="transaction_text">余额 %1$s · 安全底线 %2$s · 可自由支配 %3$s</string>
+    <string name="transaction_text_no_floor">余额 %1$s（底线保护未开启）</string>
+    <string name="transaction_risk">⚠️ 已触碰吃饭安全底线</string>
 
-    <!-- 预算提醒上岛 -->
-    <string name="budget_island_channel">预算提醒</string>
-    <string name="budget_island_channel_desc">每笔收支发生时推一次，展示金额、安全底线与可自由支配额度；无持续常驻告警。</string>
-    <string name="budget_island_title">%1$s %2$s</string>
-    <string name="budget_island_text">余额 %1$s · 安全底线 %2$s · 可自由支配 %3$s</string>
-    <string name="budget_island_text_no_floor">余额 %1$s（底线保护未开启）</string>
-    <string name="budget_island_risk">⚠️ 已触碰吃饭安全底线</string>
-
-    <!-- 待确认上岛卡片 -->
-    <string name="capture_island_title">%1$s %2$s 待确认</string>
-    <string name="capture_island_text">%1$s · 点一下确认入账</string>
-    <string name="capture_island_text_plain">新捕获一笔，点一下确认分类与刚需/弹性</string>
-    <string name="capture_island_more">另有 %1$d 笔待核对</string>
+    <!-- 待确认提醒 -->
+    <string name="capture_channel">待确认提醒</string>
+    <string name="capture_channel_desc">捕获到支付记录时推一条，点开直接进入待核对。</string>
+    <string name="capture_notify_title">%1$s %2$s 待确认</string>
+    <string name="capture_notify_text">%1$s · 点一下确认入账</string>
+    <string name="capture_notify_text_plain">新捕获一笔，点一下确认分类与刚需/弹性</string>
+    <string name="capture_notify_more">另有 %1$d 笔待核对</string>
 </resources>

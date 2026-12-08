@@ -26,19 +26,18 @@ import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.ReminderPlan
 
 /**
- * 每日核对提醒的设置面板。
+ * 每日核对提醒（v0.14 重排）：开关、改时间、试一次，一行解决。
  *
- * 三个必须说清楚的点，都写在界面上：
- *  1. 只在真有「待核对」记录时提醒——否则用户会以为这是个准点报时器。
- *  2. 不需要精确闹钟权限，代价是可能晚几分钟。
- *  3. 通知权限（Android 13+）没给的话，提醒发不出来，开关会如实提示。
+ * 三个必须说清楚的点，压进了开关下方那一句：
+ *  1. 只在真有「待核对」记录时提醒——否则用户会以为这是个准点报时器；
+ *  2. 用普通闹钟，可能晚几分钟，但不需要额外的精确闹钟权限；
+ *  3. 通知权限（Android 13+）没给的话提醒发不出来，开关会当场说明白。
  */
 @Composable
 fun ReminderPanel(state: AppState, onMessage: (String) -> Unit) {
     val context = LocalContext.current
     var showTimePicker by remember { mutableStateOf(false) }
 
-    // Android 13+ 要运行时通知权限；用户点了拒绝就明确告诉他提醒发不出来
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -62,41 +61,33 @@ fun ReminderPanel(state: AppState, onMessage: (String) -> Unit) {
         }
     }
 
-    BrutalCard(borderColor = if (state.remindEnabled) Palette.Base else Palette.Line) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(
-                "每日核对提醒",
-                style = LabelStyle,
-                color = Palette.Muted,
+    SettingsGroup(title = "核对提醒") {
+        SettingToggleRow(
+            title = "每日核对提醒",
+            checked = state.remindEnabled,
+            onCheckedChange = { next ->
+                if (!next) {
+                    state.setReminderEnabled(false)
+                    onMessage("已关闭每日提醒")
+                } else if (state.remindEnabled) {
+                    onMessage("提醒已经开着")
+                } else {
+                    turnOn()
+                }
+            },
+            desc = if (state.remindEnabled) {
+                "每天 ${state.reminderLabel()}；只有存在待核对记录时才提醒"
+            } else {
+                "关闭中 · 默认关闭，需要你自己打开"
+            }
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton(
+                "改时间（${state.reminderLabel()}）",
+                onClick = { showTimePicker = true },
                 modifier = Modifier.weight(1f)
             )
-            Tag(
-                if (state.remindEnabled) "每天 ${state.reminderLabel()}" else "已关闭",
-                if (state.remindEnabled) Palette.Base else Palette.Muted
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "每天到点提醒你把捕获到的支付核对一遍。只有真的存在待核对记录时才提醒，" +
-                "没有就完全不打扰。用的是普通闹钟，可能晚几分钟，但不需要额外的精确闹钟权限。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Palette.Muted
-        )
-
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceChip("提醒：开", state.remindEnabled, Palette.Ink) {
-                if (state.remindEnabled) onMessage("提醒已经开着") else turnOn()
-            }
-            ChoiceChip("提醒：关", !state.remindEnabled, Palette.Muted) {
-                state.setReminderEnabled(false)
-                onMessage("已关闭每日提醒")
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostButton("改时间", { showTimePicker = true }, modifier = Modifier.weight(1f))
             GhostButton(
                 "现在试一次",
                 onClick = {
@@ -106,15 +97,6 @@ fun ReminderPanel(state: AppState, onMessage: (String) -> Unit) {
                     )
                 },
                 modifier = Modifier.weight(1f)
-            )
-        }
-
-        if (!state.remindEnabled) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "默认关闭：装完就开始弹通知是不可接受的，得你自己点开。",
-                style = LabelStyle,
-                color = Palette.Muted
             )
         }
     }

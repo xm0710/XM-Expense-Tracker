@@ -532,8 +532,8 @@ class GuardTest {
 
     @Test
     fun `收支提醒总开关必须默认开`() {
-        // budgetIslandEnabled 现在语义是「收支提醒推送总开关」——默认关开箱就没提醒。
-        // islandEnabled 是遗留开关（v0.12.1 起不再影响通知），仅保留设置页兼容，不再断言。
+        // 收支提醒是用户主动操作后的即时反馈，默认关开箱就等于没提醒。
+        // 存储键沿用 budget_island_enabled：老用户关过的不该被重置回开。
         val prefs = src("data/Prefs.kt")
         assertTrue(
             "预算提醒必须默认开",
@@ -542,150 +542,59 @@ class GuardTest {
     }
 
     @Test
-    fun `岛参数只能经 IslandPoster 挂载且必须先掐网`() {
-        // v0.13.1：上岛恢复成 App 自己做，但只允许一条路——IslandPoster 内部
-        // 「先掐 xmsf 网络，成功了才挂 miui.focus.param」。v0.12 事故正是顺序反过来：
-        // 先挂参数再 notify，鉴权失败后通知被吞成轻提示，提醒彻底收不到。
-        val poster = src("util/island/IslandPoster.kt")
-        val blockAt = poster.indexOf("XmsfGate.block(")
-        val putAt = poster.indexOf("putString")
-        assertTrue("必须先掐网再挂参数，顺序反了就是 v0.12 复现", blockAt >= 0 && blockAt < putAt)
-        assertTrue("被系统吞掉后必须能摘参数重发，否则岛挂了通知也没了", poster.contains("extras.remove"))
-
-        val focus = src("util/FocusNotification.kt")
-        val attachBody = focus.substring(focus.indexOf("fun attach("))
-        assertTrue("attach 保持 no-op：谁都不许绕开 IslandPoster 直接挂", attachBody.contains("): Boolean = false"))
-        assertTrue("attach 不许碰 notification.extras", !attachBody.contains("putString"))
-
-        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt", "util/CaptureIsland.kt")) {
-            val body = src(file)
-            // 允许出现「别加回来」的注释，但不允许真实调用
-            val codeOnly = body.lines().filter { !it.trim().startsWith("*") && !it.trim().startsWith("//") }.joinToString("\n")
-            assertFalse("$file 不许自己塞岛参数", codeOnly.contains("miui.focus.param"))
-            assertFalse("$file 不许直接调 FocusNotification.attach", codeOnly.contains("FocusNotification.attach"))
-        }
-    }
-
-    @Test
-    fun `上岛前必须等规则落地并先取消旧通知`() {
-        // v0.13.2 修的两处时序 bug：
-        // 1) 掐网后立刻 notify，防火墙规则还没生效，鉴权照样通过 → 参数白挂；
-        //    HyperBridge 这里固定等 50ms。
-        // 2) 同 id 的旧通知不先取消，SystemUI 只静默更新内容、不再展开岛。
-        val poster = src("util/island/IslandPoster.kt")
-        val blockAt = poster.indexOf("XmsfGate.block(")
-        val sleepAt = poster.indexOf("Thread.sleep(SETTLE_DELAY_MS)")
-        val cancelAt = poster.indexOf("nm.cancel(id)")
-        val notifyAt = poster.indexOf("nm.notify(id, notification)")
-        assertTrue("必须定义规则落地等待常量", poster.contains("SETTLE_DELAY_MS"))
-        assertTrue("掐网之后、挂参数之前要等规则落地", blockAt in 0..sleepAt)
-        assertTrue("notify 之前必须先取消同 id 旧通知", cancelAt in 0..notifyAt)
-        assertTrue("取消与重发之间要有间隔常量", poster.contains("CANCEL_GAP_MS"))
-    }
-
-    @Test
-    fun `上岛必须给用户 Shizuku 授权入口`() {
-        // v0.13.1 的事故：只「检查」Shizuku 有没有授权，从不主动申请，
-        // 用户开了开关也永远卡在未授权，界面上还看不出来。
-        val panel = src("ui/WidgetPanel.kt")
-        assertTrue("设置页必须能主动申请 Shizuku 权限", panel.contains("ShizukuGrant.requestPermission()"))
-        assertTrue("必须展示链路状态而不是只给一个开关", panel.contains("IslandStatus.read("))
-        assertTrue("必须提供自检入口", panel.contains("IslandStatus.selfTest("))
-    }
-
-    @Test
-    fun `掐网必须有 root 兜底且失败要能说清原因`() {
-        // v0.13.2 真机事故：Shizuku 只能拿 shell 身份，setUidFirewallRule 在部分 HyperOS
-        // 上要系统级权限，抛 SecurityException → 掐网永远失败，而界面只说「失败」两个字，
-        // 用户和我都无从判断卡在哪。现在要求：有 root 兜底 + 失败原因必须留痕。
-        val gate = src("util/island/XmsfGate.kt")
-        assertTrue("Shizuku 之外必须有 root 兜底", gate.contains("RootShell.run("))
-        assertTrue("root 兜底必须用 iptables 按 uid 丢包", gate.contains("--uid-owner"))
-        assertTrue("规则必须用 -C 反查确认真落地了", gate.contains("-C OUTPUT"))
-        assertTrue("失败原因必须留痕", gate.contains("var lastError"))
-
-        val status = src("util/island/IslandStatus.kt")
-        assertTrue("自检必须把失败原因摊给用户", status.contains("XmsfGate.lastError"))
-    }
-
-    @Test
-    fun `记账卡片必须走 superx 岛且到点腾出岛位`() {
-        // v0.13.13：真机已验证 superx 两条实验（4397 灵动复刻 / 4398 灵动·前台服务）都能上岛，
-        // 生产改走 SuperxIsland；媒体借道只作回滚保留，不再被任何生产文件调用。
-        // 卡片是 ongoing（划不掉），所以「到点自动收」是必须守住的产品行为，不是优化项。
-        val sx = src("util/island/SuperxIsland.kt")
-        assertTrue("必须有停留上限", sx.contains("HOLD_MS = 20_000L"))
-        assertTrue("必须到点自动收", sx.contains("scheduleDismiss(") && sx.contains("postDelayed"))
-        assertTrue("收回必须 cancel 通知", sx.contains("nm(app)?.cancel(id)"))
-        assertTrue("卡片必须 ongoing（灵动蓝盒同样）", sx.contains(".setOngoing(true)"))
-
-        for (file in listOf("util/BudgetIsland.kt", "util/CaptureIsland.kt")) {
-            val body = src(file)
-            assertTrue("$file 必须经 SuperxIsland 投递", body.contains("SuperxIsland.post("))
-            assertFalse("$file 不许再借媒体岛投递", body.contains("MediaIsland.post("))
-            assertFalse("$file 不许再挂旧焦点参数", body.contains("FocusNotification.buildPayload"))
-        }
-
-        // 媒体层保留作回滚：真复现问题时还要能一键换回，所以它的不变量不许烂
-        val media = src("util/island/MediaIsland.kt")
-        assertTrue("回滚层必须仍是完整实现", media.contains("MediaSession(") && media.contains("STATE_NONE"))
-    }
-
-    @Test
-    fun `待确认卡片必须与收支卡片用不同通知 id`() {
+    fun `待确认提醒必须与收支提醒用不同通知 id`() {
         // 共用一个 id 会被系统当成同一条通知刷新：记账回执和待确认会互相顶掉，
         // 用户永远只能看到后到的那一类。
-        val budgetId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/BudgetIsland.kt"))?.groupValues?.get(1)
-        val captureId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/CaptureIsland.kt"))?.groupValues?.get(1)
-        assertTrue("收支卡片的通知 id 必须能读出来", budgetId != null)
-        assertTrue("待确认卡片的通知 id 必须能读出来", captureId != null)
-        assertFalse("两类卡片必须用不同通知 id，否则互相覆盖", budgetId == captureId)
+        val budgetId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/TransactionNotify.kt"))?.groupValues?.get(1)
+        val captureId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/CaptureNotify.kt"))?.groupValues?.get(1)
+        assertTrue("收支提醒的通知 id 必须能读出来", budgetId != null)
+        assertTrue("待确认提醒的通知 id 必须能读出来", captureId != null)
+        assertFalse("两路提醒必须用不同通知 id，否则互相覆盖", budgetId == captureId)
     }
 
     @Test
-    fun `同一 id 重发岛卡片必须重置停留计时`() {
-        // 收支卡与待确认卡都用固定 id：连续记两笔时第二笔会刷新同一条通知。
-        // 若重发只 postDelayed 不撤旧任务，第二笔会被「第一笔的 20 秒」提前收走，
-        // 用户看到的是「刚记完就闪没了」。手动收 / 回到 App 收也一样要撤任务。
-        val code = src("util/island/SuperxIsland.kt")
-            .lines()
-            .filterNot {
-                val t = it.trim()
-                t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
-            }
-            .joinToString("\n")
-        assertTrue("必须按 id 记住定时任务", code.contains("dismissals"))
-        assertTrue("重发前必须撤掉上一轮的定时器", code.contains("removeCallbacks(previous)"))
-        assertTrue("手动收回必须把任务一并摘掉", code.contains("dismissals.remove(id)"))
-        assertTrue("定时任务必须在主线程跑", code.contains("main.postDelayed"))
-
-        for (file in listOf("util/BudgetIsland.kt", "util/CaptureIsland.kt")) {
-            assertTrue("$file 必须能主动收卡", src(file).contains("fun dismiss("))
-        }
-        val activity = src("ui/MainActivity.kt")
-        assertTrue(
-            "回到 App 必须收掉两类卡片（点开走 onNewIntent，从桌面回来走 onResume）",
-            activity.contains("BudgetIsland.dismiss(") && activity.contains("CaptureIsland.dismiss(")
-        )
-        assertTrue("onNewIntent 也要收", activity.contains("dismissIslandCards()"))
-    }
-
-    @Test
-    fun `提醒通知必须是干净的标准通知`() {
-        // 三类卡片都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
-        // v0.13.13 起收支/待确认走 SuperxIsland（superx 新协议，真机已验证），核对提醒仍是标准通知。
-        for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt", "util/CaptureIsland.kt")) {
+    fun `三类提醒都必须是干净的标准通知`() {
+        // 三类提醒都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
+        // v0.14 起彻底删掉超级岛链路：只剩 NotificationCompat 一条路，没有第二条分支可走。
+        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             val body = src(file)
-            assertTrue(
-                "$file 必须真的发出去（notify / IslandPoster / SuperxIsland）",
-                body.contains("notify(") || body.contains("IslandPoster.post(") || body.contains("SuperxIsland.post(")
-            )
+            assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
+            assertTrue("$file 必须真的发出去（nm.notify）", body.contains("nm.notify("))
+            // 小图标必须是单色 24dp 矢量：拿 108dp 彩色启动图当小图标，状态栏会渲染成一块色
+            assertTrue("$file 通知小图标必须统一用 ic_notify", body.contains("setSmallIcon(R.drawable.ic_notify)"))
         }
-        val poster = src("util/island/IslandPoster.kt")
-        assertTrue(
-            "兜底路径必须存在：不管挂没挂参数，最终都有一条 nm.notify 发干净通知",
-            poster.contains("nm.notify(id, notification)")
+        val icon = File(moduleRoot, "src/main/res/drawable/ic_notify.xml").readText()
+        assertTrue("通知小图标必须是矢量", icon.contains("<vector"))
+        assertTrue("通知小图标必须是 24dp", icon.contains("android:width=\"24dp\""))
+    }
+
+    @Test
+    fun `源码里不许再出现超级岛与实验台字样`() {
+        // v0.14 把整条私有协议链路删了。这条守卫防的是「哪天又被翻出来」：
+        // 注释、变量名、字符串都算——留着就会有人以为要装什么才能上岛。
+        val banned = listOf(
+            "miui.focus", "superx", "SuperxIsland", "IslandPoster", "IslandProbe",
+            "MediaIsland", "XmsfGate", "超级岛", "上岛", "媒体岛", "灵动复刻"
         )
+        val root = File(moduleRoot, "src/main/java")
+        val offenders = mutableListOf<String>()
+        root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { f ->
+                val body = f.readText()
+                banned.forEach { word ->
+                    if (body.contains(word)) offenders += "${f.name}: $word"
+                }
+            }
+        assertTrue("这些文件里还留着超级岛相关字样：$offenders", offenders.isEmpty())
+    }
+
+    @Test
+    fun `通知渠道名不许再叫岛`() {
+        // 渠道 id 可以沿用旧键（用户设置延续），但用户看得到的渠道名必须是「收支提醒」。
+        val strings = File(moduleRoot, "src/main/res/values/strings.xml").readText()
+        assertTrue("收支提醒渠道名必须是「收支提醒」", strings.contains("<string name=\"transaction_channel\">收支提醒</string>"))
+        assertFalse("渠道名不许出现超级岛", strings.contains("超级岛"))
     }
 
     @Test
@@ -698,6 +607,25 @@ class GuardTest {
         assertTrue("minWidth 要按 2 格算（110dp）", info.contains("minWidth=\"110dp\""))
         assertTrue("minHeight 要按 2 格算（110dp）", info.contains("minHeight=\"110dp\""))
         assertTrue("拉大后要能自适应，不能留一块死版", info.contains("resizeMode=\"horizontal|vertical\""))
+    }
+
+    @Test
+    fun `小组件必须是深色圆角卡片且带进度条`() {
+        // v0.14 重做视觉：白纸 + 粗边框那套在深色桌面上像贴了张纸，改成深灰圆角卡片。
+        // 进度条是可自由支配的另一种读法——条子贴底比再读一个数字快。
+        val bg = File(moduleRoot, "src/main/res/drawable/widget_bg.xml").readText()
+        assertTrue("组件底必须是深色实心", bg.contains("<solid") && bg.contains("#232326"))
+        assertTrue("圆角要够大（24dp），不然不像一块卡片", bg.contains("android:radius=\"24dp\""))
+
+        val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
+        assertTrue("必须有进度条", layout.contains("<ProgressBar"))
+        assertTrue("进度条要用自定义 drawable", layout.contains("@drawable/widget_progress"))
+        assertTrue("主数字要能自适应长度", layout.contains("autoSizeTextType=\"uniform\""))
+
+        val provider = src("ui/widget/DailyWidgetProvider.kt")
+        assertTrue("必须真的设置进度", provider.contains("setProgressBar("))
+        assertTrue("触线要把进度条染红（Android 12+）", provider.contains("setProgressTintList"))
+        assertTrue("无账期也要给 0 进度，不能留着上一次的值", provider.contains("widget_bar, 100, 0, false"))
     }
 
     // ---------------- v0.13：图表动效与热力图语义色 ----------------
@@ -740,150 +668,6 @@ class GuardTest {
         assertTrue(
             "支出金额文字必须用 Palette.Red，不许退回 Palette.Ink",
             cell.contains("to Palette.Red") && !cell.contains("t.expense > 0L -> \"-\${Money.format(t.expense)}\" to Palette.Ink")
-        )
-    }
-
-    @Test
-    fun `实验台四条通道必须各自独立且抓 extras 走 root`() {
-        // v0.13.1~v0.13.3 三轮都是「改了 → 真机没反应 → 只能猜」：
-        // SystemUI 不渲染胶囊时静默降级，不报错、不留日志。
-        // v0.13.4 加实验台，用排除法定位卡点。守卫锁三件事：
-        // ① 实验通知 id 必须与业务通知（4301/4302/4202）完全不撞，否则会顶掉真卡片；
-        // ② 焦点实验必须复用 IslandPoster（即掐网链路），不然测的不是生产路径；
-        // ③ 抓 extras 必须通过 RootShell（无 root 要能说清原因），不许静默空返回。
-        val lab = src("util/island/IslandLab.kt")
-        listOf("4391", "4392", "4393", "4394", "4395", "4396").forEach {
-            assertTrue("实验台必须有独立 id $it", lab.contains("= $it") || lab.contains("$it"))
-        }
-        assertTrue("实验台 id 段不许碰业务 id", !lab.contains("= 4301") && !lab.contains("= 4302") && !lab.contains("= 4202"))
-        assertTrue("焦点实验必须走 IslandPoster，测的才是生产链路", lab.contains("IslandPoster.post("))
-        assertTrue("抓 extras 必须走 RootShell", lab.contains("RootShell.run("))
-        assertTrue("抓取失败必须能说清原因", lab.contains("RootShell.lastError"))
-        assertTrue("媒体实验必须有真实 MediaSession 播放态", lab.contains("MediaSession(") && lab.contains("PlaybackState.STATE_PLAYING"))
-        assertTrue("官方实况实验必须挡住低版本", lab.contains("Build.VERSION.SDK_INT < 36"))
-        // v0.13.5：真机 dumpsys 证明同包多条会被 AUTOGROUP 打成 SILENT|GROUP_SUMMARY，
-        // SILENT 通知一律不参与胶囊渲染。所以每条实验都必须先清场，清场必须发生在 notify 之前。
-        val clearAt = lab.indexOf("private fun clearLab(")
-        assertTrue("必须有清场函数", clearAt > 0)
-        listOf(
-            "postStandard" to "notify(",
-            "postFocus" to "IslandPoster.post(",
-            "postMedia" to "notify(",
-            "postGrouped" to "notify("
-        ).forEach { (fn, send) ->
-            val body = lab.substring(lab.indexOf("fun $fn(")).substringBefore("\n    fun ")
-            assertTrue("$fn 必须先 clearLab 再发通知", body.contains("clearLab(app)"))
-            assertTrue("$fn 清场必须排在投递之前", body.indexOf("clearLab(app)") < body.indexOf(send))
-        }
-        assertTrue("媒体实验必须给 metadata，缺了会被判「不是播放类」", lab.contains("MediaMetadata.Builder()"))
-        assertTrue("媒体实验必须置媒体按键 flag", lab.contains("FLAG_HANDLES_MEDIA_BUTTONS"))
-
-        // v0.13.5 事故：grep -c 数到 0 时退出码是 1，被当成失败，整段取证中断，
-        // 于是连着两轮都只拿到「抓取失败：exit=1 0」，A/B/C 一个值都没看到。
-        assertTrue("取证必须容忍 grep 的退出码 1（0 条本身就是情报）", lab.contains("allowNonZero = true"))
-        // 只断言「文件里出现过 allowNonZero」不够：注入验证发现，删掉 A 段那一处时，
-        // 自动取证那行还留着，守卫照样绿。必须把**所有** grep -c 计数命令逐条钉住。
-        val countLines = lab.lines().filter { it.contains("grep -c 'miui.focus.param'") }
-        assertTrue("必须有 A 段计数命令", countLines.isNotEmpty())
-        countLines.forEach { line ->
-            assertTrue("每条 grep -c 计数命令都必须带 allowNonZero = true：$line", line.contains("allowNonZero = true"))
-        }
-        val dump = lab.substring(lab.indexOf("fun dumpExtras("))
-        assertTrue("取证不许中途 return 放弃", !dump.substringBefore("\n    }").contains("?: return"))
-
-        // v0.13.6：真机发现媒体通知只在 App 退到后台才上岛（前台被系统刻意压制）。
-        assertTrue("必须有「媒体·退后台」实验", lab.contains("fun postMediaRetreat("))
-        assertTrue("退后台必须真的 moveTaskToBack", lab.contains("moveTaskToBack(true)"))
-        // v0.13.7：dump 证明 focusType=PARAMS（参数被解析）却没渲染，缺的是素材。
-        // 必须有一条补全字段 + 图片包的对照实验，且图片值必须是 Icon（Bitmap 塞进 Bundle 系统读不出来）。
-        assertTrue("必须有补全版焦点实验", lab.contains("fun postFocusFull("))
-        assertTrue("补全版必须塞 miui.focus.pics", lab.contains("miui.focus.pics"))
-        assertTrue("图片包值必须是 Icon", lab.contains("Icon.createWithBitmap("))
-        // v0.13.8：媒体已证明「本 App 前台时 SystemUI 不给岛」。焦点必须同样能退后台再测，
-        // 否则永远在「自己脸上弹自己的岛」这个不可能成立的场景里打转。
-        assertTrue("焦点也必须能退后台再测", lab.contains("fun postFocusFullRetreat("))
-    }
-
-    @Test
-    fun `灵动复刻必须挂齐三层且不许污染生产`() {
-        // v0.13.11：逆向灵动蓝盒 1.7.1 的 MiuiGlowTester 后发现，它比我们多挂了三层：
-        // ① notification.superx.* 新协议开关；② island_data 包；③ Android 16 官方提升通道。
-        // 这三层任缺一层系统就不给岛，所以每层都得有守卫锚点。
-        val superx = src("util/island/SuperxIsland.kt")
-
-        // ① 新协议开关：template=7 / islandNotify=1 / showNotify=1 / operation=1 / legacy=true
-        assertTrue("必须挂 template", superx.contains("notification.superx.template"))
-        assertTrue("template 必须取 7（灵动蓝盒的值）", superx.contains("putInt(KEY_TEMPLATE, 7)"))
-        assertTrue("必须挂 islandNotify", superx.contains("notification.superx.islandNotify"))
-        assertTrue("必须挂 showNotify", superx.contains("notification.superx.showNotify"))
-        assertTrue("必须挂 operation", superx.contains("notification.superx.operation"))
-        assertTrue("必须挂 legacy 兼容位", superx.contains("notification.superx.legacy"))
-
-        // ② island_data 包：左图标 + baseInfos（岛上正文从这里读，不是只从 JSON 读）
-        assertTrue("必须塞 island_data 包", superx.contains("\"island_data\""))
-        assertTrue("必须有左图标槽", superx.contains("island.superx.leftInfo.icon"))
-        assertTrue("必须有 baseInfos 正文", superx.contains("notification.superx.baseInfos.content"))
-        assertTrue("baseInfos 图标值必须是 Icon", superx.contains("putParcelable(KEY_BASE_ICON, icon)"))
-
-        // ③ Android 16 官方提升：extras 布尔 + 反射两个 Builder 方法 + 权限常量
-        assertTrue("必须挂官方向导布尔", superx.contains("android.requestPromotedOngoing"))
-        assertTrue("必须反射 setRequestPromotedOngoing", superx.contains("setRequestPromotedOngoing"))
-        assertTrue("必须反射 setShortCriticalText", superx.contains("setShortCriticalText"))
-        assertTrue("必须有短文案键", superx.contains("android.shortCriticalText"))
-        assertTrue(
-            "必须有提升通知权限常量",
-            superx.contains("android.permission.POST_PROMOTED_NOTIFICATIONS")
-        )
-        assertTrue("反射只能在 SDK>=36 时做", superx.contains("Build.VERSION.SDK_INT >= 36"))
-
-        // 旧协议仍要保留：三层同时挂才有对照意义
-        assertTrue("必须保留 miui.focus.param", superx.contains("miui.focus.param"))
-        assertTrue("必须保留 miui.focus.pics", superx.contains("miui.focus.pics"))
-        assertTrue("图片槽位名要对齐 ticker/big_icon/...", superx.contains("\"big_icon\""))
-        assertTrue("flags 必须带灵动蓝盒那个岛位", superx.contains("FLAG_SUPERX = 0x00040000"))
-
-        // 实验台必须能一键复刻，并报出「到底挂上了几条键」
-        val lab = src("util/island/IslandLab.kt")
-        assertTrue("实验台必须有灵动复刻", lab.contains("fun postSuperx("))
-        assertTrue("灵动复刻必须用独立 id 4397", lab.contains("ID_SUPERX = 4397"))
-        assertTrue("实验台必须能申请提升通知", lab.contains("fun requestPromoted("))
-        assertTrue("必须自检键数", lab.contains("countSuperxKeys"))
-
-        // v0.13.13：真机确认 superx 能上岛，生产已切过来；媒体通道降级为「回滚保留」
-        assertTrue("收支卡片必须走 superx", src("util/BudgetIsland.kt").contains("SuperxIsland.post("))
-        assertTrue("待确认卡片必须走 superx", src("util/CaptureIsland.kt").contains("SuperxIsland.post("))
-        assertTrue(
-            "生产不许再借媒体岛",
-            !src("util/BudgetIsland.kt").contains("MediaIsland.post(") &&
-                !src("util/CaptureIsland.kt").contains("MediaIsland.post(")
-        )
-    }
-
-    @Test
-    fun `前台服务探针必须真进前台且十二秒自停`() {
-        // v0.13.12：用户反馈「通知形状变了但没上岛」。剩下的架构差异只剩一个——
-        // 灵动蓝盒那条卡片是**常驻前台服务**的通知，我们的通知一直是进程里 notify 一下。
-        // 这条实验必须做成真正的前台服务通知，且不许常驻。
-        val svc = src("service/IslandProbeService.kt")
-        assertTrue("必须是前台服务", svc.contains(": Service()"))
-        assertTrue("必须 startForeground 且带类型", svc.contains("startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)"))
-        assertTrue("必须在 5 秒内进前台（onStartCommand 里直接调）", svc.contains("override fun onStartCommand"))
-        assertTrue("必须限时自停", svc.contains("stopForeground(STOP_FOREGROUND_REMOVE)") && svc.contains("stopSelf()"))
-        assertTrue("12 秒上限", svc.contains("HOLD_MS = 12_000L"))
-        assertTrue("必须用 superx 的同一套 extras", svc.contains("SuperxIsland.build("))
-
-        val mf = manifest()
-        assertTrue("清单里必须声明前台服务类型", mf.contains("IslandProbeService") && mf.contains("foregroundServiceType=\"dataSync\""))
-
-        // 媒体+superx 叠加：只在实验台，不许动生产投递层
-        val lab = src("util/island/IslandLab.kt")
-        assertTrue("必须能启动前台服务探针", lab.contains("fun postSuperxService("))
-        assertTrue("必须有媒体叠加实验", lab.contains("fun postMediaSuperx("))
-        assertTrue("叠加必须走 SuperxIsland.decorate", lab.contains("SuperxIsland.decorate("))
-        assertTrue("清场必须把服务也停掉", lab.contains("IslandProbeService.stop("))
-        assertTrue(
-            "媒体叠加不许进生产",
-            !src("util/island/MediaIsland.kt").contains("decorate(")
         )
     }
 }
