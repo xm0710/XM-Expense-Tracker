@@ -622,6 +622,11 @@ class GuardTest {
         assertTrue("收回时必须 cancel 通知", media.contains("nm(app)?.cancel(id)"))
         assertTrue("收回时必须把 session 置 STATE_NONE", media.contains("STATE_NONE"))
         assertTrue("收回后必须失活，不能留假播放会话", media.contains("isActive = false"))
+        // v0.13.10 事故预防：媒体卡渲染的是 session metadata，不是通知 title/text。
+        // 不逐条更新 metadata，三类卡片在岛上会长得一模一样（全是「XM记账 / 记账提醒」）。
+        assertTrue("投递时必须把本轮文案写进 metadata", media.contains("applyMeta(s, title, text)"))
+        assertTrue("metadata 必须用本轮标题", media.contains("METADATA_KEY_TITLE, title"))
+        assertTrue("metadata 必须用本轮副文案", media.contains("METADATA_KEY_ARTIST, text"))
 
         // 生产两个入口必须真的走媒体岛，且不许再挂焦点参数
         for (file in listOf("util/BudgetIsland.kt", "util/CaptureIsland.kt")) {

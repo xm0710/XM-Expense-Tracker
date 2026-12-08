@@ -43,7 +43,7 @@ object MediaIsland {
     const val CHANNEL = "xm_island_media"
 
     /** 一条卡片在头顶停多久。太长会挡状态栏，太短来不及看。 */
-    const val HOLD_MS = 12_000L
+    const val HOLD_MS = 15_000L
 
     private val main = Handler(Looper.getMainLooper())
     private var session: MediaSession? = null
@@ -91,6 +91,9 @@ object MediaIsland {
         if (!canPost(app)) return false
         ensureChannel(app)
         val s = ensureSession(app)
+        // 关键：媒体卡渲染的是 MediaSession 的 metadata，**不是**通知的 title/text。
+        // 不更新它，岛上永远显示「XM记账 / 记账提醒」，金额和商户全丢——三类卡片长得一模一样。
+        applyMeta(s, title, text)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(app, CHANNEL)
@@ -128,6 +131,25 @@ object MediaIsland {
         runCatching { nm(app)?.cancel(id) }
         holding.remove(id)
         if (holding.isEmpty()) releaseSession()
+    }
+
+    /**
+     * 把本轮卡片的文案写进 session metadata。
+     *
+     * 媒体卡的大标题取 `METADATA_KEY_TITLE`，次行取 `METADATA_KEY_ARTIST`。
+     * 所以「支出 ¥25.00」放 title，「微信 · 待确认」放 artist，岛的形态才像一张账单卡，
+     * 而不是一个正在放歌的播放器。
+     */
+    private fun applyMeta(s: MediaSession, title: String, text: String) {
+        runCatching {
+            s.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, text)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, HOLD_MS)
+                    .build()
+            )
+        }
     }
 
     private fun releaseSession() {

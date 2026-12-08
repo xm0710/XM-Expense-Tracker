@@ -226,10 +226,10 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
     }
 
     BrutalCard(borderColor = Palette.Line) {
-        Text("岛链路实验台", style = LabelStyle, color = Palette.Muted)
+        Text("岛链路实验台（只有媒体通道有效）", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "每次都会先清掉上一条再发——dumpsys 已证实同包多条会被系统自动分组标成 SILENT，那种通知一律不上岛。所以一次只看一条的结果。",
+            "真机结论：焦点参数、官方实况、防聚合全部只当普通通知弹；唯一能出岛的是媒体通道。日常只用「媒体·退后台」验证，其余按钮留给换机或系统升级后复验。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )

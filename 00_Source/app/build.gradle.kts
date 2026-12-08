@@ -43,10 +43,10 @@ android {
         // v0.13.3：上岛掐网加 root 兜底——Shizuku 只有 shell 身份，setUidFirewallRule 在部分
         //       HyperOS 上要系统级权限（SecurityException）；改用 KernelSU/Magisk 的 su + iptables
         //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
-        // v0.13.9：生产改走媒体岛借道（焦点参数在真机上解析得到却不渲染，退后台也不出）；
-        //       收支/待确认经 MediaIsland 投递，12 秒后自动 cancel + session STATE_NONE
-        versionCode = 26
-        versionName = "0.13.9"
+        // v0.13.10：媒体卡内容改由 session metadata 决定——不更新 metadata 三类卡片全长得一样；
+        //       投递时写 title/artist，停 15 秒后自动 cancel + STATE_NONE
+        versionCode = 27
+        versionName = "0.13.10"
     }
 
     testOptions {
