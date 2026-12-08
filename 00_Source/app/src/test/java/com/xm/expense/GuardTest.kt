@@ -678,6 +678,38 @@ class GuardTest {
     }
 
     @Test
+    fun `岛的缩小态必须是单色剪影而展开态用原图标`() {
+        // v0.16.4 真机反馈：岛上不显示「原本的图标」。原因是六个图片槽位一律塞了彩色桌标位图，
+        // 缩小态胶囊只吃「单色、透明底」，拿到彩色图就被替换成默认图。
+        // 约定：small_icon / ticker / global_light 给单色剪影；big_icon / expand_icon / global_dark 给原色图。
+        val provider = src("util/island/PromotedIsland.kt")
+        assertTrue("缩小态槽位必须给单色图", provider.contains("putParcelable(SLOT_SMALL_ICON, mono)"))
+        assertTrue("展开态槽位必须给原色图", provider.contains("putParcelable(SLOT_BIG_ICON, color)"))
+        assertTrue("单色图必须走资源 Icon（系统自己染色）", provider.contains("R.drawable.ic_island_mono"))
+        assertTrue("通知大图要能拿到原图标", provider.contains("fun largeIcon("))
+
+        val mono = File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml")
+        assertTrue("必须存在单色剪影资源", mono.exists())
+        val text = mono.readText()
+        val fills = Regex("android:fillColor=\"(#[0-9A-Fa-f]{6,8})\"").findAll(text)
+            .map { it.groupValues[1].uppercase() }.toSet()
+        assertEquals("单色剪影只能有一种填充色", setOf("#FFFFFF"), fills)
+        assertFalse("单色剪影不许带底色方块（胶囊本身就是深色）", text.contains("M0,0h108v108"))
+
+        // 形状必须和桌面图标一致：三条横条、前两条等长、第三条短
+        val launcher = File(moduleRoot, "src/main/res/drawable/ic_launcher.xml").readText()
+        listOf("M22,30h64v12h-64z", "M22,48h64v12h-64z", "M22,66h40v12h-40z").forEach { bar ->
+            assertTrue("单色剪影缺横条 $bar", text.contains(bar))
+            assertTrue("桌面图标缺横条 $bar（形状必须同源）", launcher.contains(bar))
+        }
+
+        // 三类通知的通知栏大图也要是原图标
+        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
+            assertTrue("$file 通知大图必须是 App 原图标", src(file).contains("setLargeIcon(PromotedIsland.largeIcon("))
+        }
+    }
+
+    @Test
     fun `厂商协议字样只许出现在岛投递层里`() {
         // v0.14 把整条协议删了，v0.15.1 只在 util/island/ 里接回一份实现。
         // 这条守卫防两头：一是又被「顺手清理」删掉，二是协议字段散到业务代码里、

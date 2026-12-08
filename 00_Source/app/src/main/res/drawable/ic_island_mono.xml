@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  岛内「缩小态」图标（v0.16.4）：与原图标同形的**单色**剪影。
+
+  为什么单独一份：
+  - 缩小态（头顶那颗小胶囊）受系统实况通知机制限制，只吃「单色、透明底」的图，
+    给它整张彩色桌标（深底 + 三条彩条）会被替换成默认图或者糊成一块色块；
+  - 形状必须和桌面图标一致（同样三条横条、同样的长短与间距，坐标直接沿用
+    `ic_launcher.xml` 的 108 视口），否则缩小态和展开态看着像两个 App；
+  - 去掉深色底方块：缩小态本身就是深色胶囊，再叠一层深底等于看不见。
+
+  展开态、通知大图仍然用彩色原图标，见 PromotedIsland.picsBundle 的槽位分配。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,30h64v12h-64z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,48h64v12h-64z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,66h40v12h-40z" />
+</vector>

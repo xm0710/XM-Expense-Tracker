@@ -83,6 +83,7 @@ object CaptureNotify {
 
             val n = NotificationCompat.Builder(app, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notify)
+                .setLargeIcon(PromotedIsland.largeIcon(app))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

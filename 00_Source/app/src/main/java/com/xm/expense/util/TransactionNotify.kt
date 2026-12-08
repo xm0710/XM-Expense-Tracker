@@ -129,6 +129,8 @@ object TransactionNotify {
 
             val n = NotificationCompat.Builder(app, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notify)
+                // 通知栏与岛展开态显示 App 原图标（缩小态胶囊另走单色剪影，见 PromotedIsland）
+                .setLargeIcon(PromotedIsland.largeIcon(app))
                 .setContentTitle(title)
                 .setContentText(body)
                 // 正文比一行长：折叠态给摘要，展开态给全句，不让关键数字被省略号吃掉

@@ -94,10 +94,19 @@ object PromotedIsland {
     private const val KEY_ISLAND_FEATURE = "persist.sys.feature.island"
     private const val BUSINESS = "expense_tracker"
 
-    /** 图上六个标准槽位，焦点参数 JSON 里的 `pic` 直接写这些名字。 */
-    private val PIC_SLOTS = listOf(
-        "ticker", "big_icon", "small_icon", "expand_icon", "global_light", "global_dark"
-    )
+    /**
+     * 图上六个标准槽位（焦点参数 JSON 里的 `pic` 直接写这些名字）。
+     *
+     * 顺序即语义：**缩小态与状态栏用单色剪影，展开态与通知大图用彩色原图标**。
+     * v0.16.4 之前六个槽位一律塞彩色桌标位图，缩小态那颗胶囊拿到的是一块彩色方块，
+     * 系统按「非单色」处理，最终显示成默认图——用户看到的就不是「XM记账 的图标」。
+     */
+    private const val SLOT_TICKER = "ticker"
+    private const val SLOT_BIG_ICON = "big_icon"
+    private const val SLOT_SMALL_ICON = "small_icon"
+    private const val SLOT_EXPAND_ICON = "expand_icon"
+    private const val SLOT_GLOBAL_LIGHT = "global_light"
+    private const val SLOT_GLOBAL_DARK = "global_dark"
 
     /**
      * 这台机器有没有岛形态。
@@ -135,6 +144,7 @@ object PromotedIsland {
         shortCritical: String
     ): Notification {
         val icon = appIcon(context)
+        val mono = monoIcon(context)
 
         n.extras.putAll(
             Bundle().apply {
@@ -165,7 +175,7 @@ object PromotedIsland {
                 )
             }
         )
-        n.extras.putBundle(EXTRA_PICS, picsBundle(icon))
+        n.extras.putBundle(EXTRA_PICS, picsBundle(icon, mono))
         n.extras.putString(EXTRA_PARAM, focusParam(title, text, shortCritical))
         n.flags = n.flags or FLAG_SUPERX
         return n
@@ -256,9 +266,21 @@ object PromotedIsland {
         n.flags = n.flags and FLAG_SUPERX.inv()
     }
 
-    /** 六个标准槽位，值必须是 Icon（Parcelable）；Bitmap 塞进 Bundle 系统读不出来。 */
-    private fun picsBundle(icon: Icon): Bundle = Bundle().apply {
-        PIC_SLOTS.forEach { putParcelable(it, icon) }
+    /**
+     * 六个槽位按「单色 / 彩色」分开填。
+     *
+     * - 缩小态胶囊（`small_icon`）、状态栏 ticker、AOD 常亮：只吃单色剪影 → [mono]；
+     * - 展开卡左侧图标（`big_icon`）、通知大图（`expand_icon`）、深色背景图（`global_dark`）：给彩色原图标。
+     *
+     * 值必须是 Icon（Parcelable）；Bitmap 直接塞进 Bundle 系统读不出来。
+     */
+    private fun picsBundle(color: Icon, mono: Icon): Bundle = Bundle().apply {
+        putParcelable(SLOT_TICKER, mono)
+        putParcelable(SLOT_BIG_ICON, color)
+        putParcelable(SLOT_SMALL_ICON, mono)
+        putParcelable(SLOT_EXPAND_ICON, color)
+        putParcelable(SLOT_GLOBAL_LIGHT, mono)
+        putParcelable(SLOT_GLOBAL_DARK, color)
     }
 
     /**
@@ -322,12 +344,32 @@ object PromotedIsland {
             })
         }.toString()
 
+    /**
+     * 彩色原图标：直接取桌面图标，不做任何裁切/重绘——「原本的图标」就是它。
+     *
+     * 取不到时退到自家的 `ic_launcher` 资源，**不许退系统信息图标**：
+     * 岛上出现一个「i」比不出现更让人困惑（v0.16.4 之前就是这条退路）。
+     */
     private fun appIcon(context: Context): Icon = runCatching {
         val drawable = context.packageManager.getApplicationIcon(context.packageName)
         Icon.createWithBitmap(drawableToBitmap(drawable))
     }.getOrElse {
-        Icon.createWithResource(context, android.R.drawable.ic_menu_info_details)
+        Icon.createWithResource(context, R.drawable.ic_launcher)
     }
+
+    /**
+     * 单色剪影：给缩小态胶囊、ticker、AOD 用（`ic_island_mono`，与桌面图标同形）。
+     *
+     * 走资源 Icon 而不是位图：系统自己按胶囊/状态栏配色染色，深色浅色都不会出现「白块」。
+     */
+    private fun monoIcon(context: Context): Icon =
+        Icon.createWithResource(context, R.drawable.ic_island_mono)
+
+    /**
+     * 供三类通知设置 `setLargeIcon`：通知本体（下拉通知栏）显示的也是这张原图标，
+     * 不要和岛内那张单色剪影混用——通知栏是彩色的，用剪影会显得像别人的通知。
+     */
+    fun largeIcon(context: Context): Icon = appIcon(context)
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
         if (drawable is BitmapDrawable && drawable.bitmap != null) return drawable.bitmap
