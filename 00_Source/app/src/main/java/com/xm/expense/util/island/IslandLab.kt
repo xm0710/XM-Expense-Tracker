@@ -106,10 +106,17 @@ object IslandLab {
         val active = runCatching { nm(app)?.activeNotifications?.firstOrNull { it.id == ID_FOCUS } }.getOrNull()
         val alive = active != null
         val hasParam = active?.notification?.extras?.containsKey(FocusNotification.EXTRA_KEY) ?: false
+        val flags = active?.notification?.flags
+        // 自动取证：用户很容易「先发别的再抓」，顺序一错 A 段就归零。这里发完立刻数一次。
+        val autoCount = if (RootShell.available()) {
+            RootShell.run("dumpsys notification --noredact | grep -c 'miui.focus.param'", allowNonZero = true)?.trim()
+        } else null
         return buildString {
             append("焦点：投递=").append(ok)
             append("｜通知还在=").append(alive)
             append("｜extras 有参数=").append(hasParam)
+            append("｜flags=").append(flags)
+            append("｜全库带参数=").append(autoCount ?: "无 root")
             append("｜后端=").append(XmsfGate.lastBackend ?: "未成功")
             if (XmsfGate.lastError.isNotBlank()) append("｜失败=").append(XmsfGate.lastError)
         }
@@ -253,16 +260,53 @@ object IslandLab {
         val pkg = app.packageName
         if (!RootShell.available()) return "抓取失败：没有 root（${RootShell.lastError}）"
 
-        val a = RootShell.run("dumpsys notification --noredact | grep -c 'miui.focus.param'")
-            ?: return "抓取失败：${RootShell.lastError}"
-        val b = RootShell.run("dumpsys notification --noredact | grep -o 'focusType=[^ ]*' | sort | uniq -c")
+        // allowNonZero：grep -c 数到 0 时退出码是 1，但那个「0」正是最关键的答案，
+        // 不能当失败处理——v0.13.5 就是在这里整段中断，白丢两轮数据。
+        val a = RootShell.run("dumpsys notification --noredact | grep -c 'miui.focus.param'", allowNonZero = true)
+        val b = RootShell.run(
+            "dumpsys notification --noredact | grep -o 'focusType=[^ ]*' | sort | uniq -c",
+            allowNonZero = true
+        )
         val c = RootShell.run(
-            "dumpsys notification --noredact | grep -A 8 'pkg=$pkg' | grep -E 'id=|flags=|channel=' | head -24"
+            "dumpsys notification --noredact | grep -A 8 'pkg=$pkg' | grep -E 'id=|flags=|channel=' | head -24",
+            allowNonZero = true
         )
         return buildString {
-            append("A 参数计数：全库 ").append(a.trim()).append(" 条通知带 miui.focus.param\n")
-            append("B focusType 分布：\n").append((b ?: "读取失败").trim()).append("\n")
-            append("C 本包通知 flags：\n").append((c ?: "读取失败").trim())
+            append("A 参数计数：全库 ").append(a?.trim() ?: "读取失败")
+            append(" 条通知带 miui.focus.param\n")
+            append("B focusType 分布：\n").append(b?.trim()?.ifBlank { "（一条都没有）" } ?: "读取失败").append("\n")
+            append("C 本包通知：\n").append(c?.trim()?.ifBlank { "（本包当前没有活跃通知）" } ?: "读取失败")
         }.take(1800)
+    }
+
+    /**
+     * 8) 媒体·退后台：发完自动把 App 退到后台。
+     *
+     * 这一条来自真机最关键的一次观察：媒体通知在 App 前台时怎么都不上岛，
+     * 手一上滑退出进程，岛立刻就出来了。
+     * 换句话说 SystemUI 对**前台应用**的媒体通知是刻意不展示的——它怕打断你正在用的界面，
+     * 只有判定「你在后台播放」时才把媒体岛拉起来。
+     *
+     * 对我们反而是好消息：捕获支付通知的那一刻，XM记账本来就该在后台。
+     * 所以这条实验必须在后台做，前台测多少次都是错的。
+     */
+    fun postMediaRetreat(context: Context): String {
+        val app = context.applicationContext
+        val verdict = postMedia(app)
+        val activity = activityOf(app) ?: activityOf(context)
+        if (activity == null) return "$verdict｜但找不到 Activity，无法自动退后台，请手动上滑"
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            runCatching { activity.moveTaskToBack(true) }
+        }, 2500)
+        return "$verdict｜2.5 秒后自动退到后台，请在桌面/通知栏看岛（前台不展示是正常的）"
+    }
+
+    private fun activityOf(context: Context): android.app.Activity? {
+        var c: Context? = context
+        while (c is android.content.ContextWrapper) {
+            if (c is android.app.Activity) return c
+            c = c.baseContext
+        }
+        return null
     }
 }

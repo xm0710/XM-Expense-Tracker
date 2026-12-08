@@ -728,5 +728,22 @@ class GuardTest {
         }
         assertTrue("媒体实验必须给 metadata，缺了会被判「不是播放类」", lab.contains("MediaMetadata.Builder()"))
         assertTrue("媒体实验必须置媒体按键 flag", lab.contains("FLAG_HANDLES_MEDIA_BUTTONS"))
+
+        // v0.13.5 事故：grep -c 数到 0 时退出码是 1，被当成失败，整段取证中断，
+        // 于是连着两轮都只拿到「抓取失败：exit=1 0」，A/B/C 一个值都没看到。
+        assertTrue("取证必须容忍 grep 的退出码 1（0 条本身就是情报）", lab.contains("allowNonZero = true"))
+        // 只断言「文件里出现过 allowNonZero」不够：注入验证发现，删掉 A 段那一处时，
+        // 自动取证那行还留着，守卫照样绿。必须把**所有** grep -c 计数命令逐条钉住。
+        val countLines = lab.lines().filter { it.contains("grep -c 'miui.focus.param'") }
+        assertTrue("必须有 A 段计数命令", countLines.isNotEmpty())
+        countLines.forEach { line ->
+            assertTrue("每条 grep -c 计数命令都必须带 allowNonZero = true：$line", line.contains("allowNonZero = true"))
+        }
+        val dump = lab.substring(lab.indexOf("fun dumpExtras("))
+        assertTrue("取证不许中途 return 放弃", !dump.substringBefore("\n    }").contains("?: return"))
+
+        // v0.13.6：真机发现媒体通知只在 App 退到后台才上岛（前台被系统刻意压制）。
+        assertTrue("必须有「媒体·退后台」实验", lab.contains("fun postMediaRetreat("))
+        assertTrue("退后台必须真的 moveTaskToBack", lab.contains("moveTaskToBack(true)"))
     }
 }

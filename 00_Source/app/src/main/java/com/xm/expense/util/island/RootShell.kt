@@ -24,8 +24,14 @@ internal object RootShell {
     /** root 是否可用（会触发一次 su 授权）。 */
     fun available(): Boolean = run("id -u")?.trim() == "0"
 
-    /** 执行命令，返回 stdout；失败返回 null。 */
-    fun run(command: String, timeoutSec: Long = 8): String? {
+    /**
+     * 执行命令，返回 stdout；失败返回 null。
+     *
+     * [allowNonZero]：非零退出码也算“执行成功”，照样把 stdout 交给调用方。
+     * 这一条是给 `grep` 专用的：`grep -c` 数到 0 条时退出码就是 1，但输出 `0` 恰恰是我们
+     * 最想知道的情报。v0.13.5 因为把这种情况当失败，整段取证直接中断，白丢了两轮数据。
+     */
+    fun run(command: String, timeoutSec: Long = 8, allowNonZero: Boolean = false): String? {
         lastError = ""
         var lastThrow = ""
         for (bin in candidates) {
@@ -39,9 +45,12 @@ internal object RootShell {
                     lastError = "执行超时（su 授权弹窗没点？）"
                     return null
                 }
-                if (process.exitValue() != 0) {
+                if (process.exitValue() != 0 && !allowNonZero) {
                     lastError = "exit=${process.exitValue()} ${out.trim().take(160)}"
                     return null
+                }
+                if (process.exitValue() != 0) {
+                    lastError = "exit=${process.exitValue()}（已被 allowNonZero 容忍）"
                 }
                 return out
             } catch (t: Throwable) {
