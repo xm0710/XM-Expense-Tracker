@@ -37,6 +37,16 @@
         </service>
 
         <!--
+          岛实验 4398：前台服务版 superx 探针。
+          灵动蓝盒的岛上卡片就是常驻 FGS 的通知，这条用来验证「是不是必须挂 FGS 才给岛」。
+          只在设置页手动触发，12 秒后自己停。
+        -->
+        <service
+            android:name=".service.IslandProbeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!--
           无障碍捕获：读支付结果页，补上「用户关了支付通知」这个缺口。
           默认关闭，开关在设置页；packageNames 在 res/xml/payment_accessibility.xml 里
           由系统层面限定为三个支付应用。只读文本，不 performAction。

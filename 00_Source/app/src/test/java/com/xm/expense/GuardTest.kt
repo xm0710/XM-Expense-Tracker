@@ -841,4 +841,32 @@ class GuardTest {
                 !src("util/CaptureIsland.kt").contains("SuperxIsland")
         )
     }
+
+    @Test
+    fun `前台服务探针必须真进前台且十二秒自停`() {
+        // v0.13.12：用户反馈「通知形状变了但没上岛」。剩下的架构差异只剩一个——
+        // 灵动蓝盒那条卡片是**常驻前台服务**的通知，我们的通知一直是进程里 notify 一下。
+        // 这条实验必须做成真正的前台服务通知，且不许常驻。
+        val svc = src("service/IslandProbeService.kt")
+        assertTrue("必须是前台服务", svc.contains(": Service()"))
+        assertTrue("必须 startForeground 且带类型", svc.contains("startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)"))
+        assertTrue("必须在 5 秒内进前台（onStartCommand 里直接调）", svc.contains("override fun onStartCommand"))
+        assertTrue("必须限时自停", svc.contains("stopForeground(STOP_FOREGROUND_REMOVE)") && svc.contains("stopSelf()"))
+        assertTrue("12 秒上限", svc.contains("HOLD_MS = 12_000L"))
+        assertTrue("必须用 superx 的同一套 extras", svc.contains("SuperxIsland.build("))
+
+        val mf = manifest()
+        assertTrue("清单里必须声明前台服务类型", mf.contains("IslandProbeService") && mf.contains("foregroundServiceType=\"dataSync\""))
+
+        // 媒体+superx 叠加：只在实验台，不许动生产投递层
+        val lab = src("util/island/IslandLab.kt")
+        assertTrue("必须能启动前台服务探针", lab.contains("fun postSuperxService("))
+        assertTrue("必须有媒体叠加实验", lab.contains("fun postMediaSuperx("))
+        assertTrue("叠加必须走 SuperxIsland.decorate", lab.contains("SuperxIsland.decorate("))
+        assertTrue("清场必须把服务也停掉", lab.contains("IslandProbeService.stop("))
+        assertTrue(
+            "媒体叠加不许进生产",
+            !src("util/island/MediaIsland.kt").contains("decorate(")
+        )
+    }
 }

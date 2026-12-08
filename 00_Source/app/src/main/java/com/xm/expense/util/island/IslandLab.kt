@@ -41,8 +41,15 @@ object IslandLab {
     /** v0.13.11：复刻灵动蓝盒的 superx 新协议 + Android 16 官方提升通道。 */
     private const val ID_SUPERX = 4397
 
+    /** v0.13.12：把同一条 superx 卡片改成「前台服务通知」发。 */
+    private const val ID_SUPERX_FGS = 4398
+
+    /** v0.13.12：给已经能上岛的媒体通知再盖一层 superx，看能不能换掉播放器皮肤。 */
+    private const val ID_MEDIA_SUPERX = 4399
+
     private val LAB_IDS = intArrayOf(
-        ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED, ID_FOCUS_FULL, ID_SUPERX
+        ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED, ID_FOCUS_FULL, ID_SUPERX,
+        ID_SUPERX_FGS, ID_MEDIA_SUPERX
     )
 
     /** 媒体实验必须保住 session 引用，token 失效就不算播放类了。 */
@@ -73,6 +80,7 @@ object IslandLab {
      */
     private fun clearLab(context: Context) {
         val nm = nm(context) ?: return
+        runCatching { com.xm.expense.service.IslandProbeService.stop(context) }
         LAB_IDS.forEach { runCatching { nm.cancel(it) } }
         Thread.sleep(350)
     }
@@ -337,7 +345,95 @@ object IslandLab {
     }
 
     /**
-     * 3) 媒体通道：真起 MediaSession（metadata + 播放态 + 媒体键 flag）再发 MediaStyle。
+     * 2e) 灵动复刻·前台服务版（4398）。
+     *
+     * 用户反馈「通知形状变了但没上岛」——说明 extras 确实被系统认了、样式变了，
+     * 但没占岛。剩下最大的架构差异就是这个：灵动蓝盒那条卡片是**常驻前台服务**的通知，
+     * 而我们的通知一直是「进程里 notify 一下」。澎湃的岛更像实时活动位，可能只收 FGS 的通知。
+     */
+    fun postSuperxService(context: Context): String {
+        val app = context.applicationContext
+        ensureChannel(app)
+        SuperxIsland.ensureChannel(app)
+        clearLab(app)
+        com.xm.expense.service.IslandProbeService.start(app)
+        Thread.sleep(1_500)
+        val active = runCatching {
+            nm(app)?.activeNotifications?.firstOrNull { it.id == com.xm.expense.service.IslandProbeService.ID }
+        }.getOrNull()
+        val alive = active != null
+        val keys = SuperxIsland.countSuperxKeys(active?.notification)
+        val flags = active?.notification?.flags
+        val a = if (RootShell.available()) RootShell.run("dumpsys notification --noredact | grep -c 'miui.focus.param'", allowNonZero = true)?.trim() else null
+        return "灵动复刻·前台服务：投递=${alive}｜superx 键=$keys/8｜flags=$flags｜全库参数=${a ?: "无 root"}" +
+            "（12 秒后自动摘掉，回桌面看岛）"
+    }
+
+    /**
+     * 2f) 媒体 + superx 叠加（4399）。
+     *
+     * 媒体通道是已经能出岛的路，只是在岛上是个「播放器」。如果把 superx 的三层盖到媒体通知上，
+     * 系统要么给一张账单卡（成），要么仍按播放器画（说明岛皮肤由 media style 决定，盖不动）。
+     */
+    fun postMediaSuperx(context: Context): String {
+        val app = context.applicationContext
+        ensureChannel(app)
+        SuperxIsland.ensureChannel(app)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "媒体+superx：需要 Android 8.0 以上"
+        clearLab(app)
+        val session = labSession(app) ?: return "媒体+superx：MediaSession 创建失败"
+        runCatching {
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_PLAYING, System.currentTimeMillis(), 1f)
+                    .build()
+            )
+            session.isActive = true
+        }
+        val n = Notification.Builder(app, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("支出 ¥25.00")
+            .setContentText("微信 · 待确认")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
+            .build()
+        SuperxIsland.decorate(n, "支出 ¥25.00", "微信 · 待确认", "¥25.00", SuperxIsland.iconFor(app))
+        val ok = runCatching { nm(app)?.notify(ID_MEDIA_SUPERX, n); true }.getOrDefault(false)
+        Thread.sleep(600)
+        val keys = SuperxIsland.countSuperxKeys(
+            runCatching { nm(app)?.activeNotifications?.firstOrNull { it.id == ID_MEDIA_SUPERX }?.notification }.getOrNull()
+        )
+        return "媒体+superx：投递=$ok｜superx 键=$keys/8（岛上若是账单卡就成，仍是播放器就说明皮肤由 MediaStyle 决定）"
+    }
+
+    /** 实验用的 MediaSession：复用同一个，token 失效就重建。 */
+    private fun labSession(app: Context): MediaSession? = runCatching {
+        mediaSession ?: MediaSession(app, "XM记账实验").also {
+            it.setFlags(
+                MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
+                    MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+            )
+            it.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, "XM记账 · 实验音轨")
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, "XM记账")
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, 600_000L)
+                    .build()
+            )
+            it.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
+                    .build()
+            )
+            it.isActive = true
+            mediaSession = it
+        }
+    }.getOrNull()
+
+    /** 3) 媒体通道：真起 MediaSession（metadata + 播放态 + 媒体键 flag）再发 MediaStyle。
      *
      * v0.13.4 只置了 PLAYING，没给 metadata、没置 flag、没有 ongoing，
      * 结果延迟约一分钟才上岛 —— 很像系统在等「这条到底是不是在播」。

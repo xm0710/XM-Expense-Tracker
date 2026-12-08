@@ -229,7 +229,7 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         Text("岛链路实验台（生产用媒体通道）", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "真机结论：焦点参数、官方实况、防聚合全部只当普通通知弹；唯一稳定出岛的是媒体通道。新加了「灵动复刻」——照搬灵动蓝盒 1.7.1 的 superx 新协议 + Android 16 提升通知，先点「授权提升通知」再点它。",
+            "真机结论：焦点参数、官方实况、防聚合全部只当普通通知弹；唯一稳定出岛的是媒体通道。v0.13.12 新加三条：灵动复刻（extras 变了但仍不上岛）、灵动·前台服务（改成 FGS 通知）、媒体+superx（给能上岛的媒体卡换皮肤）。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )
@@ -249,6 +249,11 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("灵动复刻", onClick = { runLab("灵动复刻") { IslandLab.postSuperx(it) } })
             GhostButton("授权提升通知", onClick = { runLab("授权提升通知") { IslandLab.requestPromoted(it) } })
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("灵动·前台服务", onClick = { runLab("灵动前台服务") { IslandLab.postSuperxService(it) } })
+            GhostButton("媒体+superx", onClick = { runLab("媒体叠加") { IslandLab.postMediaSuperx(it) } })
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

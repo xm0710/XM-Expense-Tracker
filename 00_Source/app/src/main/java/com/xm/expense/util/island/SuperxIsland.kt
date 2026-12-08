@@ -191,8 +191,23 @@ object SuperxIsland {
         }
 
         val n = builder.build()
-        val icon = appIcon(app)
+        return decorate(n, title, text, shortCritical, appIcon(app))
+    }
 
+    /**
+     * 把三层 extras 盖到任意一条通知上。
+     *
+     * 独立成函数是为了两条新实验：
+     *  - 4398：由**前台服务**发（灵动蓝盒的岛上卡片就是一个常驻 FGS 的通知）；
+     *  - 4399：盖在**媒体通知**上，看能不能把「播放器皮肤」换成账单卡。
+     */
+    fun decorate(
+        n: Notification,
+        title: String,
+        text: String,
+        shortCritical: String,
+        icon: Icon
+    ): Notification {
         // extras：旧协议 + 官方提升 + 新协议开关，三层一起挂，缺一层系统就不认。
         n.extras.putAll(
             Bundle().apply {
@@ -223,7 +238,7 @@ object SuperxIsland {
                 )
             }
         )
-        n.extras.putBundle(EXTRA_PICS, picsBundle(app, icon))
+        n.extras.putBundle(EXTRA_PICS, picsBundle(icon))
         n.extras.putString(EXTRA_PARAM, focusParam(title, text, shortCritical))
 
         // 0x2 = FLAG_ONGOING_EVENT（setOngoing 已给），0x40000 是灵动蓝盒额外加的岛位。
@@ -232,7 +247,7 @@ object SuperxIsland {
     }
 
     /** 六个标准槽位，值必须是 Icon（Parcelable）；Bitmap 塞进 Bundle 系统读不出来。 */
-    private fun picsBundle(context: Context, icon: Icon): Bundle = Bundle().apply {
+    private fun picsBundle(icon: Icon): Bundle = Bundle().apply {
         PIC_SLOTS.forEach { putParcelable(it, icon) }
     }
 
@@ -304,6 +319,9 @@ object SuperxIsland {
     }.getOrElse {
         Icon.createWithResource(context, android.R.drawable.ic_menu_info_details)
     }
+
+    /** 给外部（媒体叠加、前台服务）复用的应用图标。 */
+    fun iconFor(context: Context): Icon = appIcon(context)
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
         if (drawable is BitmapDrawable && drawable.bitmap != null) return drawable.bitmap
