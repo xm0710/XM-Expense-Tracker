@@ -1,15 +1,13 @@
 package com.xm.expense.util
 
-import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationCompat
 import com.xm.expense.R
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
-import com.xm.expense.util.island.IslandPoster
+import com.xm.expense.util.island.MediaIsland
 
 /**
  * 捕获提醒上岛：识别到一笔支付通知、落进「待确认」表之后，立刻推一张岛卡片。
@@ -22,12 +20,9 @@ import com.xm.expense.util.island.IslandPoster
  * 通知 id 必须与 [BudgetIsland] 的 4301 不同：共用一个 id 会被系统当成同一条通知刷新，
  * 用户永远只看到最后来的那一类（记账回执和待确认会互相顶掉）。
  *
- * 渠道复用「核对提醒」：语义一致（都是「有东西等你核」），不给用户多出一个可静音的渠道。
+ * 渠道走 [MediaIsland.CHANNEL]：v0.13.9 起借媒体岛投递，不再依赖焦点参数与掐网。
  */
 object CaptureIsland {
-
-    /** 复用核对提醒渠道，见 [CheckReminder.CHANNEL]。 */
-    private const val CHANNEL = CheckReminder.CHANNEL
 
     /** 独立通知 id：绝不与 [BudgetIsland] 的 4301 冲突。 */
     private const val NOTIFY_ID = 4302
@@ -44,8 +39,6 @@ object CaptureIsland {
         if (!BudgetIsland.canPost(app)) return false
 
         return runCatching {
-            CheckReminder.ensureChannel(app)
-
             val amount = Money.formatYuan(capture.amountCents)
             val title = app.getString(R.string.capture_island_title, capture.source, amount)
             val body = if (capture.merchant.isBlank()) {
@@ -72,18 +65,9 @@ object CaptureIsland {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val notification: Notification = NotificationCompat.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_recent_history)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText("$title\n$text"))
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build()
-
-            IslandPoster.post(app, NOTIFY_ID, notification) {
-                FocusNotification.buildPayload(title, text, title)
-            }
+            // v0.13.9：焦点通道在真机上「参数被解析但不渲染」，已放弃；
+            // 改走唯一被证实能出岛的媒体通道（借道 12 秒，用完自动收）。
+            MediaIsland.post(app, NOTIFY_ID, title, text, pi)
         }.getOrDefault(false)
     }
 }

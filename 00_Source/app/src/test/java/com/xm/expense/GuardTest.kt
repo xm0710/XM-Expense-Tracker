@@ -609,6 +609,29 @@ class GuardTest {
     }
 
     @Test
+    fun `记账卡片必须走媒体岛且十二秒内收回`() {
+        // v0.13.9：焦点通道在真机上参数能被解析（focusType=PARAMS）却始终不渲染，
+        // 退到后台也不出；媒体通道是唯一被证实能出岛的，所以生产改成借媒体岛。
+        // 但借道的代价必须被守住：真有 session、有播放态、用完必须收回、不许长期占播放器身份。
+        val media = src("util/island/MediaIsland.kt")
+        assertTrue("必须有 MediaSession", media.contains("MediaSession("))
+        assertTrue("必须保持播放态才被判为播放类", media.contains("STATE_PLAYING"))
+        assertTrue("必须有 metadata", media.contains("MediaMetadata.Builder()"))
+        assertTrue("必须置媒体键 flag", media.contains("FLAG_HANDLES_MEDIA_BUTTONS"))
+        assertTrue("必须限时收回", media.contains("HOLD_MS") && media.contains("postDelayed"))
+        assertTrue("收回时必须 cancel 通知", media.contains("nm(app)?.cancel(id)"))
+        assertTrue("收回时必须把 session 置 STATE_NONE", media.contains("STATE_NONE"))
+        assertTrue("收回后必须失活，不能留假播放会话", media.contains("isActive = false"))
+
+        // 生产两个入口必须真的走媒体岛，且不许再挂焦点参数
+        for (file in listOf("util/BudgetIsland.kt", "util/CaptureIsland.kt")) {
+            val body = src(file)
+            assertTrue("$file 必须经 MediaIsland 投递", body.contains("MediaIsland.post("))
+            assertFalse("$file 不许再挂焦点参数（真机上解析得到但不渲染）", body.contains("FocusNotification.buildPayload"))
+        }
+    }
+
+    @Test
     fun `待确认卡片必须与收支卡片用不同通知 id`() {
         // 共用一个 id 会被系统当成同一条通知刷新：记账回执和待确认会互相顶掉，
         // 用户永远只能看到后到的那一类。
@@ -621,15 +644,13 @@ class GuardTest {
 
     @Test
     fun `提醒通知必须是干净的标准通知`() {
-        // 三类卡片都用 NotificationCompat.Builder 正常 build，再经 IslandPoster 投递。
-        // 约定只有一条：**能不能弹从不依赖厂商私有 extra**——IslandPoster 里
-        // 「掐网失败 / 参数构造失败 / 被系统吞掉」三条路径最终都落到同一条 nm.notify。
+        // 三类卡片都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
+        // v0.13.9 起收支/待确认改走 MediaIsland（媒体借道），核对提醒仍是标准通知。
         for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt", "util/CaptureIsland.kt")) {
             val body = src(file)
-            assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
             assertTrue(
-                "$file 必须真的发出去（直接 notify 或经 IslandPoster）",
-                body.contains("notify(") || body.contains("IslandPoster.post(")
+                "$file 必须真的发出去（notify / IslandPoster / MediaIsland）",
+                body.contains("notify(") || body.contains("IslandPoster.post(") || body.contains("MediaIsland.post(")
             )
         }
         val poster = src("util/island/IslandPoster.kt")

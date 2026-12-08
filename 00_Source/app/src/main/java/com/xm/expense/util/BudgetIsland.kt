@@ -1,18 +1,16 @@
 package com.xm.expense.util
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationCompat
 import com.xm.expense.R
 import com.xm.expense.data.Prefs
 import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
-import com.xm.expense.util.island.IslandPoster
+import com.xm.expense.util.island.MediaIsland
 
 /**
  * 预算提醒上岛（v0.10）：收支发生时推一次超级岛。
@@ -27,12 +25,13 @@ import com.xm.expense.util.island.IslandPoster
  * 总开关是 Prefs.budgetIslandEnabled（【预算提醒上岛】），独立于底线保护开关。
  * 关闭时不推送任何通知，仅内部记录（账本本身就是记录）。
  *
- * 上岛：v0.13.1 起交回 App 自己做，但顺序和 v0.12 相反——
- * `IslandPoster` 先用 Shizuku 把小米服务框架的网络掐断，**掐网成功了才挂** `miui.focus.param`，
- * 再 notify，然后恢复网络并复查（被吞就摘参数重发）。任何一步失败都退化成干净标准通知，
- * 不会出现 v0.12 那种「既上不了岛、通知也没了」。
- * 没装 Shizuku / 不是澎湃 OS / 开关关掉，都只是普通通知照常弹。
- * POST_NOTIFICATIONS 运行时权限没给时直接不推（系统会拦，我们也不硬试）。
+ * 上岛通道（v0.13.9 起）：走 [MediaIsland] 借媒体岛。
+ * 焦点参数那条路（`miui.focus.param` + Shizuku/root 掐网）在真机上被走到底了：
+ * 参数挂上、系统也解析了（dump 里 `focusType=PARAMS`），字段和图片包都补齐，
+ * 退到后台也一样——就是不渲染。所以生产不再依赖它，只留在实验台做对照。
+ * 媒体通道是唯一实测能出岛的，代价是系统会把 App 当播放器，因此只借 12 秒：
+ * 到点自动 cancel，并把 session 置 `STATE_NONE` 失活，不留"正在播放"的假象。
+ * 没权限 / 开关关掉时什么都不做，账本照记，通知不弹。
  *
  * 所有系统调用都包 runCatching：通知失败绝不能影响记账本身。
  */
@@ -121,27 +120,11 @@ object BudgetIsland {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val builder = NotificationCompat.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_myplaces)
-                .setContentTitle(title)
-                .setContentText(listOf(text, riskText).filter { it.isNotBlank() }.joinToString(" · "))
-                .setStyle(
-                    NotificationCompat.BigTextStyle()
-                        .bigText(listOf(title, text, riskText).filter { it.isNotBlank() }.joinToString("\n"))
-                )
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-            val notification: Notification = builder.build()
+            val body = listOf(text, riskText).filter { it.isNotBlank() }.joinToString(" · ")
 
-            // 能上岛就上岛：IslandPoster 内部先掐 xmsf 网络，成功了才挂岛参数，
-            // 任何一步失败都原样发干净通知——v0.12 的「通知被吞」就是这么避开的。
-            IslandPoster.post(app, NOTIFY_ID, notification) {
-                FocusNotification.buildPayload(
-                    title,
-                    listOf(text, riskText).filter { it.isNotBlank() }.joinToString(" · "),
-                    title
-                )
-            }
+            // v0.13.9：不再走焦点参数（真机上参数能被解析但就是不渲染），
+            // 改走唯一被证实能出岛的媒体通道，12 秒后自动收摊。
+            MediaIsland.post(app, NOTIFY_ID, title, body, pi)
         }.getOrDefault(false)
     }
 }

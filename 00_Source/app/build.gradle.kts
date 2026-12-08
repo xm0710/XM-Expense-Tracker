@@ -43,10 +43,10 @@ android {
         // v0.13.3：上岛掐网加 root 兜底——Shizuku 只有 shell 身份，setUidFirewallRule 在部分
         //       HyperOS 上要系统级权限（SecurityException）；改用 KernelSU/Magisk 的 su + iptables
         //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
-        // v0.13.8：新增「焦点·退后台」——媒体已证明前台不给岛，焦点大概率同一套压制逻辑，
-        //       补全版焦点 + 2.5s moveTaskToBack，验证「前台压制」这个假设
-        versionCode = 25
-        versionName = "0.13.8"
+        // v0.13.9：生产改走媒体岛借道（焦点参数在真机上解析得到却不渲染，退后台也不出）；
+        //       收支/待确认经 MediaIsland 投递，12 秒后自动 cancel + session STATE_NONE
+        versionCode = 26
+        versionName = "0.13.9"
     }
 
     testOptions {
