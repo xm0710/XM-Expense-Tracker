@@ -243,6 +243,27 @@ object IslandLab {
     }
 
     /**
+     * 2c) 焦点·完整·退后台：把「补全版焦点」和「退后台」两个条件叠起来。
+     *
+     * 媒体那条已经证明过：**同一个 App 在前台时，SystemUI 不给出岛**（上滑退出立刻出）。
+     * 焦点卡大概同一套逻辑——你是在设置页里点按钮，本 App 正在前台，
+     * 那么 4392 / 4396 全都「focusType=PARAMS 但不画」就完全说得通：
+     * 参数、图片、字段都对，只是系统不想在你自己脸上弹自己的岛。
+     *
+     * 这一条是最后一块拼图：发完 2.5 秒自动退到桌面，你只需要回桌面看一眼。
+     */
+    fun postFocusFullRetreat(context: Context): String {
+        val app = context.applicationContext
+        val verdict = postFocusFull(app)
+        val activity = activityOf(app) ?: activityOf(context)
+        if (activity == null) return "$verdict｜找不到 Activity，请手动上滑退出再看"
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            runCatching { activity.moveTaskToBack(true) }
+        }, 2500)
+        return "$verdict｜2.5 秒后自动退到桌面，请回桌面看岛"
+    }
+
+    /**
      * 3) 媒体通道：真起 MediaSession（metadata + 播放态 + 媒体键 flag）再发 MediaStyle。
      *
      * v0.13.4 只置了 PLAYING，没给 metadata、没置 flag、没有 ongoing，

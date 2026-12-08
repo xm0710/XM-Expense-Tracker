@@ -43,10 +43,10 @@ android {
         // v0.13.3：上岛掐网加 root 兜底——Shizuku 只有 shell 身份，setUidFirewallRule 在部分
         //       HyperOS 上要系统级权限（SecurityException）；改用 KernelSU/Magisk 的 su + iptables
         //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
-        // v0.13.7：新增「焦点·完整」——dump 证明 focusType=PARAMS 已被系统解析，只差模板字段与图片包；
-        //       补齐 enableFloat/updatable/picInfo/bgInfo 与 miui.focus.pics（值必须是 Icon）做对照
-        versionCode = 24
-        versionName = "0.13.7"
+        // v0.13.8：新增「焦点·退后台」——媒体已证明前台不给岛，焦点大概率同一套压制逻辑，
+        //       补全版焦点 + 2.5s moveTaskToBack，验证「前台压制」这个假设
+        versionCode = 25
+        versionName = "0.13.8"
     }
 
     testOptions {

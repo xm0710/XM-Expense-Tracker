@@ -750,5 +750,8 @@ class GuardTest {
         assertTrue("必须有补全版焦点实验", lab.contains("fun postFocusFull("))
         assertTrue("补全版必须塞 miui.focus.pics", lab.contains("miui.focus.pics"))
         assertTrue("图片包值必须是 Icon", lab.contains("Icon.createWithBitmap("))
+        // v0.13.8：媒体已证明「本 App 前台时 SystemUI 不给岛」。焦点必须同样能退后台再测，
+        // 否则永远在「自己脸上弹自己的岛」这个不可能成立的场景里打转。
+        assertTrue("焦点也必须能退后台再测", lab.contains("fun postFocusFullRetreat("))
     }
 }
