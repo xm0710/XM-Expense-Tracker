@@ -44,10 +44,13 @@ import org.json.JSONObject
  *
  * 换句话说：旧协议我们全对了，缺的是「新版岛协议声明 + Android 16 官方提升通道」这两层。
  *
- * ## 边界
+ * ## 现状（v0.13.13 起）
  *
- * 这是**实验通道**，v0.13.11 先只挂在实验台（4397），不动生产。生产仍是 [MediaIsland]：
- * 它是真机上唯一被证实能出岛的路径，不能拿它去赌。等 4397 在真机上出岛，再整体切过来。
+ * 真机已验证：4397「灵动复刻」与 4398「灵动·前台服务」都上岛，4399「媒体+superx」不上岛换肤
+ * （皮肤由 MediaStyle 决定）。→ 进程内 notify 就够，不必伪装播放器、也不必常驻前台服务。
+ *
+ * 生产因此改走本通道：[BudgetIsland]（4301）/ [CaptureIsland]（4302）都走 [post]；
+ * [MediaIsland] 只作回滚保留，正常路径不再引用（守卫强制）。
  */
 object SuperxIsland {
 
@@ -87,7 +90,15 @@ object SuperxIsland {
     const val HOLD_MS = 20_000L
 
     private val main = Handler(Looper.getMainLooper())
-    private val holding = mutableSetOf<Int>()
+
+    /**
+     * 每个 id 当前挂着的那条「到点收」任务。
+     *
+     * 必须按 id 记住并互相顶掉：收支卡与待确认卡都用固定 id，连续记账时同一 id 会被刷新，
+     * 若只 postDelayed 不撤旧的，第二笔会在「第一笔的 20 秒」到点时被提前收走——
+     * 表现为「刚记完第二笔，卡片一闪就没了」。
+     */
+    private val dismissals = HashMap<Int, Runnable>()
 
     /** 图上六个标准槽位，JSON 里的 `pic` 直接写这些名字。 */
     private val PIC_SLOTS = listOf(
@@ -101,7 +112,7 @@ object SuperxIsland {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "记账岛卡片（superx）", NotificationManager.IMPORTANCE_HIGH)
                 .apply {
-                    description = "复刻灵动蓝盒的澎湃新协议，实验用；不出岛就退回媒体通道"
+                    description = "记账回执与待确认卡片；到点自动收，回到 App 立刻收"
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
@@ -155,24 +166,30 @@ object SuperxIsland {
         ensureChannel(app)
         val n = build(app, title, text, shortCritical, contentIntent)
         nm(app)?.notify(id, n) ?: return false
-        holding.add(id)
         scheduleDismiss(app, id)
         true
     }.getOrDefault(false)
 
-    /** 手动收摊（用户点开卡片、或需要立刻腾出岛位时）。 */
+    /** 手动收摊（用户点开卡片、回到 App、或需要立刻腾出岛位时）。 */
     fun dismiss(context: Context, id: Int) {
         val app = context.applicationContext
+        // 先撤掉这一轮的定时任务：手动收过之后，20 秒后的旧任务不该再跑一遍。
+        val pending = synchronized(dismissals) { dismissals.remove(id) }
+        if (pending != null) main.removeCallbacks(pending)
         runCatching { nm(app)?.cancel(id) }
-        holding.remove(id)
     }
 
     /**
      * 到点自动收：岛卡片是 ongoing（不能划掉），不收就一直占着岛位。
      * 记账只是提醒，不是实时活动，[HOLD_MS] 之后必须腾地方。
+     *
+     * 同一 id 重发时先把上一轮的定时任务撤掉，保证「最后一笔」拿到完整的停留时间。
      */
     private fun scheduleDismiss(app: Context, id: Int) {
-        main.postDelayed({ runCatching { dismiss(app, id) } }, HOLD_MS)
+        val task = Runnable { runCatching { dismiss(app, id) } }
+        val previous = synchronized(dismissals) { dismissals.put(id, task) }
+        if (previous != null) main.removeCallbacks(previous)
+        main.postDelayed(task, HOLD_MS)
     }
 
     /** 单独暴露出来，实验台要先看「建出来的通知里到底有几个 superx 键」。 */

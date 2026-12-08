@@ -58,6 +58,8 @@ import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.UpdateChecker
 import com.xm.expense.util.BugReport
+import com.xm.expense.util.BudgetIsland
+import com.xm.expense.util.CaptureIsland
 import com.xm.expense.util.UpdateDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -126,6 +128,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         readIntent(intent)
+        dismissIslandCards()
     }
 
     private fun readIntent(intent: Intent?) {
@@ -138,6 +141,20 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         UpdateDownloader.appInForeground = true
         resumeTick.value++
+        dismissIslandCards()
+    }
+
+    /**
+     * 用户回到 App 就把岛卡片收掉。
+     *
+     * 卡片是 ongoing（划不掉），只能靠我们主动 cancel；提醒已经送达，
+     * 继续占着岛位会挡住别的实况（导航/播放），而且用户已经在看账本了。
+     * 点开卡片走 onNewIntent（SINGLE_TOP 不触发 onResume），从桌面回来走 onResume，
+     * 两条路都要收。
+     */
+    private fun dismissIslandCards() {
+        runCatching { BudgetIsland.dismiss(this) }
+        runCatching { CaptureIsland.dismiss(this) }
     }
 
     override fun onPause() {

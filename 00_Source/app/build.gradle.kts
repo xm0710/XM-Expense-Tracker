@@ -45,8 +45,10 @@ android {
         //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
         // v0.13.10：媒体卡内容改由 session metadata 决定——不更新 metadata 三类卡片全长得一样；
         //       投递时写 title/artist，停 15 秒后自动 cancel + STATE_NONE
-        versionCode = 30
-        versionName = "0.13.13"
+        // v0.13.14：岛卡片计时按 id 互相顶掉——同 id 重发先撤旧定时器，第二笔不再被提前收走；
+        //       回到 App（onResume/onNewIntent）主动收卡，腾出岛位。DB 无结构变更
+        versionCode = 31
+        versionName = "0.13.14"
     }
 
     testOptions {

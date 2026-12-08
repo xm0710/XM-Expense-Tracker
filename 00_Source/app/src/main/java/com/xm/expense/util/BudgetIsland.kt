@@ -50,6 +50,11 @@ object BudgetIsland {
         REFUND("退款")
     }
 
+    /** 用户回到 App 时把这张卡收掉：提醒已经送达，不该继续占着岛位。 */
+    fun dismiss(context: Context) {
+        SuperxIsland.dismiss(context.applicationContext, NOTIFY_ID)
+    }
+
     fun ensureChannel(context: Context) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

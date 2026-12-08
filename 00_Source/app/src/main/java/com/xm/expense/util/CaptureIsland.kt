@@ -28,6 +28,11 @@ object CaptureIsland {
     /** 独立通知 id：绝不与 [BudgetIsland] 的 4301 冲突。 */
     private const val NOTIFY_ID = 4302
 
+    /** 用户回到 App（尤其是点开卡片直达核对页）时收掉：岛位不该继续被占。 */
+    fun dismiss(context: Context) {
+        SuperxIsland.dismiss(context.applicationContext, NOTIFY_ID)
+    }
+
     /**
      * 推一张「待确认」岛卡片。
      *

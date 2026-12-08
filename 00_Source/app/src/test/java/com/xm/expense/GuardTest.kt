@@ -643,6 +643,34 @@ class GuardTest {
     }
 
     @Test
+    fun `同一 id 重发岛卡片必须重置停留计时`() {
+        // 收支卡与待确认卡都用固定 id：连续记两笔时第二笔会刷新同一条通知。
+        // 若重发只 postDelayed 不撤旧任务，第二笔会被「第一笔的 20 秒」提前收走，
+        // 用户看到的是「刚记完就闪没了」。手动收 / 回到 App 收也一样要撤任务。
+        val code = src("util/island/SuperxIsland.kt")
+            .lines()
+            .filterNot {
+                val t = it.trim()
+                t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
+            }
+            .joinToString("\n")
+        assertTrue("必须按 id 记住定时任务", code.contains("dismissals"))
+        assertTrue("重发前必须撤掉上一轮的定时器", code.contains("removeCallbacks(previous)"))
+        assertTrue("手动收回必须把任务一并摘掉", code.contains("dismissals.remove(id)"))
+        assertTrue("定时任务必须在主线程跑", code.contains("main.postDelayed"))
+
+        for (file in listOf("util/BudgetIsland.kt", "util/CaptureIsland.kt")) {
+            assertTrue("$file 必须能主动收卡", src(file).contains("fun dismiss("))
+        }
+        val activity = src("ui/MainActivity.kt")
+        assertTrue(
+            "回到 App 必须收掉两类卡片（点开走 onNewIntent，从桌面回来走 onResume）",
+            activity.contains("BudgetIsland.dismiss(") && activity.contains("CaptureIsland.dismiss(")
+        )
+        assertTrue("onNewIntent 也要收", activity.contains("dismissIslandCards()"))
+    }
+
+    @Test
     fun `提醒通知必须是干净的标准通知`() {
         // 三类卡片都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
         // v0.13.13 起收支/待确认走 SuperxIsland（superx 新协议，真机已验证），核对提醒仍是标准通知。
