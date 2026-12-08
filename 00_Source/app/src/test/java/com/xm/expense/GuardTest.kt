@@ -1,4 +1,4 @@
-﻿package com.xm.expense
+package com.xm.expense
 
 import com.xm.expense.domain.NotificationParser
 import org.junit.Assert.assertEquals
@@ -703,7 +703,7 @@ class GuardTest {
         // ② 焦点实验必须复用 IslandPoster（即掐网链路），不然测的不是生产路径；
         // ③ 抓 extras 必须通过 RootShell（无 root 要能说清原因），不许静默空返回。
         val lab = src("util/island/IslandLab.kt")
-        listOf("4391", "4392", "4393", "4394", "4395").forEach {
+        listOf("4391", "4392", "4393", "4394", "4395", "4396").forEach {
             assertTrue("实验台必须有独立 id $it", lab.contains("= $it") || lab.contains("$it"))
         }
         assertTrue("实验台 id 段不许碰业务 id", !lab.contains("= 4301") && !lab.contains("= 4302") && !lab.contains("= 4202"))
@@ -745,5 +745,10 @@ class GuardTest {
         // v0.13.6：真机发现媒体通知只在 App 退到后台才上岛（前台被系统刻意压制）。
         assertTrue("必须有「媒体·退后台」实验", lab.contains("fun postMediaRetreat("))
         assertTrue("退后台必须真的 moveTaskToBack", lab.contains("moveTaskToBack(true)"))
+        // v0.13.7：dump 证明 focusType=PARAMS（参数被解析）却没渲染，缺的是素材。
+        // 必须有一条补全字段 + 图片包的对照实验，且图片值必须是 Icon（Bitmap 塞进 Bundle 系统读不出来）。
+        assertTrue("必须有补全版焦点实验", lab.contains("fun postFocusFull("))
+        assertTrue("补全版必须塞 miui.focus.pics", lab.contains("miui.focus.pics"))
+        assertTrue("图片包值必须是 Icon", lab.contains("Icon.createWithBitmap("))
     }
 }

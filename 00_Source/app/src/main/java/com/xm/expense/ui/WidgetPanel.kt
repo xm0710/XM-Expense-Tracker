@@ -241,14 +241,18 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("焦点·完整", onClick = { runLab("焦点完整") { IslandLab.postFocusFull(it) } })
             GhostButton("媒体·退后台", onClick = { runLab("媒体退后台") { IslandLab.postMediaRetreat(it) } })
-            GhostButton("官方实况 16+", onClick = { runLab("官方实况") { IslandLab.postPromoted(it) } })
             GhostButton("防聚合", onClick = { runLab("防聚合") { IslandLab.postGrouped(it) } })
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("官方实况 16+", onClick = { runLab("官方实况") { IslandLab.postPromoted(it) } })
             GhostButton("抓 extras", onClick = { runLab("抓extras") { IslandLab.dumpExtras(it) } })
             GhostButton("系统判定", onClick = { runLab("系统判定") { IslandLab.systemVerdict(it) } })
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("复制结果", onClick = {
                 if (labResult.isNotBlank()) {
                     clipboard.setText(AnnotatedString(labResult))

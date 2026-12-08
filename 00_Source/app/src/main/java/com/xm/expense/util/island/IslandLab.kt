@@ -10,6 +10,7 @@ import android.media.session.PlaybackState
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.xm.expense.util.FocusNotification
+import org.json.JSONObject
 
 /**
  * 岛链路实验台：几条通道各发一条，用排除法定位「到底卡在哪一层」。
@@ -35,8 +36,9 @@ object IslandLab {
     private const val ID_MEDIA = 4393
     private const val ID_PROMOTED = 4394
     private const val ID_GROUPED = 4395
+    private const val ID_FOCUS_FULL = 4396
 
-    private val LAB_IDS = intArrayOf(ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED)
+    private val LAB_IDS = intArrayOf(ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED, ID_FOCUS_FULL)
 
     /** 媒体实验必须保住 session 引用，token 失效就不算播放类了。 */
     private var mediaSession: MediaSession? = null
@@ -120,6 +122,124 @@ object IslandLab {
             append("｜后端=").append(XmsfGate.lastBackend ?: "未成功")
             if (XmsfGate.lastError.isNotBlank()) append("｜失败=").append(XmsfGate.lastError)
         }
+    }
+
+    /**
+     * 2b) 焦点·完整：把 kit 模板里的字段和图片全补齐再发一次。
+     *
+     * 为什么要这一条：v0.13.6 的真机 dump 已经证明 `focusType=PARAMS`——系统**读到并解析了**我们的参数，
+     * 但没渲染胶囊。对照 HyperBridge 实际使用的 RAW_PARAM_V2 模板后，我们那份 payload 缺了：
+     * `enableFloat` / `updatable` / `tickerPic` / `aodPic` / 各处 `picInfo` / `bgInfo`，
+     * 以及 extras 里的 `miui.focus.pics` Bundle（值必须是 `android.graphics.drawable.Icon`）。
+     *
+     * 换句话说：参数这条路已经通了，缺的是「画出来的素材」。这一条就是验证这个判断。
+     */
+    fun postFocusFull(context: Context): String {
+        val app = context.applicationContext
+        ensureChannel(app)
+        clearLab(app)
+        val n = base(app, "焦点·完整实验", "补齐字段与图片后的原生岛卡片")
+            .setLargeIcon(appIcon(app))
+            .build()
+        // pics 必须在 notify 之前塞进 extras，且值类型是 Icon，不是 Bitmap
+        runCatching { n.extras.putBundle("miui.focus.pics", picsBundle(app)) }
+        val ok = IslandPoster.post(app, ID_FOCUS_FULL, n) {
+            fullFocusPayload("支出 ¥25.00", "微信 · 待确认")
+        }
+        Thread.sleep(700)
+        val active = runCatching {
+            nm(app)?.activeNotifications?.firstOrNull { it.id == ID_FOCUS_FULL }
+        }.getOrNull()
+        val alive = active != null
+        val hasParam = active?.notification?.extras?.containsKey(FocusNotification.EXTRA_KEY) ?: false
+        val hasPics = active?.notification?.extras?.containsKey("miui.focus.pics") ?: false
+        return "焦点·完整：投递=$ok｜还在=$alive｜有参数=$hasParam｜有图片包=$hasPics" +
+            "｜后端=${XmsfGate.lastBackend ?: "未成功"}" +
+            (if (XmsfGate.lastError.isNotBlank()) "｜失败=${XmsfGate.lastError}" else "")
+    }
+
+    /** 对齐 HyperBridge RAW_PARAM_V2 模板的完整 payload。 */
+    private fun fullFocusPayload(title: String, content: String): String = JSONObject().apply {
+        put("param_v2", JSONObject().apply {
+            put("protocol", 1)
+            put("business", "expense_tracker")
+            put("enableFloat", true)
+            put("updatable", true)
+            put("ticker", title)
+            put("tickerPic", "miui.focus.pic_imageText")
+            put("aodTitle", "XM记账")
+            put("aodPic", "miui.focus.pic_imageText")
+            put("param_island", JSONObject().apply {
+                put("islandProperty", 1)
+                put("bigIslandArea", JSONObject().apply {
+                    put("imageTextInfoLeft", JSONObject().apply {
+                        put("type", 1)
+                        put("picInfo", JSONObject().apply {
+                            put("type", 1)
+                            put("pic", "miui.focus.pic_imageText")
+                        })
+                        put("textInfo", JSONObject().apply {
+                            put("title", title)
+                            put("content", content)
+                        })
+                    })
+                    put("picInfo", JSONObject().apply {
+                        put("type", 1)
+                        put("pic", "miui.focus.pic_imageText")
+                    })
+                })
+                put("smallIslandArea", JSONObject().apply {
+                    put("picInfo", JSONObject().apply {
+                        put("type", 1)
+                        put("pic", "miui.focus.pic_imageText")
+                    })
+                })
+            })
+            put("baseInfo", JSONObject().apply {
+                put("type", 2)
+                put("title", "XM记账")
+                put("subTitle", title)
+                put("content", "待确认")
+                put("subContent", content)
+                put("pic", "miui.focus.pic_imageText")
+            })
+            put("bgInfo", JSONObject().apply {
+                put("type", 2)
+                put("color", "#1C1C1E")
+                put("pic", "miui.focus.pic_imageText")
+            })
+        })
+    }.toString()
+
+    /** 图片包：键名必须是 `miui.focus.pic_*`，值必须是 Icon（Parcelable），Bitmap 不行。 */
+    private fun picsBundle(context: Context): android.os.Bundle {
+        val icon = appIcon(context)
+        return android.os.Bundle().apply {
+            putParcelable("miui.focus.pic_imageText", icon)
+            putParcelable("miui.focus.pic_large_icon", icon)
+            putParcelable("miui.focus.pic_app_icon", icon)
+            putParcelable("miui.focus.pic_sender_avatar", icon)
+        }
+    }
+
+    private fun appIcon(context: Context): android.graphics.drawable.Icon = runCatching {
+        val drawable = context.packageManager.getApplicationIcon(context.packageName)
+        android.graphics.drawable.Icon.createWithBitmap(drawableToBitmap(drawable))
+    }.getOrElse {
+        android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_info_details)
+    }
+
+    private fun drawableToBitmap(drawable: android.graphics.drawable.Drawable): android.graphics.Bitmap {
+        if (drawable is android.graphics.drawable.BitmapDrawable && drawable.bitmap != null) {
+            return drawable.bitmap
+        }
+        val w = maxOf(drawable.intrinsicWidth, 96)
+        val h = maxOf(drawable.intrinsicHeight, 96)
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        drawable.setBounds(0, 0, w, h)
+        drawable.draw(canvas)
+        return bmp
     }
 
     /**
