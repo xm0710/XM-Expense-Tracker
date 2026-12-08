@@ -609,31 +609,26 @@ class GuardTest {
     }
 
     @Test
-    fun `记账卡片必须走媒体岛且十二秒内收回`() {
-        // v0.13.9：焦点通道在真机上参数能被解析（focusType=PARAMS）却始终不渲染，
-        // 退到后台也不出；媒体通道是唯一被证实能出岛的，所以生产改成借媒体岛。
-        // 但借道的代价必须被守住：真有 session、有播放态、用完必须收回、不许长期占播放器身份。
-        val media = src("util/island/MediaIsland.kt")
-        assertTrue("必须有 MediaSession", media.contains("MediaSession("))
-        assertTrue("必须保持播放态才被判为播放类", media.contains("STATE_PLAYING"))
-        assertTrue("必须有 metadata", media.contains("MediaMetadata.Builder()"))
-        assertTrue("必须置媒体键 flag", media.contains("FLAG_HANDLES_MEDIA_BUTTONS"))
-        assertTrue("必须限时收回", media.contains("HOLD_MS") && media.contains("postDelayed"))
-        assertTrue("收回时必须 cancel 通知", media.contains("nm(app)?.cancel(id)"))
-        assertTrue("收回时必须把 session 置 STATE_NONE", media.contains("STATE_NONE"))
-        assertTrue("收回后必须失活，不能留假播放会话", media.contains("isActive = false"))
-        // v0.13.10 事故预防：媒体卡渲染的是 session metadata，不是通知 title/text。
-        // 不逐条更新 metadata，三类卡片在岛上会长得一模一样（全是「XM记账 / 记账提醒」）。
-        assertTrue("投递时必须把本轮文案写进 metadata", media.contains("applyMeta(s, title, text)"))
-        assertTrue("metadata 必须用本轮标题", media.contains("METADATA_KEY_TITLE, title"))
-        assertTrue("metadata 必须用本轮副文案", media.contains("METADATA_KEY_ARTIST, text"))
+    fun `记账卡片必须走 superx 岛且到点腾出岛位`() {
+        // v0.13.13：真机已验证 superx 两条实验（4397 灵动复刻 / 4398 灵动·前台服务）都能上岛，
+        // 生产改走 SuperxIsland；媒体借道只作回滚保留，不再被任何生产文件调用。
+        // 卡片是 ongoing（划不掉），所以「到点自动收」是必须守住的产品行为，不是优化项。
+        val sx = src("util/island/SuperxIsland.kt")
+        assertTrue("必须有停留上限", sx.contains("HOLD_MS = 20_000L"))
+        assertTrue("必须到点自动收", sx.contains("scheduleDismiss(") && sx.contains("postDelayed"))
+        assertTrue("收回必须 cancel 通知", sx.contains("nm(app)?.cancel(id)"))
+        assertTrue("卡片必须 ongoing（灵动蓝盒同样）", sx.contains(".setOngoing(true)"))
 
-        // 生产两个入口必须真的走媒体岛，且不许再挂焦点参数
         for (file in listOf("util/BudgetIsland.kt", "util/CaptureIsland.kt")) {
             val body = src(file)
-            assertTrue("$file 必须经 MediaIsland 投递", body.contains("MediaIsland.post("))
-            assertFalse("$file 不许再挂焦点参数（真机上解析得到但不渲染）", body.contains("FocusNotification.buildPayload"))
+            assertTrue("$file 必须经 SuperxIsland 投递", body.contains("SuperxIsland.post("))
+            assertFalse("$file 不许再借媒体岛投递", body.contains("MediaIsland.post("))
+            assertFalse("$file 不许再挂旧焦点参数", body.contains("FocusNotification.buildPayload"))
         }
+
+        // 媒体层保留作回滚：真复现问题时还要能一键换回，所以它的不变量不许烂
+        val media = src("util/island/MediaIsland.kt")
+        assertTrue("回滚层必须仍是完整实现", media.contains("MediaSession(") && media.contains("STATE_NONE"))
     }
 
     @Test
@@ -650,12 +645,12 @@ class GuardTest {
     @Test
     fun `提醒通知必须是干净的标准通知`() {
         // 三类卡片都得真的发得出去，且**能不能弹从不依赖厂商私有 extra**。
-        // v0.13.9 起收支/待确认改走 MediaIsland（媒体借道），核对提醒仍是标准通知。
+        // v0.13.13 起收支/待确认走 SuperxIsland（superx 新协议，真机已验证），核对提醒仍是标准通知。
         for (file in listOf("util/BudgetIsland.kt", "util/CheckReminder.kt", "util/CaptureIsland.kt")) {
             val body = src(file)
             assertTrue(
-                "$file 必须真的发出去（notify / IslandPoster / MediaIsland）",
-                body.contains("notify(") || body.contains("IslandPoster.post(") || body.contains("MediaIsland.post(")
+                "$file 必须真的发出去（notify / IslandPoster / SuperxIsland）",
+                body.contains("notify(") || body.contains("IslandPoster.post(") || body.contains("SuperxIsland.post(")
             )
         }
         val poster = src("util/island/IslandPoster.kt")
@@ -826,19 +821,13 @@ class GuardTest {
         assertTrue("实验台必须能申请提升通知", lab.contains("fun requestPromoted("))
         assertTrue("必须自检键数", lab.contains("countSuperxKeys"))
 
-        // 生产不许被污染：媒体通道是唯一被真机证实的路径，没验证前不能换
+        // v0.13.13：真机确认 superx 能上岛，生产已切过来；媒体通道降级为「回滚保留」
+        assertTrue("收支卡片必须走 superx", src("util/BudgetIsland.kt").contains("SuperxIsland.post("))
+        assertTrue("待确认卡片必须走 superx", src("util/CaptureIsland.kt").contains("SuperxIsland.post("))
         assertTrue(
-            "收支卡片仍必须走媒体岛",
-            src("util/BudgetIsland.kt").contains("MediaIsland.post(")
-        )
-        assertTrue(
-            "待确认卡片仍必须走媒体岛",
-            src("util/CaptureIsland.kt").contains("MediaIsland.post(")
-        )
-        assertTrue(
-            "superx 只许出现在实验台，不许进生产投递",
-            !src("util/BudgetIsland.kt").contains("SuperxIsland") &&
-                !src("util/CaptureIsland.kt").contains("SuperxIsland")
+            "生产不许再借媒体岛",
+            !src("util/BudgetIsland.kt").contains("MediaIsland.post(") &&
+                !src("util/CaptureIsland.kt").contains("MediaIsland.post(")
         )
     }
 

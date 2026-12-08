@@ -10,7 +10,7 @@ import com.xm.expense.data.Prefs
 import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
-import com.xm.expense.util.island.MediaIsland
+import com.xm.expense.util.island.SuperxIsland
 
 /**
  * 预算提醒上岛（v0.10）：收支发生时推一次超级岛。
@@ -25,12 +25,14 @@ import com.xm.expense.util.island.MediaIsland
  * 总开关是 Prefs.budgetIslandEnabled（【预算提醒上岛】），独立于底线保护开关。
  * 关闭时不推送任何通知，仅内部记录（账本本身就是记录）。
  *
- * 上岛通道（v0.13.9 起）：走 [MediaIsland] 借媒体岛。
- * 焦点参数那条路（`miui.focus.param` + Shizuku/root 掐网）在真机上被走到底了：
- * 参数挂上、系统也解析了（dump 里 `focusType=PARAMS`），字段和图片包都补齐，
- * 退到后台也一样——就是不渲染。所以生产不再依赖它，只留在实验台做对照。
- * 媒体通道是唯一实测能出岛的，代价是系统会把 App 当播放器，因此只借 12 秒：
- * 到点自动 cancel，并把 session 置 `STATE_NONE` 失活，不留"正在播放"的假象。
+ * 上岛通道（v0.13.13 起）：走 [SuperxIsland] 的 superx 新协议。
+ *
+ * 这条路的依据不是猜的：逆向用户的灵动蓝盒 1.7.1 拿到它那条能出岛通知的完整挂法
+ * （`notification.superx.*` + `island_data` + Android 16 提升通道），v0.13.11/12 在真机上复刻验证——
+ * 「灵动复刻」与「灵动·前台服务」两条实验都成功上岛，媒体借道反而只是能上岛的旧路。
+ * 所以生产直接走 superx，不再把 App 伪装成播放器（[MediaIsland] 保留作回滚，不再被调用）。
+ *
+ * 用完就收：卡片是 ongoing（划不掉），[SuperxIsland.HOLD_MS] 到点自动 cancel，腾出岛位。
  * 没权限 / 开关关掉时什么都不做，账本照记，通知不弹。
  *
  * 所有系统调用都包 runCatching：通知失败绝不能影响记账本身。
@@ -122,9 +124,11 @@ object BudgetIsland {
 
             val body = listOf(text, riskText).filter { it.isNotBlank() }.joinToString(" · ")
 
-            // v0.13.9：不再走焦点参数（真机上参数能被解析但就是不渲染），
-            // 改走唯一被证实能出岛的媒体通道，12 秒后自动收摊。
-            MediaIsland.post(app, NOTIFY_ID, title, body, pi)
+            // v0.13.13：改走 superx 新协议（真机已验证能上岛），不再借媒体岛。
+            // 实况短文案取金额，岛收起时状态栏显示的就是这一小段。
+            val shortCritical = Money.formatYuan(amountCents)
+            SuperxIsland.ensureChannel(app)
+            SuperxIsland.post(app, NOTIFY_ID, title, body, shortCritical, pi)
         }.getOrDefault(false)
     }
 }

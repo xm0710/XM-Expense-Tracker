@@ -14,6 +14,8 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 
 /**
@@ -81,6 +83,12 @@ object SuperxIsland {
     /** 灵动蓝盒给这条通知额外置的位（0x2 是 ONGOING，0x40000 是它自己加的岛位）。 */
     const val FLAG_SUPERX = 0x00040000
 
+    /** 岛卡片在头顶停多久：记账是提醒不是实时活动，20 秒后必须腾出岛位。 */
+    const val HOLD_MS = 20_000L
+
+    private val main = Handler(Looper.getMainLooper())
+    private val holding = mutableSetOf<Int>()
+
     /** 图上六个标准槽位，JSON 里的 `pic` 直接写这些名字。 */
     private val PIC_SLOTS = listOf(
         "ticker", "big_icon", "small_icon", "expand_icon", "global_light", "global_dark"
@@ -147,8 +155,25 @@ object SuperxIsland {
         ensureChannel(app)
         val n = build(app, title, text, shortCritical, contentIntent)
         nm(app)?.notify(id, n) ?: return false
+        holding.add(id)
+        scheduleDismiss(app, id)
         true
     }.getOrDefault(false)
+
+    /** 手动收摊（用户点开卡片、或需要立刻腾出岛位时）。 */
+    fun dismiss(context: Context, id: Int) {
+        val app = context.applicationContext
+        runCatching { nm(app)?.cancel(id) }
+        holding.remove(id)
+    }
+
+    /**
+     * 到点自动收：岛卡片是 ongoing（不能划掉），不收就一直占着岛位。
+     * 记账只是提醒，不是实时活动，[HOLD_MS] 之后必须腾地方。
+     */
+    private fun scheduleDismiss(app: Context, id: Int) {
+        main.postDelayed({ runCatching { dismiss(app, id) } }, HOLD_MS)
+    }
 
     /** 单独暴露出来，实验台要先看「建出来的通知里到底有几个 superx 键」。 */
     fun build(

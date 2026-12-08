@@ -226,10 +226,10 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
     }
 
     BrutalCard(borderColor = Palette.Line) {
-        Text("岛链路实验台（生产用媒体通道）", style = LabelStyle, color = Palette.Muted)
+        Text("岛链路实验台（生产走 superx）", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "真机结论：焦点参数、官方实况、防聚合全部只当普通通知弹；唯一稳定出岛的是媒体通道。v0.13.12 新加三条：灵动复刻（extras 变了但仍不上岛）、灵动·前台服务（改成 FGS 通知）、媒体+superx（给能上岛的媒体卡换皮肤）。",
+            "真机结论：superx 这条路成了——「灵动复刻」和「灵动·前台服务」都能上岛，媒体借道只是旧路。v0.13.13 起生产直接走 superx，媒体层保留作回滚。日常只需要「灵动复刻」复查一次。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )

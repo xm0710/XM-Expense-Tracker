@@ -7,7 +7,7 @@ import com.xm.expense.R
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
-import com.xm.expense.util.island.MediaIsland
+import com.xm.expense.util.island.SuperxIsland
 
 /**
  * 捕获提醒上岛：识别到一笔支付通知、落进「待确认」表之后，立刻推一张岛卡片。
@@ -20,7 +20,8 @@ import com.xm.expense.util.island.MediaIsland
  * 通知 id 必须与 [BudgetIsland] 的 4301 不同：共用一个 id 会被系统当成同一条通知刷新，
  * 用户永远只看到最后来的那一类（记账回执和待确认会互相顶掉）。
  *
- * 渠道走 [MediaIsland.CHANNEL]：v0.13.9 起借媒体岛投递，不再依赖焦点参数与掐网。
+ * 渠道走 [SuperxIsland]：v0.13.13 起生产改走 superx 新协议（真机已验证两条实验都能上岛），
+ * 不再借媒体通道伪装播放器。
  */
 object CaptureIsland {
 
@@ -65,9 +66,10 @@ object CaptureIsland {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // v0.13.9：焦点通道在真机上「参数被解析但不渲染」，已放弃；
-            // 改走唯一被证实能出岛的媒体通道（借道 12 秒，用完自动收）。
-            MediaIsland.post(app, NOTIFY_ID, title, text, pi)
+            // v0.13.13：改走 superx 新协议（真机已验证能上岛），不再借媒体岛。
+            val shortCritical = amount
+            SuperxIsland.ensureChannel(app)
+            SuperxIsland.post(app, NOTIFY_ID, title, text, shortCritical, pi)
         }.getOrDefault(false)
     }
 }
