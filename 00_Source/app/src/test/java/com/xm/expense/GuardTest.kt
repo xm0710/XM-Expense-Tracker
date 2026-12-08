@@ -717,7 +717,36 @@ class GuardTest {
         // 三类通知的通知栏大图也要是原图标
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             assertTrue("$file 通知大图必须是 App 原图标", src(file).contains("setLargeIcon(PromotedIsland.largeIcon("))
+            assertTrue(
+                "$file 必须给通知设 color：岛卡片那个圆底是系统按 color 画的（默认淡紫，与本应用无关）",
+                src(file).contains("setColor(PromotedIsland.iconChipColor(")
+            )
         }
+    }
+
+    @Test
+    fun `岛卡片圆底的图标必须与桌面图标同形`() {
+        // v0.16.6 真机：岛卡片左侧那个圆是**系统画的**——它拿通知小图标（ic_notify）当剪影，
+        // 再垫一层圆底染色。形状我们改不了规则，但能改两件：
+        // 1) 剪影本身要跟桌面图标同形（原来三条递减，看着像别人的 App）；
+        // 2) 圆底色用 Notification.color 定（原来淡紫，跟图标毫无关系）。
+        val notifyIcon = File(moduleRoot, "src/main/res/drawable/ic_notify.xml").readText()
+        listOf("M4.89,6.67h14.22v2.66h-14.22z", "M4.89,10.67h14.22v2.66h-14.22z", "M4.89,14.67h8.89v2.66h-8.89z")
+            .forEach { assertTrue("小图标缺同形横条 $it", notifyIcon.contains(it)) }
+        val fills = Regex("android:fillColor=\"(#[0-9A-Fa-f]{6,8})\"").findAll(notifyIcon)
+            .map { it.groupValues[1].uppercase() }.toSet()
+        assertEquals("状态栏剪影只能有一种填充色", setOf("#FFFFFF"), fills)
+
+        // 桌面图标与两份剪影必须共用同一组横条坐标（前两条等长、第三条 5/8）
+        val launcher = File(moduleRoot, "src/main/res/drawable/ic_launcher.xml").readText()
+        val mono = File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml").readText()
+        listOf("M22,30h64v12h-64z", "M22,48h64v12h-64z", "M22,66h40v12h-40z").forEach {
+            assertTrue("桌面图标缺 $it", launcher.contains(it))
+            assertTrue("岛内剪影缺 $it", mono.contains(it))
+        }
+
+        val colors = File(moduleRoot, "src/main/res/values/colors.xml").readText()
+        assertTrue("圆底色必须是墨色 island_chip", colors.contains("<color name=\"island_chip\">#1C1B19</color>"))
     }
 
     @Test

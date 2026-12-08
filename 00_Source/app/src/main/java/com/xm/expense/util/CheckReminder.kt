@@ -190,6 +190,7 @@ object CheckReminder {
         val title = context.getString(R.string.remind_title, count)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
+            .setColor(PromotedIsland.iconChipColor(context))
             .setLargeIcon(PromotedIsland.largeIcon(context))
             .setContentTitle(title)
             .setContentText(text)

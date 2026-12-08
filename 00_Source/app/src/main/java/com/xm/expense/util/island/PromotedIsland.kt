@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.xm.expense.R
 import com.xm.expense.util.TransactionNotify
 import org.json.JSONObject
@@ -369,6 +370,17 @@ object PromotedIsland {
      * 不要和状态栏那张单色剪影混用——通知栏是彩色的，用剪影会显得像别人的通知。
      */
     fun largeIcon(context: Context): Icon = colorIcon(context)
+
+    /**
+     * 岛卡片左侧圆形小图的底色。
+     *
+     * 那个圆是**系统自己画的**：它拿通知小图标（`ic_notify`，单色透明底）当剪影，
+     * 再垫一层圆底染色——我们改不了它的形状与染色规则，但能用 `Notification.color`
+     * 定那层圆底的颜色（v0.16.6 真机上默认是淡紫，跟我们的图标毫无关系）。
+     * 给墨色圆底 + 白色横条，看着才像桌面那张「深底 + 三条」的图标。
+     */
+    fun iconChipColor(context: Context): Int =
+        ContextCompat.getColor(context, R.color.island_chip)
 
     /** 诊断用：这条通知里到底挂上了几个岛键（少一个都说明代码没跑到）。 */
     fun countIslandKeys(n: Notification?): Int {

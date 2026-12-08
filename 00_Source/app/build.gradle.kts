@@ -42,9 +42,9 @@ android {
         //       小组件改深色圆角 2×2 + 可自由支配进度条。DB 无结构变更（沿用 v11）
         // v0.15：三类通知收进一个开关（收支回执/待确认/每日核对），关掉即全静默、
         //       闹钟一并取消；渠道 id 与偏好键改中性名并自动迁移旧值。DB 无结构变更
-        // v0.16.5：岛内图标改资源 Icon——胶囊/展开给彩色 ic_launcher，ticker/AOD 给单色剪影。DB 无结构变更
-        versionCode = 40
-        versionName = "0.16.5"
+        // v0.16.6：岛卡片圆底（系统画的）——小图标改成与桌标同形，并用 Notification.color 把圆底刷成墨色。DB 无结构变更
+        versionCode = 41
+        versionName = "0.16.6"
     }
 
     testOptions {
