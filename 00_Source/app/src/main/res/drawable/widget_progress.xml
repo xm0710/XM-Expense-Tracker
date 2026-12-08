@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  账期进度条（v0.16.2）：6dp 高、3dp 圆角，底槽浅米、填充墨色。
+  账期进度条（v0.16）：5dp 高、4dp 圆角，底槽浅米、填充墨色。
 
-  含义：**账期走了多少**（已过天数 / 总天数）——和下面「已过 9/33 天」是同一件事的两种读法，
-  条子给直觉，数字给精确。v0.16.2 从 4dp 加粗到 6dp：这是卡里唯一的「运动」，细了就看不见。
+  含义也换了：不再是「可自由支配占余额的比例」，而是**账期走了多少**（已过天数 / 总天数）——
+  和下面「已过 9/33 天」是同一件事的两种读法，条子给直觉，数字给精确。
   颜色走 @color/widget_*，深色模式下自动换成暗底亮条。
 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
-            <corners android:radius="3dp" />
+            <corners android:radius="4dp" />
             <solid android:color="@color/widget_track" />
         </shape>
     </item>
     <item android:id="@android:id/progress">
         <clip>
             <shape android:shape="rectangle">
-                <corners android:radius="3dp" />
+                <corners android:radius="4dp" />
                 <solid android:color="@color/widget_ink" />
             </shape>
         </clip>

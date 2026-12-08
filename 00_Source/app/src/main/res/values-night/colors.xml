@@ -14,9 +14,6 @@
     <color name="widget_alert_bg">#3C2417</color>
     <color name="widget_alert_border">#FF7A3D</color>
     <color name="widget_alert_text">#FFAB7E</color>
-    <!-- 深色下待还块换成亮橙底 + 深墨字：亮底压暗字，比反白更不刺眼 -->
-    <color name="widget_alert_solid">#FF7A3D</color>
-    <color name="widget_on_alert">#1D1C19</color>
 
     <color name="widget_blue">#3D5AF1</color>
     <color name="widget_on_blue">#FFFFFF</color>

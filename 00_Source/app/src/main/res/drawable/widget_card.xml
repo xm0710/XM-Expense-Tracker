@@ -1,16 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  小组件卡片底（v0.16.2）：纸面 + 3dp 墨色描边 + 26dp 圆角。
+  小组件卡片底（v0.16）：纸面 + 2dp 墨色描边 + 22dp 圆角。
 
-  交接包是 2 倍图（4px 描边 / 44px 圆角 = 2dp / 22dp），v0.16.2 按「再大胆一点」加了一档：
-  描边 3dp、圆角 26dp——真机 2×2 只有 156dp 宽，细描边配大圆角会显得软，
-  加粗一档才像贴纸一样立得住。颜色仍走 @color/widget_*，深色由 values-night 换。
+  交接包把 px 按 2 倍图绘制，这里全部 ÷2：4px 描边 → 2dp，44px 圆角 → 22dp。
+  描边色与底色都走 @color/widget_*，深色模式由 values-night 换色，不用两套布局。
 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="@color/widget_paper" />
     <stroke
-        android:width="3dp"
+        android:width="2dp"
         android:color="@color/widget_ink" />
-    <corners android:radius="26dp" />
+    <corners android:radius="22dp" />
 </shape>

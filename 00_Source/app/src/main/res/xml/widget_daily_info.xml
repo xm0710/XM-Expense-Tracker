@@ -1,20 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  2×2 的每日视图（v0.13.2 重新定规格）。
-  - targetCell 2×2：桌面上默认就是一个小方块，不再默认占满一行；
-  - minWidth/minHeight 110dp = 2 格 × 约 70dp − 桌面留边，是 2×2 的通用下限；
-  - resizeMode 允许两个方向拉伸：拉宽到 4×2 时数字会自动放大（autoSize），
-    拉高时两行额度仍然贴底，中间留白撑开，不会散架；
-  - updatePeriodMillis = 0：靠应用内刷新和每日零点自己推，不让系统按固定间隔唤醒。
+  每日视图（v0.16.3）：**仍是 2×2**，但把箱体声明到 2 格能给的最大尺寸。
+  - targetCell 2×2 不动：桌面上还是一个小方块，不占第三格（用户明确要求「不改 2×2」）；
+  - minWidth/minHeight 110 → 150dp：这是这次的「扩一扩」。Android 12+ 之后，
+    格子数由 targetCell* 决定，min* 退化成兜底/箱体基准——把 110 抬到 150，
+    桌面按 2 格给的矩形里箱体才能撑得更满，而不是缩在中间留一圈空；
+    旧桌面（只认 min*）会按 ceil((min+30)/70) 算格数，150 会被当成 3 格，
+    但 HyperOS 4 / Android 16 走的是 targetCell 这条路，所以这里按目标机型取大值。
+  - minResizeWidth/minResizeHeight = 110dp：往小拉能回到标准 2 格，往下拉到 2×1 时
+    会自动进矮版（收起「已过 N 天 · 日均」那一行），不会截断。
+  - resizeMode 两个方向都能拉；updatePeriodMillis = 0：靠应用内刷新和每日零点自己推。
 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_daily_desc"
     android:initialLayout="@layout/widget_daily"
-    android:minHeight="110dp"
-    android:minWidth="110dp"
+    android:minHeight="150dp"
+    android:minResizeHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minWidth="150dp"
     android:previewLayout="@layout/widget_daily"
     android:resizeMode="horizontal|vertical"
-    android:targetCellWidth="2"
     android:targetCellHeight="2"
+    android:targetCellWidth="2"
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

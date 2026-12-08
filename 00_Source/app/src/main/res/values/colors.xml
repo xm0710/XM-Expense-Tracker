@@ -17,9 +17,6 @@
     <color name="widget_alert_bg">#F6E3D4</color>
     <color name="widget_alert_border">#D9541E</color>
     <color name="widget_alert_text">#B8431A</color>
-    <!-- v0.16.2：待还改成实心块，块底用 alert_solid、块内文字用 on_alert -->
-    <color name="widget_alert_solid">#D9541E</color>
-    <color name="widget_on_alert">#FFFFFF</color>
 
     <!-- 记一笔蓝 -->
     <color name="widget_blue">#3D5AF1</color>

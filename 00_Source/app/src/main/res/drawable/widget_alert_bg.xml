@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  小组件「待还」警示行底（v0.16.2）：**实心橙块**，12dp 圆角，不再描边。
-
-  v0.16 是「浅橙底 + 1.5dp 橙描边」的提示条，真机上太软——本来就只剩这一行位置，
-  再淡就更看不见了。改成实心块后它是整张卡唯一的高饱和面，一眼就能扫到；
-  文字与「!」都反白（走 @color/widget_on_alert），深色模式换成亮橙底 + 深墨字。
+  小组件「待还」警示行底（v0.16）：浅橙底 + 1.5dp 橙描边 + 9dp 圆角。
+  样机 3px 描边 / 18px 圆角 ÷2 = 1.5dp / 9dp。
 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="@color/widget_alert_solid" />
-    <corners android:radius="12dp" />
+    <solid android:color="@color/widget_alert_bg" />
+    <stroke
+        android:width="1.5dp"
+        android:color="@color/widget_alert_border" />
+    <corners android:radius="9dp" />
 </shape>
