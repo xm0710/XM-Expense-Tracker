@@ -229,7 +229,7 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         Text("岛链路实验台", style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(6.dp))
         Text(
-            "四条通道各发一条测试通知，看哪条真能上岛。SystemUI 不渲染胶囊时是静默降级，不报错，只能靠排除法。",
+            "每次都会先清掉上一条再发——dumpsys 已证实同包多条会被系统自动分组标成 SILENT，那种通知一律不上岛。所以一次只看一条的结果。",
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )
@@ -242,16 +242,22 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("官方实况 16+", onClick = { runLab("官方实况") { IslandLab.postPromoted(it) } })
+            GhostButton("防聚合", onClick = { runLab("防聚合") { IslandLab.postGrouped(it) } })
             GhostButton("抓 extras", onClick = { runLab("抓extras") { IslandLab.dumpExtras(it) } })
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("系统判定", onClick = { runLab("系统判定") { IslandLab.systemVerdict(it) } })
+            GhostButton("复制结果", onClick = {
+                if (labResult.isNotBlank()) {
+                    clipboard.setText(AnnotatedString(labResult))
+                    onMessage("已复制，发我就行")
+                } else onMessage("先跑一条再看")
+            })
         }
         if (labResult.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(labResult, style = LabelStyle, color = Palette.Ink)
-            Spacer(Modifier.height(6.dp))
-            GhostButton("复制结果", onClick = {
-                clipboard.setText(AnnotatedString(labResult))
-                onMessage("已复制，发我就行")
-            })
         }
     }
 }

@@ -43,10 +43,10 @@ android {
         // v0.13.3：上岛掐网加 root 兜底——Shizuku 只有 shell 身份，setUidFirewallRule 在部分
         //       HyperOS 上要系统级权限（SecurityException）；改用 KernelSU/Magisk 的 su + iptables
         //       按 uid REJECT，并用 -C 反查确认；失败原因写进 lastError 由自检摊开
-        // v0.13.4：岛链路实验台——基线 / 焦点参数 / 媒体 / 官方实况(16+) 四条通道各打一发，
-        //       外加 root dumpsys 抓 extras；用排除法定位 SystemUI 静默降级卡在哪一层
-        versionCode = 21
-        versionName = "0.13.4"
+        // v0.13.5：实验台加「清场 + 防聚合 + 系统判定 + 三问取证」——同包多条会被 AUTOGROUP 打成 SILENT；
+        //       媒体通道补齐 metadata / 媒体键 flag / ongoing，解决上岛延迟约一分钟
+        versionCode = 22
+        versionName = "0.13.5"
     }
 
     testOptions {

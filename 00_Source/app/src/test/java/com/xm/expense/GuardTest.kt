@@ -703,7 +703,7 @@ class GuardTest {
         // ② 焦点实验必须复用 IslandPoster（即掐网链路），不然测的不是生产路径；
         // ③ 抓 extras 必须通过 RootShell（无 root 要能说清原因），不许静默空返回。
         val lab = src("util/island/IslandLab.kt")
-        listOf("4391", "4392", "4393", "4394").forEach {
+        listOf("4391", "4392", "4393", "4394", "4395").forEach {
             assertTrue("实验台必须有独立 id $it", lab.contains("= $it") || lab.contains("$it"))
         }
         assertTrue("实验台 id 段不许碰业务 id", !lab.contains("= 4301") && !lab.contains("= 4302") && !lab.contains("= 4202"))
@@ -712,5 +712,21 @@ class GuardTest {
         assertTrue("抓取失败必须能说清原因", lab.contains("RootShell.lastError"))
         assertTrue("媒体实验必须有真实 MediaSession 播放态", lab.contains("MediaSession(") && lab.contains("PlaybackState.STATE_PLAYING"))
         assertTrue("官方实况实验必须挡住低版本", lab.contains("Build.VERSION.SDK_INT < 36"))
+        // v0.13.5：真机 dumpsys 证明同包多条会被 AUTOGROUP 打成 SILENT|GROUP_SUMMARY，
+        // SILENT 通知一律不参与胶囊渲染。所以每条实验都必须先清场，清场必须发生在 notify 之前。
+        val clearAt = lab.indexOf("private fun clearLab(")
+        assertTrue("必须有清场函数", clearAt > 0)
+        listOf(
+            "postStandard" to "notify(",
+            "postFocus" to "IslandPoster.post(",
+            "postMedia" to "notify(",
+            "postGrouped" to "notify("
+        ).forEach { (fn, send) ->
+            val body = lab.substring(lab.indexOf("fun $fn(")).substringBefore("\n    fun ")
+            assertTrue("$fn 必须先 clearLab 再发通知", body.contains("clearLab(app)"))
+            assertTrue("$fn 清场必须排在投递之前", body.indexOf("clearLab(app)") < body.indexOf(send))
+        }
+        assertTrue("媒体实验必须给 metadata，缺了会被判「不是播放类」", lab.contains("MediaMetadata.Builder()"))
+        assertTrue("媒体实验必须置媒体按键 flag", lab.contains("FLAG_HANDLES_MEDIA_BUTTONS"))
     }
 }

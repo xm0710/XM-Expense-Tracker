@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -11,19 +12,19 @@ import androidx.core.app.NotificationCompat
 import com.xm.expense.util.FocusNotification
 
 /**
- * 岛链路实验台：四条通道各发一条，用排除法定位「到底卡在哪一层」。
+ * 岛链路实验台：几条通道各发一条，用排除法定位「到底卡在哪一层」。
  *
- * 为什么需要它：v0.13.1~v0.13.3 连着三轮都是「改了 → 真机没反应 → 只能猜」，
- * 而 SystemUI 不渲染胶囊时是**静默降级**，不报错、不留日志。与其继续猜参数格式，
- * 不如把四条可能通道分别打一发：
+ * v0.13.4 真机回传的 root dumpsys 暴露了两件此前完全看不到的事：
  *
- * 1. [postStandard] 基线：普通通知。证明通知服务本身是通的。
- * 2. [postFocus] 焦点参数：掐网 + `miui.focus.param`。验证我们这一套投递有没有进 extras、有没有被吞。
- * 3. [postMedia] 媒体：真 MediaSession + MediaStyle。验证「罗马媒体通道」要不要合法播放态。
- * 4. [postPromoted] 官方实况：Android 16 的 `setShortCriticalText`（Promoted Notifications）。验证官方通道。
- * 5. [dumpExtras] 兜底取证：root 下 `dumpsys notification --noredact` 抓本包通知，看 extras 到底带没带。
+ * 1. 实验通知被系统自动分组了：flags 同时有 `GROUP_SUMMARY|AUTOGROUP_SUMMARY|SILENT`。
+ *    同包同时存在多条通知时，AOSP 会自动生成一条聚合 summary，并把子通知标成 SILENT；
+ *    SILENT 的通知不参与 heads-up / 焦点 / 实况渲染 → 于是「全都没上岛」。
+ *    → v0.13.5 起每次实验前先清场（撤掉 4391~4395 并等 SystemUI 拆组）。
+ * 2. `focusType=null`，抓到的 extras 里根本没有 `miui.focus.param`。
+ *    但抓到的极可能只是被折叠出来的聚合 summary（summary 不带子通知 extras）。
+ *    → 抓取改成「三问」：参数在库里有几条、focusType 分布、本包每条通知的 flags。
  *
- * 这些实验都只发测试通知，不碰账本数据；id 段 4391~4394 与业务通知（4301/4302/4202）完全分开。
+ * 媒体那条是唯一正反馈：能上岛，只是延迟约一分钟 —— 说明这台 ROM 的岛对媒体路线是开着的。
  */
 object IslandLab {
 
@@ -33,6 +34,9 @@ object IslandLab {
     private const val ID_FOCUS = 4392
     private const val ID_MEDIA = 4393
     private const val ID_PROMOTED = 4394
+    private const val ID_GROUPED = 4395
+
+    private val LAB_IDS = intArrayOf(ID_STANDARD, ID_FOCUS, ID_MEDIA, ID_PROMOTED, ID_GROUPED)
 
     /** 媒体实验必须保住 session 引用，token 失效就不算播放类了。 */
     private var mediaSession: MediaSession? = null
@@ -53,6 +57,19 @@ object IslandLab {
     private fun nm(context: Context): NotificationManager? =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
+    /**
+     * 清场：把上一次实验的通知全撤掉再等 350ms。
+     *
+     * v0.13.5 的核心修复。dumpsys 已证明同包多条通知会被 AUTOGROUP 打成
+     * `SILENT|GROUP_SUMMARY`，而 SILENT 的通知 SystemUI 一律按静态通知处理，不上岛不弹胶囊。
+     * 测试时人是一条一条点的，但上一条不清掉，就永远测不出真实结果。
+     */
+    private fun clearLab(context: Context) {
+        val nm = nm(context) ?: return
+        LAB_IDS.forEach { runCatching { nm.cancel(it) } }
+        Thread.sleep(350)
+    }
+
     private fun base(context: Context, title: String, text: String) =
         NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
@@ -61,23 +78,26 @@ object IslandLab {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
 
-    /** 1) 基线 */
+    /** 1) 基线：证明通知服务本身通不通。 */
     fun postStandard(context: Context): String {
         val app = context.applicationContext
         ensureChannel(app)
+        clearLab(app)
         val n = base(app, "基线通知", "如果这条都看不到，问题不在岛，在通知权限/渠道").build()
         val ok = runCatching { nm(app)?.notify(ID_STANDARD, n); true }.getOrDefault(false)
-        return "基线：投递=$ok（看通知栏有没有这条）"
+        return "基线：投递=$ok（清场后只留这一条，看通知栏）"
     }
 
     /**
-     * 2) 焦点参数：走生产同一条链路（掐网 → 挂参数 → notify → 复查）。
+     * 2) 焦点参数：走生产同一条链路（掐网 → 挂 miui.focus.param → notify → 复查）。
      *
-     * 关键不是「能不能发出去」，而是「发出去之后还在不在」：被吞掉就是鉴权/白名单没过。
+     * 重点不是「发出去了没」，而是「还在不在、参数在不在」：被吞=鉴权没过；
+     * 有参数但没胶囊=参数格式或白名单。
      */
     fun postFocus(context: Context): String {
         val app = context.applicationContext
         ensureChannel(app)
+        clearLab(app)
         val n = base(app, "焦点参数实验", "上岛成功的话，这里会变成一个胶囊").build()
         val ok = IslandPoster.post(app, ID_FOCUS, n) {
             FocusNotification.buildPayload("XM记账 · 实验", "支出 ¥25.00", "XM记账")
@@ -96,9 +116,11 @@ object IslandLab {
     }
 
     /**
-     * 3) 媒体通道：真起一个 MediaSession 并把播放态置为 PLAYING。
+     * 3) 媒体通道：真起 MediaSession（metadata + 播放态 + 媒体键 flag）再发 MediaStyle。
      *
-     * 只是给通知套 MediaStyle 而没有活跃 session，系统会判定「不是播放类」，直接不渲染。
+     * v0.13.4 只置了 PLAYING，没给 metadata、没置 flag、没有 ongoing，
+     * 结果延迟约一分钟才上岛 —— 很像系统在等「这条到底是不是在播」。
+     * 这里把该给的都给齐：metadata、HANDLES_MEDIA_BUTTONS、HANDLES_TRANSPORT_CONTROLS、ongoing。
      */
     fun postMedia(context: Context): String {
         val app = context.applicationContext
@@ -106,8 +128,20 @@ object IslandLab {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return "媒体：需要 Android 8.0 以上才能建带渠道的 MediaStyle"
         }
+        clearLab(app)
         val session = runCatching {
             mediaSession ?: MediaSession(app, "XM记账实验").also {
+                it.setFlags(
+                    MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
+                        MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+                )
+                it.setMetadata(
+                    MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, "XM记账 · 实验音轨")
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST, "XM记账")
+                        .putLong(MediaMetadata.METADATA_KEY_DURATION, 600_000L)
+                        .build()
+                )
                 it.setPlaybackState(
                     PlaybackState.Builder()
                         .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
@@ -118,10 +152,23 @@ object IslandLab {
             }
         }.getOrNull() ?: return "媒体：MediaSession 创建失败，这台机器可能不支持"
 
+        runCatching {
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_PLAYING, System.currentTimeMillis(), 1f)
+                    .build()
+            )
+            session.isActive = true
+        }
+
         val n = Notification.Builder(app, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("媒体通道实验")
             .setContentText("XM记账 · 测试音轨")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
             .build()
 
@@ -130,14 +177,14 @@ object IslandLab {
         val alive = runCatching {
             nm(app)?.activeNotifications?.any { it.id == ID_MEDIA } ?: false
         }.getOrDefault(false)
-        return "媒体：投递=$ok｜通知还在=$alive（播放态已置 PLAYING）"
+        return "媒体：投递=$ok｜通知还在=$alive（metadata + 播放态 + 媒体键 flag 已齐）"
     }
 
     /**
      * 4) 官方实况（Android 16 / API 36 的 Promoted Notifications）。
      *
-     * 用反射调 `setShortCriticalText`：项目 compileSdk 35，编不过这个方法，
-     * 但真机若是 Android 16 就存在。这条能上岛说明「官方通道」可用，不必再折腾私有协议。
+     * 反射调 `setShortCriticalText`：项目 compileSdk 35 编不过这个方法，真机若是 16 就存在。
+     * 这条能上岛说明官方通道可用，不必再折腾私有协议。
      */
     fun postPromoted(context: Context): String {
         val app = context.applicationContext
@@ -145,6 +192,7 @@ object IslandLab {
         if (Build.VERSION.SDK_INT < 36) {
             return "官方实况：本机 SDK=${Build.VERSION.SDK_INT}，需要 36（Android 16）才有"
         }
+        clearLab(app)
         val builder = Notification.Builder(app, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setContentTitle("官方实况实验")
@@ -160,17 +208,61 @@ object IslandLab {
     }
 
     /**
-     * 5) 取证：root 下把本包通知的 extras 抓出来。
+     * 5) 防聚合：显式给独立 group key，看系统还会不会强塞 AUTOGROUP_SUMMARY|SILENT。
      *
-     * 这是唯一能回答「参数到底有没有进 extras」的手段——界面上看不出来，日志里也没有。
+     * 这一步是给生产路径铺路。若 flags 变干净，那 4301 收支 / 4302 待确认 同时存在时
+     * 也能各自上岛，不会再被打成 SILENT；若反而被隐藏，就说明只能靠「只留一条」。
+     */
+    fun postGrouped(context: Context): String {
+        val app = context.applicationContext
+        ensureChannel(app)
+        clearLab(app)
+        val n = base(app, "防聚合实验", "带独立 group key 的单条通知").apply {
+            setGroup("xm_lab_solo")
+            setGroupSummary(false)
+        }.build()
+        val ok = runCatching { nm(app)?.notify(ID_GROUPED, n); true }.getOrDefault(false)
+        Thread.sleep(500)
+        val flags = nm(app)?.activeNotifications?.firstOrNull { it.id == ID_GROUPED }?.notification?.flags
+        val silent = flags != null && flags and Notification.FLAG_ONLY_ALERT_ONCE != 0
+        return "防聚合：投递=$ok｜flags=$flags（ONLY_ALERT_ONCE=$silent，发完点「抓 extras」看还有没有 AUTOGROUP_SUMMARY）"
+    }
+
+    /** 6) 系统判定：这台 ROM 认不认岛、认不认焦点通知。 */
+    fun systemVerdict(context: Context): String {
+        val app = context.applicationContext
+        val feature = runCatching { FocusNotification.hasIslandFeature() }.getOrDefault(false)
+        val island = runCatching { FocusNotification.hasIsland(app) }.getOrDefault(false)
+        val focus = runCatching { FocusNotification.canShowFocus(app) }.getOrDefault(false)
+        return "系统判定：island 特性=$feature｜hasIsland=$island｜canShowFocus=$focus" +
+            if (!focus) "（canShowFocus=false = 焦点通道关死，只能走媒体/官方）" else ""
+    }
+
+    /**
+     * 7) 三问取证（root）。
+     *
+     * 上一版只 grep 一个片段，抓到的恰好是被 AUTOGROUP 折叠出来的 summary，
+     * 于是看到 extras 干净、focusType=null，很容易误判成「参数没挂上」。
+     * 现在分三问，各一条命令，避免再被聚合 summary 带偏：
+     *   A. 全库有几条通知带 miui.focus.param（>0 = 参数确实挂进去了）
+     *   B. 系统给这些通知判的 focusType（null = 根本没当焦点通知）
+     *   C. 本包每条通知的 flags（看 AUTOGROUP_SUMMARY / SILENT 还在不在）
      */
     fun dumpExtras(context: Context): String {
         val app = context.applicationContext
         val pkg = app.packageName
-        val cmd = "dumpsys notification --noredact | grep -A 30 '$pkg' | head -80"
-        val out = RootShell.run(cmd)
+        if (!RootShell.available()) return "抓取失败：没有 root（${RootShell.lastError}）"
+
+        val a = RootShell.run("dumpsys notification --noredact | grep -c 'miui.focus.param'")
             ?: return "抓取失败：${RootShell.lastError}"
-        if (out.isBlank()) return "抓取到空内容：通知可能已经消失，先发一条再抓"
-        return out.trim().take(1800)
+        val b = RootShell.run("dumpsys notification --noredact | grep -o 'focusType=[^ ]*' | sort | uniq -c")
+        val c = RootShell.run(
+            "dumpsys notification --noredact | grep -A 8 'pkg=$pkg' | grep -E 'id=|flags=|channel=' | head -24"
+        )
+        return buildString {
+            append("A 参数计数：全库 ").append(a.trim()).append(" 条通知带 miui.focus.param\n")
+            append("B focusType 分布：\n").append((b ?: "读取失败").trim()).append("\n")
+            append("C 本包通知 flags：\n").append((c ?: "读取失败").trim())
+        }.take(1800)
     }
 }
