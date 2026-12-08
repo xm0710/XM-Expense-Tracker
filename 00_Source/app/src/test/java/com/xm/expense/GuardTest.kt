@@ -693,4 +693,24 @@ class GuardTest {
             cell.contains("to Palette.Red") && !cell.contains("t.expense > 0L -> \"-\${Money.format(t.expense)}\" to Palette.Ink")
         )
     }
+
+    @Test
+    fun `实验台四条通道必须各自独立且抓 extras 走 root`() {
+        // v0.13.1~v0.13.3 三轮都是「改了 → 真机没反应 → 只能猜」：
+        // SystemUI 不渲染胶囊时静默降级，不报错、不留日志。
+        // v0.13.4 加实验台，用排除法定位卡点。守卫锁三件事：
+        // ① 实验通知 id 必须与业务通知（4301/4302/4202）完全不撞，否则会顶掉真卡片；
+        // ② 焦点实验必须复用 IslandPoster（即掐网链路），不然测的不是生产路径；
+        // ③ 抓 extras 必须通过 RootShell（无 root 要能说清原因），不许静默空返回。
+        val lab = src("util/island/IslandLab.kt")
+        listOf("4391", "4392", "4393", "4394").forEach {
+            assertTrue("实验台必须有独立 id $it", lab.contains("= $it") || lab.contains("$it"))
+        }
+        assertTrue("实验台 id 段不许碰业务 id", !lab.contains("= 4301") && !lab.contains("= 4302") && !lab.contains("= 4202"))
+        assertTrue("焦点实验必须走 IslandPoster，测的才是生产链路", lab.contains("IslandPoster.post("))
+        assertTrue("抓 extras 必须走 RootShell", lab.contains("RootShell.run("))
+        assertTrue("抓取失败必须能说清原因", lab.contains("RootShell.lastError"))
+        assertTrue("媒体实验必须有真实 MediaSession 播放态", lab.contains("MediaSession(") && lab.contains("PlaybackState.STATE_PLAYING"))
+        assertTrue("官方实况实验必须挡住低版本", lab.contains("Build.VERSION.SDK_INT < 36"))
+    }
 }

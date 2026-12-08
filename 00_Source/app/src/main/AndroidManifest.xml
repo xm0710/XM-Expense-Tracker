@@ -4,6 +4,8 @@
     <!-- 仅「检查更新 / 下载更新包」时联网；记账本身零网络请求 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 上岛实验台用：Android 16 的官方「实况 / 推广通知」通道，老系统自动忽略 -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 后台下载保活：前台服务（Android 14+ 需声明具体类型） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />

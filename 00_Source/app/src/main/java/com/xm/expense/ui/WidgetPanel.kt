@@ -2,6 +2,7 @@ package com.xm.expense.ui
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.background
@@ -28,12 +29,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.R
 import com.xm.expense.ui.widget.DailyWidgetProvider
 import com.xm.expense.util.ShizukuGrant
+import com.xm.expense.util.island.IslandLab
 import com.xm.expense.util.island.IslandStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,6 +62,24 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
     // 用户开了开关也一直卡在未授权，界面上还看不出来。这里把状态摊开、把授权入口给出来。
     var islandState by remember { mutableStateOf(IslandStatus.read(context)) }
     var islandTesting by remember { mutableStateOf(false) }
+
+    // 实验台：四条通道分别打一发，用排除法定位卡在哪一层
+    val clipboard = LocalClipboardManager.current
+    var labResult by remember { mutableStateOf("") }
+    var labBusy by remember { mutableStateOf(false) }
+
+    /** 实验台统一入口：放到 IO 上跑，结果留在卡片里可复制。 */
+    fun runLab(label: String, block: (Context) -> String) {
+        if (labBusy) return
+        labBusy = true
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { block(context) }.getOrElse { "$label 异常：${it.message}" }
+            }
+            labResult = "$label → $text"
+            labBusy = false
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = Shizuku.OnRequestPermissionResultListener { code, result ->
@@ -201,5 +223,35 @@ fun WidgetPanel(state: AppState, onMessage: (String) -> Unit) {
             style = LabelStyle,
             color = Palette.Muted
         )
+    }
+
+    BrutalCard(borderColor = Palette.Line) {
+        Text("岛链路实验台", style = LabelStyle, color = Palette.Muted)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "四条通道各发一条测试通知，看哪条真能上岛。SystemUI 不渲染胶囊时是静默降级，不报错，只能靠排除法。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.Muted
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("基线", onClick = { runLab("基线") { IslandLab.postStandard(it) } })
+            GhostButton("焦点参数", onClick = { runLab("焦点") { IslandLab.postFocus(it) } })
+            GhostButton("媒体", onClick = { runLab("媒体") { IslandLab.postMedia(it) } })
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("官方实况 16+", onClick = { runLab("官方实况") { IslandLab.postPromoted(it) } })
+            GhostButton("抓 extras", onClick = { runLab("抓extras") { IslandLab.dumpExtras(it) } })
+        }
+        if (labResult.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(labResult, style = LabelStyle, color = Palette.Ink)
+            Spacer(Modifier.height(6.dp))
+            GhostButton("复制结果", onClick = {
+                clipboard.setText(AnnotatedString(labResult))
+                onMessage("已复制，发我就行")
+            })
+        }
     }
 }
