@@ -758,6 +758,20 @@ class GuardTest {
     }
 
     @Test
+    fun `小组件高度不够时必须降级而不是截断`() {
+        // v0.16 的真实反馈：小米 4×7 桌面 2×2 只有约 150dp 高，
+        // 按样机 1:1 落会把待还那行顶出卡片。约定：读宿主给的实际高度，
+        // 偏矮时收起说明行；尺寸变化要立刻重画，不能等下一次刷新。
+        val provider = src("ui/widget/DailyWidgetProvider.kt")
+        assertTrue("必须读宿主给的实际高度", provider.contains("OPTION_APPWIDGET_MIN_HEIGHT"))
+        assertTrue("必须有矮版分支", provider.contains("compact"))
+        assertTrue("矮版必须收起说明行", provider.contains("widget_capline, if (compact) View.GONE"))
+        assertTrue("尺寸变化要立刻重画", provider.contains("onAppWidgetOptionsChanged"))
+        val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
+        assertTrue("说明行必须能单独收起（要有 id）", layout.contains("@+id/widget_capline"))
+    }
+
+    @Test
     fun `小组件日期必须每天自己翻篇`() {
         // 组件不靠系统轮询（updatePeriodMillis = 0）：自己排 00:05 的闹钟，
         // 到点重画并把下一次排上；开机/覆盖安装也要能恢复，否则日期会停在重启那天。

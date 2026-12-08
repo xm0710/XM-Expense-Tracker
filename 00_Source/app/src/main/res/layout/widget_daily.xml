@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  XM·今日（v0.16，按交接包「方案 A · 今日视角」实现）：2×2 纸面卡片。
+  XM·今日（v0.16.1，按交接包「方案 A · 今日视角」实现并压过一版高度）：2×2 纸面卡片。
 
   阅读顺序就是「先看什么」：
     头（品牌 + 日期 + 记一笔）→ 今日支出（主数字）→ 本期支出 / 结余 →
     账期进度条 → 已过 N/总 N 天 · 日均 → 待还警示行（无欠款整行隐藏）。
 
-  尺寸换算：交接包是 2 倍图，所有 px ÷ 2 = dp（400px 样机 = 200dp 小组件）。
-  2×2 在不同桌面实际 180–220dp，所以纵向留一个 weight=1 的弹簧，
-  拉高时警示行贴底、中间留白撑开，不会挤成一片。
+  尺寸换算：交接包是 2 倍图，样机 px ÷ 2 = dp（400px 样机 = 200dp 小组件）。
+  但真机 2×2 常常只有 150~170dp 高（小米 4×7 桌面实测就是偏矮的那档），
+  按样机 1:1 落会正好把待还那行顶出卡片——v0.16.1 把固定高度整体压了约 30dp，
+  并把数字行的「弹性」交给 weight 弹簧，宁可比样机紧一点，也不能缺一块。
 
   RemoteViews 的 inflater 有类白名单：只能用 LinearLayout / FrameLayout / TextView /
   ImageView / ProgressBar 这些，别换成 ConstraintLayout 或自定义 View。
@@ -20,9 +21,9 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_card"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="10dp">
 
-    <!-- 头：logo + 品牌 + 日期 + 记一笔 -->
+    <!-- 头：logo + 品牌 +（弹簧）+ 日期 + 记一笔 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -31,50 +32,58 @@
 
         <TextView
             android:id="@+id/widget_logo"
-            android:layout_width="14dp"
-            android:layout_height="14dp"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
             android:background="@drawable/widget_logo_bg"
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="X"
             android:textColor="@color/widget_paper"
-            android:textSize="8sp"
+            android:textSize="7sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="4dp"
             android:includeFontPadding="false"
             android:text="@string/widget_brand"
             android:textColor="@color/widget_ink"
-            android:textSize="11.5sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
+
+        <!--
+          弹簧放在品牌与日期之间：日期「12-08 周二」必须整段完整，
+          之前把 weight 给了日期，宽度一紧就先吃掉「周二」。
+        -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1"
+            android:orientation="horizontal" />
 
         <TextView
             android:id="@+id/widget_date"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="end"
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text="01-01 周一"
             android:textColor="@color/widget_muted"
-            android:textSize="10sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_plus"
-            android:layout_width="21dp"
-            android:layout_height="21dp"
-            android:layout_marginStart="7dp"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/widget_plus_bg"
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="+"
             android:textColor="@color/widget_on_blue"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -82,11 +91,11 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="6dp"
         android:includeFontPadding="false"
         android:text="@string/widget_today_label"
         android:textColor="@color/widget_muted"
-        android:textSize="10.5sp"
+        android:textSize="9.5sp"
         android:textStyle="bold" />
 
     <!-- 金额可能很长（¥123,456.78），autoSize 保证 2×2 里不被截断 -->
@@ -94,8 +103,8 @@
         android:id="@+id/widget_hero"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:autoSizeMaxTextSize="26sp"
-        android:autoSizeMinTextSize="13sp"
+        android:autoSizeMaxTextSize="22sp"
+        android:autoSizeMinTextSize="12sp"
         android:autoSizeStepGranularity="1sp"
         android:autoSizeTextType="uniform"
         android:ellipsize="end"
@@ -103,14 +112,18 @@
         android:maxLines="1"
         android:text="¥0.00"
         android:textColor="@color/widget_ink"
-        android:textSize="26sp"
+        android:textSize="22sp"
         android:textStyle="bold" />
 
-    <!-- 次级行：本期支出 / 结余 -->
+    <!--
+      次级行：本期支出 / 结余。
+      两组各自「标签+金额」贴着，中间的弹簧吃掉多余宽度——
+      之前把 weight 给了金额，宽度一紧它先被省略成「¥1,200.」。
+    -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="9dp"
+        android:layout_marginTop="6dp"
         android:orientation="horizontal">
 
         <TextView
@@ -119,19 +132,24 @@
             android:includeFontPadding="false"
             android:text="@string/widget_period_spent"
             android:textColor="@color/widget_muted"
-            android:textSize="10sp" />
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/widget_period_value"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text="¥0.00"
             android:textColor="@color/widget_ink"
-            android:textSize="10sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1"
+            android:orientation="horizontal" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -139,7 +157,7 @@
             android:includeFontPadding="false"
             android:text="@string/widget_balance_label"
             android:textColor="@color/widget_muted"
-            android:textSize="10sp" />
+            android:textSize="9sp" />
 
         <TextView
             android:id="@+id/widget_balance_value"
@@ -149,7 +167,7 @@
             android:maxLines="1"
             android:text="¥0.00"
             android:textColor="@color/widget_ink"
-            android:textSize="10sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -157,29 +175,35 @@
         android:id="@+id/widget_bar"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="5dp"
-        android:layout_marginTop="10dp"
+        android:layout_height="4dp"
+        android:layout_marginTop="7dp"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/widget_progress" />
 
-    <!-- 进度说明：已过 N/总 N 天 · 日均 -->
+    <!-- 进度说明：已过 N/总 N 天 · 日均（高度不够时整行隐藏，见 widget_capline） -->
     <LinearLayout
+        android:id="@+id/widget_capline"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="3dp"
         android:orientation="horizontal">
 
         <TextView
             android:id="@+id/widget_elapsed"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text="已过 0/0 天"
             android:textColor="@color/widget_muted"
-            android:textSize="9.5sp" />
+            android:textSize="8.5sp" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1"
+            android:orientation="horizontal" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -187,7 +211,7 @@
             android:includeFontPadding="false"
             android:text="@string/widget_daily_avg_label"
             android:textColor="@color/widget_muted"
-            android:textSize="9.5sp" />
+            android:textSize="8.5sp" />
 
         <TextView
             android:id="@+id/widget_daily"
@@ -197,13 +221,14 @@
             android:maxLines="1"
             android:text="¥0.00"
             android:textColor="@color/widget_ink"
-            android:textSize="9.5sp"
+            android:textSize="8.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
     <!--
       弹簧：把待还行压到底部。必须是带 weight 的 LinearLayout——
       RemoteViews 放一个裸 <View> 会抛 "Class not allowed to be inflated"。
+      高度不够时它会先被压到 0，所以上面每一项都必须自己收敛，别指望这里兜底。
     -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -219,32 +244,32 @@
         android:background="@drawable/widget_alert_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingTop="5.5dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="5.5dp">
+        android:paddingStart="7dp"
+        android:paddingTop="4.5dp"
+        android:paddingEnd="7dp"
+        android:paddingBottom="4.5dp">
 
         <TextView
             android:id="@+id/widget_alert_ic"
-            android:layout_width="12dp"
-            android:layout_height="12dp"
+            android:layout_width="11dp"
+            android:layout_height="11dp"
             android:background="@drawable/widget_alert_ic_bg"
             android:gravity="center"
             android:includeFontPadding="false"
             android:text="!"
             android:textColor="@color/widget_on_blue"
-            android:textSize="8sp"
+            android:textSize="7sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:layout_weight="1"
             android:includeFontPadding="false"
             android:text="@string/widget_debt_label"
             android:textColor="@color/widget_alert_text"
-            android:textSize="10sp"
+            android:textSize="9.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -255,7 +280,7 @@
             android:maxLines="1"
             android:text="¥0.00"
             android:textColor="@color/widget_alert_text"
-            android:textSize="10sp"
+            android:textSize="9.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

@@ -49,9 +49,20 @@ class DailyWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         appWidgetIds.forEach { id ->
-            runCatching { appWidgetManager.updateAppWidget(id, render(context)) }
+            runCatching { appWidgetManager.updateAppWidget(id, render(context, compactFor(appWidgetManager, id))) }
         }
         scheduleDaily(context)
+    }
+
+    /** 用户拉大/拉小之后立刻按新尺寸重画（否则要等下一次刷新才改版式）。 */
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: android.os.Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        runCatching { appWidgetManager.updateAppWidget(appWidgetId, render(context, compactFor(appWidgetManager, appWidgetId))) }
     }
 
     override fun onEnabled(context: Context) {
@@ -73,6 +84,25 @@ class DailyWidgetProvider : AppWidgetProvider() {
         /** 自调度用的闹钟 requestCode。 */
         private const val TICK_REQUEST = 7100
 
+        /**
+         * 「矮版」的高度门槛（dp）。
+         *
+         * 2×2 在不同桌面能差出 40dp：样机按 200dp 画，实际常见 150~170dp。
+         * 低于这个值就把「已过 N 天 · 日均」那一行收起来——
+         * 宁可少一项，也不能把待还那行顶出卡片（v0.16 在小米 4×7 上就是这样缺一块的）。
+         */
+        private const val COMPACT_MAX_HEIGHT_DP = 172
+
+        /** 读这个组件当前的实际可用高度，决定要不要走矮版。 */
+        private fun compactFor(manager: AppWidgetManager, id: Int): Boolean {
+            val h = runCatching {
+                manager.getAppWidgetOptions(id)
+                    .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            }.getOrDefault(0)
+            // 0 = 宿主没给（少数桌面），按正常版走；只有明确偏矮才收
+            return h in 1 until COMPACT_MAX_HEIGHT_DP
+        }
+
         /** 账本变动后由 App 主动推一次；不用等系统的 onUpdate 周期。 */
         fun refreshAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
@@ -81,7 +111,9 @@ class DailyWidgetProvider : AppWidgetProvider() {
             }.getOrDefault(IntArray(0))
             if (ids.isEmpty()) return
             ids.forEach { id ->
-                runCatching { manager.updateAppWidget(id, render(context)) }
+                runCatching {
+                    manager.updateAppWidget(id, render(context, compactFor(manager, id)))
+                }
             }
         }
 
@@ -145,14 +177,20 @@ class DailyWidgetProvider : AppWidgetProvider() {
             }.getOrNull()
         }
 
-        /** 渲染一屏（2×2）。 */
-        internal fun render(context: Context): RemoteViews {
+        /**
+         * 渲染一屏（2×2）。
+         *
+         * @param compact true = 桌面给的高度偏矮，收起「已过 N 天 · 日均」那一行，
+         *                保证主数字、进度条和待还行都完整露出来
+         */
+        internal fun render(context: Context, compact: Boolean = false): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_daily)
             val app = context.applicationContext
-            val pkg = app.packageName
 
             views.setOnClickPendingIntent(R.id.widget_root, openApp(app))
             views.setOnClickPendingIntent(R.id.widget_plus, openAdd(app))
+            // 矮版：少一行说明，别把待还那行顶出去
+            views.setViewVisibility(R.id.widget_capline, if (compact) View.GONE else View.VISIBLE)
 
             views.setTextViewText(R.id.widget_date, dateLabel(Dates.today()))
 

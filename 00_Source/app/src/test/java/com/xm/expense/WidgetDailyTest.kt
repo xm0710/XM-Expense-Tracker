@@ -60,6 +60,26 @@ class WidgetDailyTest {
     }
 
     @Test
+    fun `矮版收起说明行但保留主数字与待还行`() {
+        // 小米 4×7 这类桌面 2×2 只有约 150dp 高：v0.16 按样机 1:1 落，待还那行被顶出卡片。
+        // 矮版把「已过 N 天 · 日均」收起，主数字/进度条/待还都必须在。
+        val ctx = context()
+        val compact: View = DailyWidgetProvider.render(ctx, compact = true).apply(ctx, null)
+        val capline = compact.findViewById<View>(R.id.widget_capline)
+        assertNotNull(capline)
+        assertTrue("矮版必须收起说明行", capline.visibility == View.GONE)
+        assertNotNull("矮版也要有主数字", compact.findViewById<TextView>(R.id.widget_hero))
+        assertNotNull("矮版也要有进度条", compact.findViewById<ProgressBar>(R.id.widget_bar))
+        assertNotNull("矮版也要有待还行", compact.findViewById<View>(R.id.widget_alert))
+
+        val full: View = DailyWidgetProvider.render(ctx, compact = false).apply(ctx, null)
+        assertTrue(
+            "正常版要显示说明行",
+            full.findViewById<View>(R.id.widget_capline).visibility == View.VISIBLE
+        )
+    }
+
+    @Test
     fun `渲染结果不能残留旧的五行文案`() {
         // v0.13.1 及以前是 4×2、五段信息；2×2 里风险改由颜色表达，
         // 这条守住「别再往 2×2 里塞回一整行风险文案」。
