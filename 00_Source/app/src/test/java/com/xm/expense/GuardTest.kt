@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 20", db.contains("const val DB_VERSION = 20"))
+        assertTrue("版本号必须是 21", db.contains("const val DB_VERSION = 21"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -552,6 +552,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 20 分支，老用户升上来收不到 v0.25 的提升通知修正",
             db.contains("if (oldVersion < 20) addV20(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 21 分支，老用户升上来收不到 v0.26 的前台服务公告",
+            db.contains("if (oldVersion < 21) addV21(db)")
         )
     }
 
@@ -812,8 +816,34 @@ class GuardTest {
             provider.contains("\"setRequestPromotedOngoing\"")
         )
         assertTrue(
-            "重建出的通知必须真的拿去 notify（否则提升申请白打）",
-            provider.contains("nm.notify(id, out)")
+            "重建出的通知必须真的拿去投递（否则提升申请白打）",
+            provider.contains("IslandPostService.post(app, id, out)") ||
+                provider.contains("nm.notify(id, out)")
+        )
+        assertTrue(
+            "必须优先走 specialUse 前台服务（参考 App 就是从常驻服务里 startForeground 的）",
+            provider.contains("IslandPostService.post(app, id, out)")
+        )
+        assertTrue(
+            "服务起不来时必须退回普通 notify，提醒不许丢",
+            provider.contains("if (!IslandPostService.post(app, id, out)) nm.notify(id, out)")
+        )
+        val service = src("util/island/IslandPostService.kt")
+        assertTrue("代发服务必须 startForeground", service.contains("startForeground(id, n"))
+        assertTrue("摘服务时必须保留通知", service.contains("STOP_FOREGROUND_DETACH"))
+        assertTrue(
+            "前台服务必须挂满整张卡的寿命，1 秒就摘会掉回普通通知",
+            service.contains("DETACH_DELAY_MS = PromotedIsland.HOLD_MS")
+        )
+        val manifest = File(moduleRoot, "src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            "清单必须声明 specialUse 前台服务",
+            manifest.contains("IslandPostService") &&
+                manifest.contains("foregroundServiceType=\"specialUse\"")
+        )
+        assertTrue(
+            "清单必须有 specialUse 权限",
+            manifest.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
         )
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             assertTrue("$file 必须走统一 Builder 入口", src(file).contains("PromotedIsland.newBuilder("))

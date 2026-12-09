@@ -744,6 +744,10 @@ class AppState(context: Context) {
     fun islandGateNote(): String =
         com.xm.expense.util.island.PromotedIsland.gateNote()
 
+    /** 最近一次提升通知申请的结果。 */
+    fun islandPromoteNote(): String =
+        com.xm.expense.util.island.PromotedIsland.promoteNote()
+
     fun reminderLabel(): String =
         com.xm.expense.domain.ReminderPlan.label(remindHour, remindMinute)
 

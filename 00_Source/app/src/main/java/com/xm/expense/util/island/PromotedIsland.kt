@@ -281,7 +281,10 @@ object PromotedIsland {
         val blocked = XmsfGate.block()
         try {
             if (blocked) android.os.SystemClock.sleep(XmsfGate.SETTLE_MS)
-            nm.notify(id, out)
+            // v0.26.0：优先用 specialUse 前台服务发（参考 App 就是从
+            // ResidentIslandNotificationService 里 startForeground 的）。
+            // 服务起不来就退回普通 notify，提醒不许丢。
+            if (!IslandPostService.post(app, id, out)) nm.notify(id, out)
         } finally {
             if (blocked) main.postDelayed({ runCatching { XmsfGate.restore() } }, XmsfGate.RESTORE_DELAY_MS)
         }
@@ -310,6 +313,14 @@ object PromotedIsland {
     /** 掐网闸门的一句话状态，给设置页「岛自检」回话用。 */
     fun gateNote(): String = XmsfGate.describe()
 
+    /** 最近一次提升通知申请的结果，给设置页「岛自检」回话用。 */
+    fun promoteNote(): String = lastPromote
+
+    /** 最近一次提升通知申请的结果，自检时摊开给人看（null = 还没跑过）。 */
+    @Volatile
+    var lastPromote: String = "还没发过卡"
+        private set
+
     /**
      * 造通知的统一入口。
      *
@@ -332,16 +343,30 @@ object PromotedIsland {
      * 上不了岛也不能让通知发不出去。
      *
      * 返回值可能是**另一个对象**（recoverBuilder 重新 build 出来的），调用方必须拿它去 notify。
+     *
+     * v0.26.0：`setRequestPromotedOngoing` 在 android-35/36 的平台 jar 里都**没有**，
+     * 直接写编译就报 Unresolved reference（实测两次）。它属 API 37，只能走反射。
      */
-    private fun promoteOngoing(context: Context, n: Notification): Notification = runCatching {
-        val builder = Notification.Builder.recoverBuilder(context, n)
-        val method = builder.javaClass.getMethod(
-            "setRequestPromotedOngoing",
-            Boolean::class.javaPrimitiveType
+    private fun promoteOngoing(context: Context, n: Notification): Notification {
+        val rebuilt = runCatching {
+            val builder = Notification.Builder.recoverBuilder(context, n)
+            builder.javaClass
+                .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                .invoke(builder, true)
+            builder.build()
+        }
+        return rebuilt.fold(
+            onSuccess = { out ->
+                lastPromote = "已申请提升（SDK ${Build.VERSION.SDK_INT}，目标 " +
+                    "${context.applicationInfo.targetSdkVersion}）"
+                out
+            },
+            onFailure = { e ->
+                lastPromote = "没申请上：${e.javaClass.simpleName} ${e.message ?: ""}".trim()
+                n
+            }
         )
-        method.invoke(builder, true)
-        builder.build()
-    }.getOrNull() ?: n
+    }
 
     /**
      * 自检：用与生产完全相同的路径发一张样本卡。

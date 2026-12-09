@@ -9,6 +9,7 @@
     <!-- 后台下载保活：前台服务（Android 14+ 需声明具体类型） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 应用内更新：拉起系统包安装器需要声明；实际安装仍由用户在系统确认框里点「安装」 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 每日核对提醒：手机重启后要能把闹钟重新排上，否则提醒只活到第一次重启 -->
@@ -68,6 +69,20 @@
             android:name=".util.UpdateDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+          岛卡代发服务：照参考 App 的路子，用 specialUse 前台服务把岛卡发出去。
+          普通 notify 哪怕带 FLAG_ONGOING_EVENT，系统也可能当静态通知处理；
+          前台服务的通知才是系统认定的「正在进行」。
+        -->
+        <service
+            android:name=".util.island.IslandPostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="user_started_island_notification" />
+        </service>
 
         <!--
           每日核对提醒：闹钟只发给自己的接收器，不导出。

@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 20
+        const val DB_VERSION = 21
     }
 
     /**
@@ -195,6 +195,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 18) addV18(db)
         if (oldVersion < 19) addV19(db)
         if (oldVersion < 20) addV20(db)
+        if (oldVersion < 21) addV21(db)
     }
 
     /**
@@ -247,6 +248,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v20：纯公告版本（v0.25 换成 recoverBuilder 真打提升申请），无结构变更。 */
     private fun addV20(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v21：纯公告版本（v0.26 前台服务代发岛卡），无结构变更。 */
+    private fun addV21(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -742,6 +748,51 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.26', -20, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.26-announce",
+                "v0.26 更新公告",
+                """
+                # v0.26 更新公告
+                > 更新日期：2026-12-09
+
+                ## 权限都开了还不行，那就不是权限问题
+                你把通知权限全打开了还是紫底黑块，说明「提升通知」这条路要么没走通、要么不是它。
+
+                回头看参考 App 的清单，有个结构上的差别我一直没学：
+                它的岛卡是从 `ResidentIslandNotificationService` 这个
+                **specialUse 前台服务**里 `startForeground` 发出去的，
+                还专门声明了 `android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE =
+                user_started_resident_island_notification`。
+
+                我们是普通 `notify`，只挂了个 `FLAG_ONGOING_EVENT`。对系统来说，
+                那是「一条常驻通知」，不是「正在进行的一件事」。
+
+                ## 这一版补上这一层
+                - 新增 `IslandPostService`（`foregroundServiceType="specialUse"`）
+                - 投递顺序：提升申请 → 断网（若已授权 Shizuku）→ **前台服务 startForeground** →
+                  1.2 秒后 `stopForeground(DETACH)` 摘服务、留通知 → 20 秒后统一收卡
+                - 服务起不来就退回普通 `notify`，提醒绝不丢
+                - 「岛自检」的回话里现在会带**提升申请结果**和设备 SDK / targetSdk
+
+                ## 你想要的信息
+                点一次「岛自检」，把弹出的那句话发我。里面会写：
+                - `提升申请——已申请提升（SDK xx，目标 xx）` 还是 `没申请上：xxx`
+                - 掐网闸门状态
+
+                这两句能直接告诉我下一步该修哪儿，不用再猜。
+
+                ## 数据
+                无结构变更（DB_VERSION 21 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents
