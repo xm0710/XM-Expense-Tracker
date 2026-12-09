@@ -37,11 +37,22 @@ class IslandIconTest {
     private fun decorated(): Notification {
         val ctx = context()
         val n: Notification = NotificationCompat.Builder(ctx, "test_channel")
-            .setSmallIcon(R.drawable.ic_notify)
+            .setSmallIcon(PromotedIsland.notifyIcon(ctx))
             .setContentTitle("支出 ¥25.00")
             .setContentText("微信 · 待确认")
             .build()
         return PromotedIsland.decorate(ctx, n, "支出 ¥25.00", "微信 · 待确认", "¥25.00")
+    }
+
+    @Test
+    fun `通知小图标必须是应用图标位图`() {
+        // 用户原话「我要的是 app 的图标」。
+        // 位图 Icon 系统照原样画；资源 Icon 会被当剪影，左区就退成染色圆里的三条白杠。
+        val n = PromotedIsland.sampleNotification(context())
+        val small = n.smallIcon
+        assertNotNull("通知必须带小图标", small)
+        assertEquals("小图标必须是位图 Icon，不能是剪影资源", Icon.TYPE_BITMAP, small.type)
+        assertNotNull("小图标位图必须能解码出来", small.loadDrawable(context()))
     }
 
     private fun slot(pics: android.os.Bundle, name: String): Icon {

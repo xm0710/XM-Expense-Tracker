@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 16", db.contains("const val DB_VERSION = 16"))
+        assertTrue("版本号必须是 17", db.contains("const val DB_VERSION = 17"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -536,6 +536,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 16 分支，老用户升上来收不到 v0.21 的「去大图 + 点击跳转」公告",
             db.contains("if (oldVersion < 16) addV16(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 17 分支，老用户升上来收不到 v0.22 的小图标公告",
+            db.contains("if (oldVersion < 17) addV17(db)")
         )
     }
 
@@ -683,8 +687,9 @@ class GuardTest {
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             val body = src(file)
             assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
-            // 小图标必须是单色 24dp 矢量：拿 108dp 彩色启动图当小图标，状态栏会渲染成一块色
-            assertTrue("$file 通知小图标必须统一用 ic_notify", body.contains("setSmallIcon(R.drawable.ic_notify)"))
+            // 小图标必须是**应用图标位图**本身：v0.22.0 之前给的是单色剪影 ic_notify，
+            // 系统按剪影画，左区就成了染色圆里的三条白杠——用户的原话是「我要的是 app 的图标」
+            assertTrue("$file 通知小图标必须是应用图标位图", body.contains("setSmallIcon(PromotedIsland.notifyIcon("))
             assertFalse("$file 不许借媒体样式换岛皮肤（皮肤该由岛协议决定）", body.contains("MediaStyle"))
             assertFalse("$file 不许自己 setOngoing（收回由投递口统一计时）", body.contains("setOngoing("))
             assertFalse(
@@ -692,9 +697,10 @@ class GuardTest {
                 body.contains("notification.superx") || body.contains("miui.focus") || body.contains("island_data")
             )
         }
-        val icon = File(moduleRoot, "src/main/res/drawable/ic_notify.xml").readText()
-        assertTrue("通知小图标必须是矢量", icon.contains("<vector"))
-        assertTrue("通知小图标必须是 24dp", icon.contains("android:width=\"24dp\""))
+        assertFalse(
+            "单色剪影资源 ic_notify 已随 v0.22.0 删除（小图标直接用应用图标位图），不许复活",
+            File(moduleRoot, "src/main/res/drawable/ic_notify.xml").exists()
+        )
     }
 
     @Test
@@ -754,20 +760,23 @@ class GuardTest {
     }
 
     @Test
-    fun `状态栏小图标必须与桌面图标同形`() {
-        // 状态栏那颗 24dp 单色小图仍然要跟桌面图标同形：
-        // 它跟岛左区不是一回事（岛左区现在是位图图标本身），但两个字标该长得一样。
-        val notifyIcon = File(moduleRoot, "src/main/res/drawable/ic_notify.xml").readText()
-        listOf("M4.89,6.67h14.22v2.66h-14.22z", "M4.89,10.67h14.22v2.66h-14.22z", "M4.89,14.67h8.89v2.66h-8.89z")
-            .forEach { assertTrue("小图标缺同形横条 $it", notifyIcon.contains(it)) }
-        val fills = Regex("android:fillColor=\"(#[0-9A-Fa-f]{6,8})\"").findAll(notifyIcon)
-            .map { it.groupValues[1].uppercase() }.toSet()
-        assertEquals("状态栏剪影只能有一种填充色", setOf("#FFFFFF"), fills)
-
+    fun `通知小图标必须是应用图标位图而不是剪影资源`() {
+        // v0.22.0：用户明确「我要的是 app 的图标」。
+        // 之前给单色剪影 ic_notify，系统按剪影画 → 左区成了染色圆里的三条白杠。
         val launcher = File(moduleRoot, "src/main/res/drawable/ic_launcher.xml").readText()
         listOf("M22,30h64v12h-64z", "M22,48h64v12h-64z", "M22,66h40v12h-40z").forEach {
             assertTrue("桌面图标缺 $it", launcher.contains(it))
         }
+
+        val provider = src("util/island/PromotedIsland.kt")
+        assertTrue(
+            "投递层必须把应用图标做成位图 Icon（Icon.createWithBitmap）",
+            provider.contains("Icon.createWithBitmap(")
+        )
+        val sample = provider.substring(provider.indexOf("internal fun sampleNotification("))
+            .substringBefore("/**")
+        assertTrue("自检卡小图标必须走应用图标位图", sample.contains("setSmallIcon(notifyIcon("))
+        assertFalse("单色剪影资源 ic_notify 已删除，不许复活", File(moduleRoot, "src/main/res/drawable/ic_notify.xml").exists())
         assertFalse(
             "单色剪影资源已随 v0.19 的位图方案删除，不许复活",
             File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml").exists()

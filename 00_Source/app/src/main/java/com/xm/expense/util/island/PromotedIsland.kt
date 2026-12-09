@@ -16,6 +16,7 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.xm.expense.R
 import com.xm.expense.util.TransactionNotify
 import org.json.JSONObject
@@ -310,13 +311,13 @@ object PromotedIsland {
      * 自检那张卡用到的通知本体。
      *
      * 单独抽出来是为了能测：卡上要能点开 App（`setContentIntent`），
-     * 也**不许**再挂大图——用户要的是「左边一个应用图标，右边空着」。
+     * 也**不许**再挂大图；小图标就是应用图标本身的位图（用户要的「app 的图标」）。
      */
     internal fun sampleNotification(context: Context): Notification {
         val title = "支出 ¥25.00"
         val text = "微信 · 待确认"
         return NotificationCompat.Builder(context, TransactionNotify.CHANNEL)
-            .setSmallIcon(R.drawable.ic_notify)
+            .setSmallIcon(notifyIcon(context))
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -426,16 +427,28 @@ object PromotedIsland {
         }.toString()
 
     /**
-     * 岛内/左区统一用的图标：应用图标**位图**（`Icon.createWithBitmap`）。
+     * 岛内/左区/通知小图标统一用的图标：应用图标**位图**（`Icon.createWithBitmap`）。
      *
      * 为什么必须是位图：参考 App 全链路只给位图 Icon，能出「左边一块应用图标」的卡；
-     * 我们之前给资源 Icon，系统把它当剪影、回退成「染色圆」。
+     * 我们之前给资源 Icon（`ic_notify` 那三条白杠），系统把它当剪影、回退成「染色圆」，
+     * 用户看到的就是「没有 app 的图标」。v0.22.0 起 `setSmallIcon` 也走这里。
      * 取不到应用图标时退回资源 Icon——宁可形状不对，也别让整条通知缺图标。
      */
     fun icon(context: Context): Icon =
         appIconBitmap(context, ICON_MAX_PX)
             ?.let { Icon.createWithBitmap(it) }
             ?: Icon.createWithResource(context, R.drawable.ic_launcher)
+
+    /**
+     * 通知小图标用的同款应用图标位图。
+     *
+     * `NotificationCompat.Builder.setSmallIcon` 只吃 [IconCompat]，不吃 `android.graphics.drawable.Icon`，
+     * 所以这里另开一个入口；两者取的是同一张位图，岛里和通知栏上是同一颗图标。
+     */
+    fun notifyIcon(context: Context): IconCompat =
+        appIconBitmap(context, ICON_MAX_PX)
+            ?.let { IconCompat.createWithBitmap(it) }
+            ?: IconCompat.createWithResource(context, R.drawable.ic_launcher)
 
     /**
      * 把应用图标光栅化成位图，长边不超过 [maxPx]。

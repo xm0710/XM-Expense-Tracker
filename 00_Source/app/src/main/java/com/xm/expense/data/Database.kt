@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 16
+        const val DB_VERSION = 17
     }
 
     /**
@@ -191,6 +191,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 14) addV14(db)
         if (oldVersion < 15) addV15(db)
         if (oldVersion < 16) addV16(db)
+        if (oldVersion < 17) addV17(db)
     }
 
     /**
@@ -223,6 +224,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v16：纯公告版本（v0.21 去掉右侧大图 + 点击跳转），无结构变更。 */
     private fun addV16(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v17：纯公告版本（v0.22 小图标换成 app 图标本身），无结构变更。 */
+    private fun addV17(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -718,6 +724,41 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.22', -16, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.22-announce",
+                "v0.22 更新公告",
+                """
+                # v0.22 更新公告
+                > 更新日期：2026-12-09
+
+                ## 你要的是 app 的图标，这一版给的就是它
+                以前卡片左边那个「淡紫圆 + 三条白杠」，不是系统没认出应用图标，是**我们自己给错了图**：
+                通知小图标一直用的是单色剪影（那三条白杠），系统按剪影处理，就永远画不出彩色图标。
+
+                现在三类通知和岛自检卡的小图标都换成**应用图标本身的位图**
+                （`Icon.createWithBitmap`，96px，与岛里六个槽位同一张）。参考 App 就是这么干的。
+
+                ## 已知代价
+                - 状态栏那颗小图也会变成应用图标本身。系统给通知小图标套的是「单色遮罩」规则，
+                  所以状态栏上可能显示成一块实心方块，不如原来那三条杠清爽。
+                  这是「要彩色 app 图标」的必然代价——两者共用同一份小图标。
+                - 岛卡片右侧仍然空着（v0.21 起就不挂大图了）。
+
+                ## 验收
+                设置 → 通知提醒 → 点「岛自检」：卡片左边应该是**深底 + 三条彩条**那块桌面图标，不是白杠。
+
+                ## 数据
+                无结构变更（DB_VERSION 17 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents
