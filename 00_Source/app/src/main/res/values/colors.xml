@@ -21,7 +21,4 @@
     <!-- 记一笔蓝 -->
     <color name="widget_blue">#3D5AF1</color>
     <color name="widget_on_blue">#FFFFFF</color>
-
-    <!-- 岛卡片左侧那个圆形小图的底色（v0.16.6）：取图标墨色，白横条压在上面 = 桌面图标的观感 -->
-    <color name="island_chip">#1C1B19</color>
 </resources>

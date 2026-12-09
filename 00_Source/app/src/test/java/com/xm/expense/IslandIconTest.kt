@@ -2,12 +2,15 @@ package com.xm.expense
 
 import android.app.Notification
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Icon
 import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import com.xm.expense.util.island.PromotedIsland
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -15,15 +18,14 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 岛内图标的槽位分配测试。
+ * 岛内图标的形态测试。
  *
  * 为什么值得测：`miui.focus.pics` 里六个槽位是**按名字被 JSON 引用**的，
- * 塞错图不会编译报错、也不会崩，只会在真机上表现成「缩小态显示成默认图」——
- * v0.16.3 及以前就是这样：六个槽位全塞彩色桌标位图，胶囊认不了，退回系统默认图。
+ * 塞错图不会编译报错、也不会崩，只会在真机上表现成「左区是个染色圆」——
+ * v0.16.3~v0.18 一直是这样：给的是资源 Icon，系统按剪影处理，退回默认形态。
  *
- * 约定：胶囊（small_icon）+ 展开态（big_icon）+ 通知大图（expand_icon）+ 背景（global_dark）
- * 都是**原色资源图标**（桌面那张）；状态栏 ticker 与 AOD（global_light）是**单色剪影资源**。
- * 关键约束是「必须是资源 Icon」——位图 Icon 会被岛静默丢掉。
+ * v0.19.0 的约定（反汇编参考 App 得来）：六个槽位、左区图标、基准图标
+ * **全是同一张应用图标位图**，长边不超过 96px；通知大图是 Bitmap 而不是 Icon。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -38,6 +40,7 @@ class IslandIconTest {
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle("支出 ¥25.00")
             .setContentText("微信 · 待确认")
+            .setLargeIcon(PromotedIsland.largeIcon(ctx))
             .build()
         return PromotedIsland.decorate(ctx, n, "支出 ¥25.00", "微信 · 待确认", "¥25.00")
     }
@@ -48,31 +51,71 @@ class IslandIconTest {
         return icon!!
     }
 
+    /** `Icon.getBitmap()` 是系统隐藏方法，测试里改走 loadDrawable（位图 Icon 会包成 BitmapDrawable）。 */
+    private fun bitmapOf(icon: Icon): Bitmap? =
+        (icon.loadDrawable(context()) as? BitmapDrawable)?.bitmap
+
     @Test
-    fun `胶囊拿原色图标，状态栏与 AOD 拿单色剪影`() {
+    fun `六个图片槽位必须是同一张应用图标位图`() {
         val pics = decorated().extras.getBundle(PromotedIsland.EXTRA_PICS)
         assertNotNull("必须挂上图片槽位", pics)
 
-        val pill = slot(pics!!, "small_icon")
-        assertEquals("胶囊必须是资源 Icon（位图会被系统丢掉）", Icon.TYPE_RESOURCE, pill.type)
-        assertEquals("胶囊必须指向桌面原图标 ic_launcher", R.drawable.ic_launcher, pill.resId)
+        val names = listOf("ticker", "big_icon", "small_icon", "expand_icon", "global_light", "global_dark")
+        val icons = names.map { slot(pics!!, it) }
 
-        for (name in listOf("ticker", "global_light")) {
-            val icon = slot(pics, name)
-            assertEquals("$name 必须是资源 Icon", Icon.TYPE_RESOURCE, icon.type)
-            assertEquals("$name 必须指向单色剪影 ic_island_mono", R.drawable.ic_island_mono, icon.resId)
+        icons.forEachIndexed { i, icon ->
+            assertEquals(
+                "${names[i]} 必须是位图 Icon：资源 Icon 会被系统当剪影，左区就退成染色圆",
+                Icon.TYPE_BITMAP,
+                icon.type
+            )
+            assertNotNull("${names[i]} 必须能取到位图", bitmapOf(icon))
         }
+
+        val bitmaps: List<Bitmap?> = icons.map { bitmapOf(it) }
+        names.forEachIndexed { i, name ->
+            assertTrue("$name 必须与其他槽位共用同一张位图", bitmaps[i] === bitmaps[0])
+        }
+
+        val bmp = bitmaps.first()!!
+        val side = maxOf(bmp.width, bmp.height)
+        assertTrue("位图不能是空图", side > 0)
+        assertTrue("位图长边必须 ≤ ${PromotedIsland.ICON_MAX_PX}px（实际 $side）", side <= PromotedIsland.ICON_MAX_PX)
     }
 
     @Test
-    fun `展开态三个槽位必须是原色图标`() {
-        val pics = decorated().extras.getBundle(PromotedIsland.EXTRA_PICS)
-        assertNotNull("必须挂上图片槽位", pics)
-        for (name in listOf("big_icon", "expand_icon", "global_dark")) {
-            val icon = slot(pics!!, name)
-            assertEquals("$name 必须是资源 Icon", Icon.TYPE_RESOURCE, icon.type)
-            assertEquals("$name 必须指向桌面原图标", R.drawable.ic_launcher, icon.resId)
-        }
+    fun `左区图标与基准图标也必须是同一张位图`() {
+        val n = decorated()
+        val islandData = n.extras.getBundle(PromotedIsland.KEY_ISLAND_DATA)
+        assertNotNull("必须挂上 island_data", islandData)
+
+        val left = islandData!!
+            .getBundle(PromotedIsland.KEY_LEFT_INFO)
+            ?.getParcelable(PromotedIsland.KEY_LEFT_ICON, Icon::class.java)
+        assertNotNull("左区必须有图标（左区不显示图标的真因就在这个值的类型上）", left)
+        assertEquals("左区图标必须是位图 Icon", Icon.TYPE_BITMAP, left!!.type)
+
+        val base = islandData
+            .getBundle(PromotedIsland.KEY_BASE_INFOS)
+            ?.getParcelable(PromotedIsland.KEY_BASE_ICON, Icon::class.java)
+        assertNotNull("基准区必须有图标", base)
+        assertEquals("基准区图标必须是位图 Icon", Icon.TYPE_BITMAP, base!!.type)
+
+        val pics = n.extras.getBundle(PromotedIsland.EXTRA_PICS)!!
+        assertTrue(
+            "左区图标必须与图片槽位同一张位图（参考 App 就是这么给的）",
+            bitmapOf(left) === bitmapOf(slot(pics, "small_icon"))
+        )
+    }
+
+    @Test
+    fun `通知大图必须是位图且比岛内那张大`() {
+        // 岛卡片右侧那块图来自 setLargeIcon；参考 App 给的是 Bitmap，不是 Icon。
+        val bmp = PromotedIsland.largeIcon(context())
+        assertNotNull("必须能拿到通知大图", bmp)
+        val side = maxOf(bmp!!.width, bmp.height)
+        assertTrue("大图长边必须大于岛内图标（否则下拉通知栏会发虚）", side > PromotedIsland.ICON_MAX_PX)
+        assertTrue("大图边长上限 192px（实际 $side）", side <= 192)
     }
 
     @Test

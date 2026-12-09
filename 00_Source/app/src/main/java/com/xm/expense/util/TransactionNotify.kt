@@ -129,9 +129,8 @@ object TransactionNotify {
 
             val n = NotificationCompat.Builder(app, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notify)
-                // 岛卡片左侧那个圆底由系统画，颜色取通知的 color（默认淡紫，与本应用无关）
-                .setColor(PromotedIsland.iconChipColor(app))
-                // 通知栏与岛展开态显示 App 原图标（缩小态胶囊另走单色剪影，见 PromotedIsland）
+                // 通知栏大图给应用图标位图（v0.19.0 起是 Bitmap 而不是 Icon，与参考 App 一致）。
+                // 不再 setColor：岛左区那块是位图图标本身，不是系统染色圆，没有可染的底。
                 .setLargeIcon(PromotedIsland.largeIcon(app))
                 .setContentTitle(title)
                 .setContentText(body)

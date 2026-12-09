@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 13", db.contains("const val DB_VERSION = 13"))
+        assertTrue("版本号必须是 14", db.contains("const val DB_VERSION = 14"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -524,6 +524,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 13 分支，老用户升上来收不到 v0.18 的岛排版公告",
             db.contains("if (oldVersion < 13) addV13(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 14 分支，老用户升上来收不到 v0.19 的岛图标公告",
+            db.contains("if (oldVersion < 14) addV14(db)")
         )
     }
 
@@ -686,58 +690,46 @@ class GuardTest {
     }
 
     @Test
-    fun `岛内图标必须是资源 Icon 且胶囊给原色`() {
-        // v0.16.4 真机：缩小态胶囊出来的是三条白杠。两件事同时定了下来：
-        // 1) 胶囊是**原样渲染**给它的图，不强制染色——想要「原本的图标」就得给彩色原图；
-        // 2) 它只认**资源 Icon**，`Icon.createWithBitmap` 的位图会被静默丢掉、
-        //    退回系统默认图（v0.16.3 及以前岛上不是自家图标，根因就在这里）。
-        // 所以：胶囊/展开卡/通知大图 → 原色资源；ticker/AOD → 单色剪影资源。
+    fun `岛内图标必须是应用图标位图`() {
+        // v0.19.0 的结论（反汇编参考 App 得到，纠正 v0.16.5 的错误）：
+        // 参考 App 六个 `miui.focus.pics` 槽位 + 左区图标 + 基准图标，全是同一张
+        // `Icon.createWithBitmap` 的应用图标位图，长边压到 96px；一个资源 Icon 都没给。
+        // 我们之前给资源 Icon（`Icon.createWithResource`），系统当剪影处理，
+        // 左区就退成「小图标染色 + 圆底」——用户从 v0.16.3 追到 v0.18 的那个圆。
         val provider = src("util/island/PromotedIsland.kt")
-        assertTrue("胶囊槽位必须给原色图", provider.contains("putParcelable(SLOT_SMALL_ICON, color)"))
-        assertTrue("状态栏与 AOD 必须给单色剪影", provider.contains("putParcelable(SLOT_TICKER, mono)"))
-        assertTrue("AOD 槽位也必须单色", provider.contains("putParcelable(SLOT_GLOBAL_LIGHT, mono)"))
-        assertTrue("原色图必须指向 ic_launcher 资源", provider.contains("Icon.createWithResource(context, R.drawable.ic_launcher)"))
-        assertTrue("单色图必须走资源 Icon", provider.contains("R.drawable.ic_island_mono"))
-        val codeOnly = provider.lines()
-            .filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("//") || it.trimStart().startsWith("/*") }
-            .joinToString("\n")
-        assertFalse(
-            "岛投递层不许再出现位图 Icon（胶囊读不了，会退回默认图）",
-            codeOnly.contains("Icon.createWithBitmap")
+        assertTrue(
+            "岛内图标必须走 Icon.createWithBitmap（资源 Icon 会被当剪影）",
+            provider.contains("Icon.createWithBitmap(it)")
         )
-        assertTrue("通知大图要能拿到原图标", provider.contains("fun largeIcon("))
+        assertTrue("位图必须来自应用图标", provider.contains("getApplicationIcon"))
+        assertTrue("位图长边上限必须是 96px", provider.contains("ICON_MAX_PX = 96"))
 
-        val mono = File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml")
-        assertTrue("必须存在单色剪影资源", mono.exists())
-        val text = mono.readText()
-        val fills = Regex("android:fillColor=\"(#[0-9A-Fa-f]{6,8})\"").findAll(text)
-            .map { it.groupValues[1].uppercase() }.toSet()
-        assertEquals("单色剪影只能有一种填充色", setOf("#FFFFFF"), fills)
-        assertFalse("单色剪影不许带底色方块（状态栏本身就窄）", text.contains("M0,0h108v108"))
+        // 六个槽位必须是同一个 icon 变量：分槽给不同图是 v0.16 那套错误分工
+        listOf(
+            "putParcelable(SLOT_TICKER, icon)",
+            "putParcelable(SLOT_BIG_ICON, icon)",
+            "putParcelable(SLOT_SMALL_ICON, icon)",
+            "putParcelable(SLOT_EXPAND_ICON, icon)",
+            "putParcelable(SLOT_GLOBAL_LIGHT, icon)",
+            "putParcelable(SLOT_GLOBAL_DARK, icon)"
+        ).forEach { assertTrue("缺槽位赋值：$it", provider.contains(it)) }
+        assertFalse("不许再出现单色剪影那套分工", provider.contains("monoIcon"))
 
-        // 形状必须和桌面图标一致：三条横条、前两条等长、第三条短
-        val launcher = File(moduleRoot, "src/main/res/drawable/ic_launcher.xml").readText()
-        listOf("M22,30h64v12h-64z", "M22,48h64v12h-64z", "M22,66h40v12h-40z").forEach { bar ->
-            assertTrue("单色剪影缺横条 $bar", text.contains(bar))
-            assertTrue("桌面图标缺横条 $bar（形状必须同源）", launcher.contains(bar))
-        }
-
-        // 三类通知的通知栏大图也要是原图标
+        // 三类通知：大图必须是 Bitmap（参考 App 那块右侧图就是从这来的）
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
-            assertTrue("$file 通知大图必须是 App 原图标", src(file).contains("setLargeIcon(PromotedIsland.largeIcon("))
-            assertTrue(
-                "$file 必须给通知设 color：岛卡片那个圆底是系统按 color 画的（默认淡紫，与本应用无关）",
-                src(file).contains("setColor(PromotedIsland.iconChipColor(")
+            val body = src(file)
+            assertTrue("$file 通知大图必须是 App 原图标", body.contains("setLargeIcon(PromotedIsland.largeIcon("))
+            assertFalse(
+                "$file 不许给通知设 color：那个圆底是系统给资源 Icon 画的，位图图标没有可染的底",
+                body.contains("setColor(")
             )
         }
     }
 
     @Test
-    fun `岛卡片圆底的图标必须与桌面图标同形`() {
-        // v0.16.6 真机：岛卡片左侧那个圆是**系统画的**——它拿通知小图标（ic_notify）当剪影，
-        // 再垫一层圆底染色。形状我们改不了规则，但能改两件：
-        // 1) 剪影本身要跟桌面图标同形（原来三条递减，看着像别人的 App）；
-        // 2) 圆底色用 Notification.color 定（原来淡紫，跟图标毫无关系）。
+    fun `状态栏小图标必须与桌面图标同形`() {
+        // 状态栏那颗 24dp 单色小图仍然要跟桌面图标同形：
+        // 它跟岛左区不是一回事（岛左区现在是位图图标本身），但两个字标该长得一样。
         val notifyIcon = File(moduleRoot, "src/main/res/drawable/ic_notify.xml").readText()
         listOf("M4.89,6.67h14.22v2.66h-14.22z", "M4.89,10.67h14.22v2.66h-14.22z", "M4.89,14.67h8.89v2.66h-8.89z")
             .forEach { assertTrue("小图标缺同形横条 $it", notifyIcon.contains(it)) }
@@ -745,16 +737,14 @@ class GuardTest {
             .map { it.groupValues[1].uppercase() }.toSet()
         assertEquals("状态栏剪影只能有一种填充色", setOf("#FFFFFF"), fills)
 
-        // 桌面图标与两份剪影必须共用同一组横条坐标（前两条等长、第三条 5/8）
         val launcher = File(moduleRoot, "src/main/res/drawable/ic_launcher.xml").readText()
-        val mono = File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml").readText()
         listOf("M22,30h64v12h-64z", "M22,48h64v12h-64z", "M22,66h40v12h-40z").forEach {
             assertTrue("桌面图标缺 $it", launcher.contains(it))
-            assertTrue("岛内剪影缺 $it", mono.contains(it))
         }
-
-        val colors = File(moduleRoot, "src/main/res/values/colors.xml").readText()
-        assertTrue("圆底色必须是墨色 island_chip", colors.contains("<color name=\"island_chip\">#1C1B19</color>"))
+        assertFalse(
+            "单色剪影资源已随 v0.19 的位图方案删除，不许复活",
+            File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml").exists()
+        )
     }
 
     @Test
@@ -979,7 +969,7 @@ class GuardTest {
         assertTrue("MarkdownText 必须复用同一套解析器", mdPage.contains("fun MarkdownText(") && mdPage.contains("Markdown.toAnnotated("))
     }
 
-    // ---------------- v0.18：岛排版与模板对照 ----------------
+    // ---------------- v0.18：岛排版；v0.19：图标改位图 ----------------
 
     @Test
     fun `岛卡片第一行必须是应用名`() {
@@ -997,16 +987,17 @@ class GuardTest {
     }
 
     @Test
-    fun `模板对照必须能试到三个候选值`() {
-        // 左区模板值是唯一还没摸清的旋钮。守卫两条：
-        // ① 生产默认值与参考 App 一致（1），改动必须显式发生；
-        // ② 三个候选都得能发出去（少一个就试不全，等于白装一次包）。
+    fun `左区模板恒为一，不许再把它当旋钮`() {
+        // v0.18 在真机上试过 1/2/3，三个值一张不差（用户原话「三个都没有变化」）。
+        // v0.19 反汇编参考 App 得到答案：它本来就是 1，真正的差别在图标类型上。
+        // 所以这里锁两件事：① 生产值只能是 1；② 别再把「模板候选」做回设置页。
         val island = src("util/island/PromotedIsland.kt")
-        assertTrue("默认左区模板必须与逆向值一致", island.contains("DEFAULT_LEFT_TEMPLATE = 1"))
-        assertTrue("候选模板必须列出来", island.contains("TEMPLATE_CANDIDATES = listOf(1, 2, 3)"))
-        assertTrue("必须能把模板值透传出去", island.contains("fun selfTest(context: Context, leftTemplate: Int"))
+        assertTrue("左区模板必须与参考 App 一致（1）", island.contains("DEFAULT_LEFT_TEMPLATE = 1"))
+        assertFalse("模板候选已证伪，不许留在投递层", island.contains("TEMPLATE_CANDIDATES"))
         val panel = src("ui/NotifyPanel.kt")
-        assertTrue("设置页必须能逐个试发", panel.contains("TEMPLATE_CANDIDATES.forEach"))
-        assertTrue("必须真的调自检接口", panel.contains("islandSelfTestTemplate("))
+        assertFalse("设置页不许再有模板按钮", panel.contains("TEMPLATE_CANDIDATES"))
+        assertFalse("设置页不许再调模板自检", panel.contains("islandSelfTestTemplate("))
+        val state = src("ui/AppState.kt")
+        assertFalse("AppState 不许留模板自检入口", state.contains("islandSelfTestTemplate("))
     }
 }

@@ -736,14 +736,6 @@ class AppState(context: Context) {
     fun islandSelfTest(): Int =
         com.xm.expense.util.island.PromotedIsland.selfTest(appContext)
 
-    /**
-     * 设置页「模板对照」：指定左区模板值发一张样本卡。
-     *
-     * 返回值同 [islandSelfTest]：岛键数（正常 8）/ -1 无权限 / 0 投递失败。
-     */
-    fun islandSelfTestTemplate(leftTemplate: Int): Int =
-        com.xm.expense.util.island.PromotedIsland.selfTestTemplate(appContext, leftTemplate)
-
     /** 这台机器要不要「提升通知」权限（Android 16+ 才需要）。 */
     fun needsPromotedPermission(): Boolean =
         com.xm.expense.util.island.PromotedIsland.needsPromotedPermission(appContext)

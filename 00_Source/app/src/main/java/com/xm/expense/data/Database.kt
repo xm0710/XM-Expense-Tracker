@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 13
+        const val DB_VERSION = 14
     }
 
     /**
@@ -188,6 +188,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 11) addV11(db)
         if (oldVersion < 12) addV12(db)
         if (oldVersion < 13) addV13(db)
+        if (oldVersion < 14) addV14(db)
     }
 
     /**
@@ -205,6 +206,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v13：纯公告版本（v0.18 的岛排版与模板对照），无结构变更。 */
     private fun addV13(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v14：纯公告版本（v0.19 的左区图标换成位图），无结构变更。 */
+    private fun addV14(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -704,6 +710,41 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.19', -13, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.19-announce",
+                "v0.19 更新公告",
+                """
+                # v0.19 更新公告
+                > 更新日期：2026-12-09
+
+                ## 岛卡片左区：找到了「为什么是个圆」
+                - 把灵动蓝盒 1.7.1 的 dex 反汇编逐条读完，它的左区模板值本来就是 **1**，
+                  跟我们的值一模一样——v0.18 那三个模板按钮在真机上没变化是必然的，旋钮根本不在那儿
+                - 真因是**图标类型**：它给系统的六个图片槽位、左区图标、基准图标
+                  **全是位图**（`Icon.createWithBitmap`，应用图标光栅化后长边压到 96px），
+                  一个资源图标都没有；我们给的是资源图标，被系统当剪影处理，
+                  于是退成「小图标染色 + 圆底」
+                - 它还**从不**设置通知颜色。那个圆底的底色是系统画的，我们之前跟着设 color
+                  等于对着错误现象调参
+                - 这一版把六个槽位、左区图标、基准图标全部换成同一张应用图标位图，
+                  并删掉通知颜色；大图也改成位图（参考 App 那块右侧图就是它）
+
+                ## 界面
+                - 撤掉设置页的「模板对照」三个按钮：模板值已确认为 1，不是可调项
+                - 「岛自检」保留，一次装包就能验一张
+
+                ## 说明
+                - 无数据结构变更（DB_VERSION 14 只多一条公告种子）
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
                VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.18', -12, 0, ?, ?)""",
             arrayOf(
                 "doc-v0.18-announce",
@@ -718,11 +759,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                   通知栏里仍是原样（金额打头），两处读者不同，排版也不同
                 - 收起态胶囊仍是金额
 
-                ## 新增「模板对照」
+                ## 新增「模板对照」（v0.19 已撤）
                 - 设置 → 通知提醒 → 三个按钮「模板 1 / 2 / 3」，各发一张样本卡
-                - 用途：参考 App 能弹「左边一个大图标 + 右边一张大图」的卡片，
-                  我们照抄字段却只得到一个圆，剩下唯一没试的旋钮就是左区模板值（`leftTemplate`）
-                - 点完看一眼哪张出现大图标，把编号告诉我，下一版直接定死
+                - 当时以为左区不显示图标是模板值不对；v0.19 反汇编参考 App 后确认
+                  `leftTemplate` 本来就是 1，真因是图标类型（资源 Icon 换成位图 Icon），
+                  三个按钮与「下一版定死编号」这件事一起作废
 
                 ## 说明
                 - 无数据结构变更（DB_VERSION 13 只多一条公告种子）

@@ -4,6 +4,10 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
@@ -42,6 +46,23 @@ import org.json.JSONObject
  *
  * **前提**：Android 16 上必须先给「提升通知」权限（`POST_PROMOTED_NOTIFICATIONS`），
  * 没给的时候岛不出现——这也是 v0.13.11 第一次实验「形状变了但没上岛」的原因。
+ *
+ * ## v0.19.0：左区为什么一直是个圆（真因）
+ *
+ * 把参考 App 的 `classes.dex` 反汇编逐条读完之后，结论很干脆：
+ *
+ * - `island.superx.leftTemplate` 参考 App 用的就是 **1**，跟我们一样。
+ *   所以 v0.18 的三个模板值「都没有变化」是必然的——这个旋钮根本不是关键，已撤掉。
+ * - 关键在**图标类型**：参考 App 六个 `miui.focus.pics` 槽位、
+ *   `leftInfo.icon`、`baseInfos.icon` **全都塞同一张位图**
+ *   （`Icon.createWithBitmap(...)`，位图来自 `getApplicationIcon` 光栅化）。
+ *   它一个资源 Icon 都没给。我们之前给的 `Icon.createWithResource` 被系统当剪影处理，
+ *   于是回退成「小图标染色 + 圆底」——就是用户反复看到的那个圆。
+ *   v0.16.5「位图 Icon 会被静默丢掉」的结论是错的，当时是别的变量没对齐。
+ * - 参考 App 全程**没有** `Notification.setColor`：那个圆底颜色本来就是它自己画的，
+ *   我们跟着设 color 只是把回退形态染成墨色而已，属于对着错误现象做修正，已删。
+ * - `setLargeIcon` 那边参考 App 给的是 **Bitmap**（被接管那条通知的大图），
+ *   不是 Icon；岛卡片右侧那块图就是它。
  */
 object PromotedIsland {
 
@@ -88,20 +109,21 @@ object PromotedIsland {
     /**
      * 左区模板值。
      *
-     * 这是整条链路上**唯一还没摸清的旋钮**：参考 App（灵动蓝盒）能弹出「左边一个大图标 +
-     * 右边一张大图」的卡，我们照抄它的字段却只得到一个圆。差别很可能就在这个值上——
-     * 它决定左区按「小图标」还是「应用图标 + 标题」排版。
-     *
-     * 默认 1（与逆向到的参考值一致）；`TEMPLATE_CANDIDATES` 里的值可以在设置页逐个试发。
+     * 参考 App 就是 1（反汇编直接读到 `putInt("island.superx.leftTemplate", 1)`），
+     * 且 v0.18 在真机上试过 1/2/3 三个值都没有任何变化——这不是旋钮，别再动它。
      */
     const val DEFAULT_LEFT_TEMPLATE = 1
 
     /**
-     * 设置页「岛模板」要试的值。
+     * 递进岛的图最多 96px 见方。
      *
-     * 一次装包能试完三个候选，发一张看一眼，比一版一版猜快得多。
+     * 参考 App 光栅化应用图标后也会拿 96 做上限：位图 Icon 一旦过大，
+     * 系统侧要么缩得很糊，要么干脆不认。这里照抄这个上限。
      */
-    val TEMPLATE_CANDIDATES = listOf(1, 2, 3)
+    const val ICON_MAX_PX = 96
+
+    /** 通知栏大图（下拉那一条）单独用更大的一张，避免放大后发虚。 */
+    private const val LARGE_ICON_PX = 192
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -109,12 +131,15 @@ object PromotedIsland {
     private const val KEY_ISLAND_FEATURE = "persist.sys.feature.island"
     private const val BUSINESS = "expense_tracker"
 
+    /** 位图缓存：同一张应用图标在一次进程里只光栅化一次（按目标边长分开存）。 */
+    private val iconCache = HashMap<Int, Bitmap>()
+
     /**
      * 图上六个标准槽位（焦点参数 JSON 里的 `pic` 直接写这些名字）。
      *
-     * 顺序即语义：**缩小态与状态栏用单色剪影，展开态与通知大图用彩色原图标**。
-     * v0.16.4 之前六个槽位一律塞彩色桌标位图，缩小态那颗胶囊拿到的是一块彩色方块，
-     * 系统按「非单色」处理，最终显示成默认图——用户看到的就不是「XM记账 的图标」。
+     * v0.19.0 起六个槽位**全部塞同一张位图**（应用图标），与参考 App 完全一致。
+     * v0.16.4 那套「ticker/AOD 给单色剪影、其余给彩色资源」的分工是在
+     * 「资源 Icon 才能被读」这个错误前提上推出来的，已作废。
      */
     private const val SLOT_TICKER = "ticker"
     private const val SLOT_BIG_ICON = "big_icon"
@@ -159,8 +184,9 @@ object PromotedIsland {
         shortCritical: String,
         leftTemplate: Int = DEFAULT_LEFT_TEMPLATE
     ): Notification {
-        val icon = colorIcon(context)
-        val mono = monoIcon(context)
+        // 左区、岛内、六个图片槽位用的是同一张位图——参考 App 就是这么给的，
+        // 位图 Icon 是唯一能让左区显示「应用图标」而不是「染色圆」的形态。
+        val icon = icon(context)
 
         // 岛上的排版照参考图来：**第一行是应用名，第二行才是「标题：正文」**。
         // 通知栏里仍然是「支出 ¥25.00 / 余额…」——两处的读者不一样：
@@ -199,7 +225,7 @@ object PromotedIsland {
                 )
             }
         )
-        n.extras.putBundle(EXTRA_PICS, picsBundle(icon, mono))
+        n.extras.putBundle(EXTRA_PICS, picsBundle(icon))
         n.extras.putString(EXTRA_PARAM, focusParam(islandTitle, islandText, shortCritical))
         n.flags = n.flags or FLAG_SUPERX
         return n
@@ -259,7 +285,7 @@ object PromotedIsland {
      *
      * @return 挂上的岛键数量（0 = 代码没跑到；正常 8）；-1 = 没通知权限
      */
-    fun selfTest(context: Context, leftTemplate: Int = DEFAULT_LEFT_TEMPLATE): Int {
+    fun selfTest(context: Context): Int {
         val app = context.applicationContext
         if (!TransactionNotify.canPost(app)) return -1
         TransactionNotify.ensureChannel(app)
@@ -271,23 +297,11 @@ object PromotedIsland {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setLargeIcon(largeIcon(app))
             .build()
-        val ok = post(app, SELFTEST_ID, n, title, text, short, leftTemplate)
+        val ok = post(app, SELFTEST_ID, n, title, text, short)
         return if (ok) countIslandKeys(n) else 0
     }
-
-    /**
-     * 模板对照：把 [leftTemplate] 换成指定值发一张样本卡。
-     *
-     * 为什么要有它：参考 App 能弹「大图标 + 大图」的卡，我们照抄字段却只得到圆，
-     * 唯一没试的旋钮就是 leftTemplate。改一次装一次包要十分钟，而这个值只有三个候选——
-     * 做成按钮，一次装包就能试完，用户发一张截图就能定案。
-     *
-     * @return 挂上的岛键数（正常 8）；-1 = 没通知权限
-     */
-    fun selfTestTemplate(context: Context, leftTemplate: Int): Int =
-        selfTest(context, leftTemplate)
-
 
     /**
      * 摘掉全部岛参数，退回一条普通通知。
@@ -304,26 +318,17 @@ object PromotedIsland {
     }
 
     /**
-     * 六个槽位按「单色 / 原色」分开填。
-     *
-     * v0.16.5 的关键认知（真机实测）：
-     * - 缩小态胶囊**确实是原样渲染**给它的图，不会强制染色——给白色剪影就出来三条白杠，
-     *   所以想让它显示「原本的图标」，就得给彩色原图标；
-     * - 但**必须是资源 Icon**：之前给的是 `Icon.createWithBitmap` 的位图，胶囊读不了，
-     *   才退成了系统默认图。资源形式的矢量图它认。
-     *
-     * 于是：胶囊（`small_icon`）→ 彩色原图标资源；状态栏 ticker 与 AOD 仍用单色剪影
-     * （那两处是真的只收白色剪影，给彩色会糊）；展开卡与通知大图 → 彩色原图标。
+     * 六个槽位全部填同一张位图。
      *
      * 值必须是 Icon（Parcelable）；Bitmap 直接塞进 Bundle 系统读不出来。
      */
-    private fun picsBundle(color: Icon, mono: Icon): Bundle = Bundle().apply {
-        putParcelable(SLOT_TICKER, mono)
-        putParcelable(SLOT_BIG_ICON, color)
-        putParcelable(SLOT_SMALL_ICON, color)
-        putParcelable(SLOT_EXPAND_ICON, color)
-        putParcelable(SLOT_GLOBAL_LIGHT, mono)
-        putParcelable(SLOT_GLOBAL_DARK, color)
+    private fun picsBundle(icon: Icon): Bundle = Bundle().apply {
+        putParcelable(SLOT_TICKER, icon)
+        putParcelable(SLOT_BIG_ICON, icon)
+        putParcelable(SLOT_SMALL_ICON, icon)
+        putParcelable(SLOT_EXPAND_ICON, icon)
+        putParcelable(SLOT_GLOBAL_LIGHT, icon)
+        putParcelable(SLOT_GLOBAL_DARK, icon)
     }
 
     /**
@@ -388,39 +393,70 @@ object PromotedIsland {
         }.toString()
 
     /**
-     * 彩色原图标：直接指到 `ic_launcher` 这份矢量——和桌面图标是同一张图。
+     * 岛内/左区统一用的图标：应用图标**位图**（`Icon.createWithBitmap`）。
      *
-     * 为什么不再用 `getApplicationIcon` 抽位图：真机上岛内槽位对「位图 Icon」不认，
-     * 会静默退回系统默认图（v0.16.3 及以前岛上不是自家图标就是这个原因）。
-     * 资源 Icon 它认，而且深色/浅色、大小屏都由系统按需光栅化。
+     * 为什么必须是位图：参考 App 全链路只给位图 Icon，能出「左边一块应用图标」的卡；
+     * 我们之前给资源 Icon，系统把它当剪影、回退成「染色圆」。
+     * 取不到应用图标时退回资源 Icon——宁可形状不对，也别让整条通知缺图标。
      */
-    private fun colorIcon(context: Context): Icon =
-        Icon.createWithResource(context, R.drawable.ic_launcher)
+    fun icon(context: Context): Icon =
+        appIconBitmap(context, ICON_MAX_PX)
+            ?.let { Icon.createWithBitmap(it) }
+            ?: Icon.createWithResource(context, R.drawable.ic_launcher)
 
     /**
-     * 单色剪影：只给状态栏 ticker 与 AOD 常亮（`ic_island_mono`，与桌面图标同形）。
+     * 通知栏大图（`setLargeIcon`）。
      *
-     * 走资源 Icon 而不是位图：系统自己按状态栏配色染色，深色浅色都不会出现「白块」。
+     * 参考 App 这里给的是 Bitmap，不是 Icon——岛卡片右侧那块图就是它。
+     * 给 192px 是给下拉通知栏留清晰度；岛上会自己缩到槽位大小。
      */
-    private fun monoIcon(context: Context): Icon =
-        Icon.createWithResource(context, R.drawable.ic_island_mono)
+    fun largeIcon(context: Context): Bitmap? = appIconBitmap(context, LARGE_ICON_PX)
 
     /**
-     * 供三类通知设置 `setLargeIcon`：通知本体（下拉通知栏）显示的也是这张原图标，
-     * 不要和状态栏那张单色剪影混用——通知栏是彩色的，用剪影会显得像别人的通知。
-     */
-    fun largeIcon(context: Context): Icon = colorIcon(context)
-
-    /**
-     * 岛卡片左侧圆形小图的底色。
+     * 把应用图标光栅化成位图，长边不超过 [maxPx]。
      *
-     * 那个圆是**系统自己画的**：它拿通知小图标（`ic_notify`，单色透明底）当剪影，
-     * 再垫一层圆底染色——我们改不了它的形状与染色规则，但能用 `Notification.color`
-     * 定那层圆底的颜色（v0.16.6 真机上默认是淡紫，跟我们的图标毫无关系）。
-     * 给墨色圆底 + 白色横条，看着才像桌面那张「深底 + 三条」的图标。
+     * 与参考 App 的做法一致：`PackageManager.getApplicationIcon` → 画到 Bitmap，
+     * 超过上限就等比缩小。两者都按边长缓存，记账一次只算一次。
      */
-    fun iconChipColor(context: Context): Int =
-        ContextCompat.getColor(context, R.color.island_chip)
+    fun appIconBitmap(context: Context, maxPx: Int): Bitmap? {
+        iconCache[maxPx]?.let { return it }
+        val app = context.applicationContext
+        val drawable = runCatching { app.packageManager.getApplicationIcon(app.applicationInfo) }
+            .getOrNull()
+            // 拿不到系统给的应用图标时，退回我们自己的矢量桌标——仍然是位图，
+            // 不能退回资源 Icon：那正是左区变成染色圆的原因。
+            ?: runCatching { ContextCompat.getDrawable(app, R.drawable.ic_launcher) }.getOrNull()
+            ?: return null
+        val raw = runCatching { drawableToBitmap(drawable, maxPx) }.getOrNull() ?: return null
+        val side = maxOf(raw.width, raw.height)
+        val scaled = if (side > maxPx && side > 0) {
+            val k = maxPx.toFloat() / side
+            runCatching {
+                Bitmap.createScaledBitmap(
+                    raw,
+                    maxOf(1, (raw.width * k).toInt()),
+                    maxOf(1, (raw.height * k).toInt()),
+                    true
+                )
+            }.getOrDefault(raw)
+        } else {
+            raw
+        }
+        iconCache[maxPx] = scaled
+        return scaled
+    }
+
+    /** Drawable → Bitmap；`BitmapDrawable` 直接取原图，矢量按固有尺寸画一张。 */
+    private fun drawableToBitmap(drawable: Drawable, fallbackPx: Int): Bitmap {
+        (drawable as? BitmapDrawable)?.bitmap?.let { return it }
+        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: fallbackPx
+        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: fallbackPx
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, w, h)
+        drawable.draw(canvas)
+        return bitmap
+    }
 
     /** 诊断用：这条通知里到底挂上了几个岛键（少一个都说明代码没跑到）。 */
     fun countIslandKeys(n: Notification?): Int {
