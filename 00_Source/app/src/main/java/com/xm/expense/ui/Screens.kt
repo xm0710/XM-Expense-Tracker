@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,8 +97,7 @@ fun YearMonthSelector(ym: String, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
-            .border(2.dp, Palette.Line, RoundedCornerShape(4.dp))
-            .background(Palette.Card, RoundedCornerShape(4.dp))
+            .background(Palette.Sunken, Radius.controlShape)
             .clickable { open = true }
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
@@ -117,8 +117,7 @@ fun YearSelector(year: String, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
-            .border(2.dp, Palette.Line, RoundedCornerShape(4.dp))
-            .background(Palette.Card, RoundedCornerShape(4.dp))
+            .background(Palette.Sunken, Radius.controlShape)
             .clickable { open = true }
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
@@ -138,8 +137,8 @@ fun Fab(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .size(56.dp)
+            .shadow(10.dp, CircleShape)
             .background(Palette.Accent, CircleShape)
-            .border(2.dp, Palette.Line, CircleShape)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -154,7 +153,7 @@ fun TodayButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
         modifier = modifier
             .size(40.dp)
             .background(Palette.Card, CircleShape)
-            .border(2.dp, Palette.Line, CircleShape)
+            .border(1.dp, Palette.Line, CircleShape)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -452,7 +451,7 @@ private fun BudgetModule(
                 style = LabelStyle,
                 color = Palette.Muted,
                 modifier = Modifier
-                    .border(1.dp, Palette.Line, RoundedCornerShape(2.dp))
+                    .background(Palette.Sunken, Radius.chipShape)
                     .clickable { onEditMealFloor() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
@@ -1315,7 +1314,7 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
                     style = LabelStyle,
                     color = Palette.Ink,
                     modifier = Modifier
-                        .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                        .border(1.dp, Palette.Line, Radius.chipShape)
                         .clickable { onAddIntent() }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
@@ -1351,7 +1350,7 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
                             style = LabelStyle,
                             color = Palette.Muted,
                             modifier = Modifier
-                                .border(1.dp, Palette.Muted, RoundedCornerShape(2.dp))
+                                .border(1.dp, Palette.Line, Radius.chipShape)
                                 .clickable { state.dropIntent(item.id) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -1460,7 +1459,7 @@ fun BillRow(
                 style = LabelStyle,
                 color = Palette.Ink,
                 modifier = Modifier
-                    .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                    .border(1.dp, Palette.Line, Radius.chipShape)
                     .clickable { onEdit() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
@@ -1472,7 +1471,7 @@ fun BillRow(
                 style = LabelStyle,
                 color = Palette.Muted,
                 modifier = Modifier
-                    .border(1.dp, Palette.Muted, RoundedCornerShape(2.dp))
+                    .border(1.dp, Palette.Line, Radius.chipShape)
                     .clickable { onDelete() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
@@ -1628,7 +1627,7 @@ fun CaptureRow(
             style = LabelStyle,
             color = Palette.Muted,
             modifier = Modifier
-                .border(1.dp, Palette.Muted, RoundedCornerShape(2.dp))
+                .border(1.dp, Palette.Line, Radius.chipShape)
                 .clickable { onIgnore() }
                 .padding(horizontal = 9.dp, vertical = 5.dp)
         )

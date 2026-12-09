@@ -330,8 +330,8 @@ fun IconSquare(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .border(2.dp, Palette.Line, RoundedCornerShape(4.dp))
-                .background(Palette.Card, RoundedCornerShape(4.dp))
+                .border(1.dp, Palette.Line, Radius.controlShape)
+                .background(Palette.Card, Radius.controlShape)
                 .clickable { onClick() },
             contentAlignment = Alignment.Center
         ) {

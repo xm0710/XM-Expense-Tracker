@@ -29,8 +29,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.xm.expense.domain.DocKind
 import com.xm.expense.domain.Money
 import kotlinx.coroutines.delay
+
+/**
+ * 「近期更新公告」最多显示几条。
+ *
+ * 五条是刻意的：一屏折叠区里能扫完，且刚好覆盖「最近这几个版本改了什么」；
+ * 再往前的东西用户不会在关于页里翻——真要看，GitHub 的 Release 页全都在。
+ */
+private const val RECENT_ANNOUNCEMENT_COUNT = 5
+
 
 /**
  * 「设置」页（v0.14 整体重构）。
@@ -75,7 +85,7 @@ fun SettingsPage(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(Space.group)
         ) {
             // ---------- 顶部：版本 + 简介 + 折叠公告 ----------
             SettingsGroup(title = "关于") {
@@ -93,12 +103,20 @@ fun SettingsPage(
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Muted
                 )
+                // 近期公告：**只显示最近 5 条**。
+                //
+                // 上一版把 documents 表全量倒出来（帮助文档也混在里面），
+                // 而且公告只种到 v0.9.1 就没再更新——列表看着像「断更」，
+                // 点进去还是整屏 Markdown 源码。现在只取公告类、按新到旧 5 条。
                 val docs = state.documents
+                    .filter { it.kind == DocKind.ANNOUNCEMENT }
+                    .sortedWith(compareBy({ it.sortOrder }, { -it.publishedAt }))
+                    .take(RECENT_ANNOUNCEMENT_COUNT)
                 if (docs.isNotEmpty()) {
                     DividerLine()
                     FoldSection(
-                        title = "历史更新公告",
-                        hint = "${docs.size} 条"
+                        title = "近期更新公告",
+                        hint = "最近 ${docs.size} 条"
                     ) {
                         Column {
                             docs.forEachIndexed { i, d ->
@@ -218,22 +236,27 @@ fun SettingsPage(
                 onMessage = onMessage
             )
 
-            // ---------- 危险区：红框、垫底、和上面拉开距离 ----------
-            SettingsGroup(title = "危险操作", borderColor = Palette.Red) {
+            // ---------- 危险区：垫底、和上面拉开距离 ----------
+            //
+            // v0.17：**整张卡不再描红框**。上一版是一整圈红边把「清空全部数据」框起来，
+            // 在一屏浅色卡片里它就是最亮的东西——而它其实是个一辈子点一次的按钮。
+            // 现在红只出现在标题与按钮上，卡面仍是普通白卡，靠上下留白和它拉开距离。
+            Spacer(Modifier.height(12.dp))
+            SettingsGroup(title = "危险操作") {
                 Text(
                     "清空全部数据",
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     color = Palette.Red
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "删掉所有账期与账单，无法恢复。先导出备份再动这一步。",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = HintStyle,
                     color = Palette.Muted
                 )
-                Spacer(Modifier.height(10.dp))
-                GhostButton("清空全部数据", onClearAll, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                DangerButton("清空全部数据", onClearAll, modifier = Modifier.fillMaxWidth())
             }
 
             Spacer(Modifier.height(28.dp))

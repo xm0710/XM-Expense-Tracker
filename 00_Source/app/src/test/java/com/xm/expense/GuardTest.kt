@@ -496,9 +496,9 @@ class GuardTest {
     }
 
     @Test
-    fun `DB_VERSION 11 必须有对应的升级分支`() {
+    fun `DB_VERSION 12 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 11", db.contains("const val DB_VERSION = 11"))
+        assertTrue("版本号必须是 12", db.contains("const val DB_VERSION = 12"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -516,6 +516,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 11 分支，老用户升上来帮助文档还是旧的三池用法",
             db.contains("if (oldVersion < 11) addV11(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 12 分支，老用户升上来关于页还停在 v0.9.1 的旧公告列表",
+            db.contains("if (oldVersion < 12) addV12(db)")
         )
     }
 
@@ -900,5 +904,74 @@ class GuardTest {
             "支出金额文字必须用 Palette.Red，不许退回 Palette.Ink",
             cell.contains("to Palette.Red") && !cell.contains("t.expense > 0L -> \"-\${Money.format(t.expense)}\" to Palette.Ink")
         )
+    }
+
+    // ---------------- v0.17：观感重做（细线 / 五条公告 / 弹窗排版） ----------------
+
+    @Test
+    fun `卡片描边必须是一像素细线`() {
+        // v0.16 及以前每张卡 2dp 纯黑框、每个按钮再描一圈，设置页一屏十几条同粗细的线，
+        // 用户评价「看着难受、一股无名火」。v0.17 把线降到 1dp 淡线，层级交给字号字重。
+        // 守卫锁的是「不许回到粗黑框」，不锁具体颜色值——颜色可以再调，粗细不能回去。
+        val components = src("ui/Components.kt")
+        val card = components.substring(components.indexOf("fun BrutalCard("))
+            .substringBefore("typealias")
+        assertTrue("卡片必须走 1dp 细线", card.contains("Modifier.border(1.dp"))
+        assertFalse("卡片不许再出现 2dp 描边", card.contains("border(2.dp"))
+        assertTrue("卡片圆角必须取统一刻度 Radius.cardShape", card.contains("Radius.cardShape"))
+
+        val uiDir = File(moduleRoot, "src/main/java/com/xm/expense/ui")
+        val offenders = uiDir.listFiles { f -> f.extension == "kt" }!!.filter { f ->
+            f.readText().contains(".border(2.dp, Palette.Line")
+        }.map { it.name }
+        assertTrue("还有文件在用 2dp 黑框描卡片：$offenders", offenders.isEmpty())
+    }
+
+    @Test
+    fun `关于页只列最近五条公告`() {
+        // 用户提的两个问题：①公告停在 v0.9.1 断更；②全量倒出来又长又杂。
+        // 约定：只列公告类（帮助文档不进这个列表）、按新到旧、最多 5 条。
+        val settings = src("ui/SettingsPage.kt")
+        assertTrue("标题必须是「近期更新公告」", settings.contains("\"近期更新公告\""))
+        assertFalse("不许再叫「历史更新公告」", settings.contains("历史更新公告"))
+        assertTrue("必须只取公告类文档", settings.contains("it.kind == DocKind.ANNOUNCEMENT"))
+        assertTrue("必须截断到 5 条", settings.contains("take(RECENT_ANNOUNCEMENT_COUNT)"))
+        assertTrue("5 这个数必须集中在一处常量", settings.contains("RECENT_ANNOUNCEMENT_COUNT = 5"))
+    }
+
+    @Test
+    fun `公告必须跟上当前版本号`() {
+        // 断更的根因：v0.10 之后每版只发 GitHub Release，库里再没种过新公告，
+        // 而且 seedDocuments 只在 DB_VERSION 变化时才跑。这条守卫两头都盯：
+        // ① 库里必须有与当前 versionName 对应的公告；② 升级路径必须能跑到种子。
+        val gradle = File(moduleRoot, "build.gradle.kts").readText()
+        val versionName = Regex("""versionName\s*=\s*"([0-9]+\.[0-9]+)""")
+            .find(gradle)?.groupValues?.get(1)
+            ?: error("读不到 versionName")
+        val db = src("data/Database.kt")
+        assertTrue(
+            "缺少 v$versionName 的公告种子（发版必须写公告，否则关于页又断更）",
+            db.contains("'v$versionName',")
+        )
+        assertTrue(
+            "seedDocuments 必须在升级路径里被调用（DB_VERSION 不动 = 老用户永远看不到新公告）",
+            db.contains("private fun addV12(db: SQLiteDatabase)") && db.contains("seedDocuments(db)")
+        )
+    }
+
+    @Test
+    fun `更新弹窗必须渲染 Markdown 而不是原始符号`() {
+        // 用户原话：「好多长文本我都看出来是 md 格式了为什么不用 md 阅读器呢」。
+        // 项目里早就有 Markdown 渲染器（公告页在用），弹窗却把正文直接塞进 Text。
+        val dialogs = src("ui/Dialogs.kt")
+        val body = dialogs.substring(dialogs.indexOf("fun UpdatePromptDialog("))
+            .substringBefore("/** 账期选择器里用到的辅助")
+        assertTrue("发布说明必须走 Markdown 渲染", body.contains("MarkdownText("))
+        assertFalse(
+            "不许再把 notes 直接丢进 Text",
+            Regex("""(?<![A-Za-z])Text\(\s*notes""").containsMatchIn(body)
+        )
+        val mdPage = src("ui/MarkdownPage.kt")
+        assertTrue("MarkdownText 必须复用同一套解析器", mdPage.contains("fun MarkdownText(") && mdPage.contains("Markdown.toAnnotated("))
     }
 }

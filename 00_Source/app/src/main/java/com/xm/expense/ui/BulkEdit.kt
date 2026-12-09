@@ -191,7 +191,7 @@ fun BulkEditDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(2.dp, Palette.Red, RoundedCornerShape(2.dp))
+                        .border(1.dp, Palette.Red.copy(alpha = 0.35f), Radius.chipShape)
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -264,7 +264,7 @@ internal fun FieldSwitch(label: String, checked: Boolean, onChange: (Boolean) ->
         Box(
             modifier = Modifier
                 .size(18.dp)
-                .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                .border(1.dp, Palette.Line, Radius.chipShape)
                 .background(if (checked) Palette.Ink else Color.Transparent, RoundedCornerShape(2.dp)),
             contentAlignment = Alignment.Center
         ) {

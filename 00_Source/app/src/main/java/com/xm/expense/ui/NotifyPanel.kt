@@ -357,13 +357,8 @@ private fun androidx.compose.foundation.layout.RowScope.TimeCell(
             .weight(1f)
             .padding(vertical = 1.dp)
             .background(
-                if (selected) Palette.Ink else Palette.Card,
-                androidx.compose.foundation.shape.RoundedCornerShape(2.dp)
-            )
-            .border(
-                1.dp,
-                Palette.Ink,
-                androidx.compose.foundation.shape.RoundedCornerShape(2.dp)
+                if (selected) Palette.Ink else Palette.Sunken,
+                androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
             )
             .clickable { onClick() }
             .padding(vertical = 7.dp),

@@ -106,6 +106,28 @@ fun MarkdownPage(
 }
 
 /**
+ * 只读 Markdown 块：给「没有返回栏」的地方用（更新弹窗的发布说明）。
+ *
+ * 为什么要单独抽出来：v0.16.6 及以前，更新弹窗直接把 Release 正文当纯文本塞进 `Text`，
+ * 用户看到的是整屏 `## 更新内容` `- **加粗**` 的源码——明明同一个 App 里
+ * 公告页早就有排版器，却没用上。这里复用同一套解析与样式，字体降一档（弹窗更窄）。
+ *
+ * 不处理点击链接：弹窗里点走外部链接会盖掉「下载更新」这个主要动作，
+ * 要跳转请去公告页。
+ */
+@Composable
+fun MarkdownText(bodyMd: String, modifier: Modifier = Modifier) {
+    val blocks = remember(bodyMd) { Markdown.parse(bodyMd) }
+    val annotated = remember(blocks) { Markdown.toAnnotated(blocks, Palette.Base) }
+    Text(
+        text = annotated,
+        style = HintStyle,
+        color = Palette.Ink,
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+/**
  * 文档列表行：设置页里的「公告」「帮助」条目用它，保持和其他菜单行同样的点击手感。
  */
 @Composable

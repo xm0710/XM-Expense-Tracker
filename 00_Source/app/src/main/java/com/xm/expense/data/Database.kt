@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 11
+        const val DB_VERSION = 12
     }
 
     /**
@@ -186,6 +186,20 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 9) addV9(db)
         if (oldVersion < 10) addV10(db)
         if (oldVersion < 11) addV11(db)
+        if (oldVersion < 12) addV12(db)
+    }
+
+    /**
+     * v12：纯公告版本，**没有任何结构变更**。
+     *
+     * 用户在关于页发现「公告停在 v0.9.1」——因为 v0.10 之后每一版都只发了 GitHub Release，
+     * 库里再没种过新公告。这里把 v0.14 → v0.17 的公告补齐（v0.10~v0.13 是私有协议试验期，
+     * 相关代码已在 v0.14 清理，不单独立条目）。
+     *
+     * 和 v10 一样：seedDocuments 只在升级路径里跑，DB_VERSION 不动老用户就永远看不到。
+     */
+    private fun addV12(db: SQLiteDatabase) {
+        seedDocuments(db)
     }
 
     /**
@@ -677,6 +691,189 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         val now = System.currentTimeMillis()
 
         // 新版本公告排在旧的前面：用户点开公告区，先看到「这次改了什么」
+        //
+        // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
+        // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.17', -11, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.17-announce",
+                "v0.17 更新公告",
+                """
+                # v0.17 更新公告
+                > 更新日期：2026-12-09
+
+                ## 整体观感：把「线」全部收掉
+                - 以前每张卡片 2dp 纯黑框、每个按钮再描一圈黑框，设置页一屏十几条同样粗的线，
+                  眼睛找不到主次——这一版把边框降到 1dp 极淡线，层级改由**字号和字重**承担
+                - 卡片圆角统一 16dp，控件 12dp，芯片 8dp：只有三档，不再出现 2/3/4/13dp 混用
+                - 次按钮从「白底 + 黑框」改成「浅灰底、无边框」，主按钮仍是唯一实心墨块
+                - 进度条改 8dp 圆头、浅色槽，不再用黑线画槽
+
+                ## 设置页
+                - 分组标题升为 13sp 加粗墨色（原来是灰色小字），分组靠标题和 20dp 留白分开
+                - 危险操作不再整卡描红：红只留在标题与按钮上，卡面仍是普通白卡
+                - 说明文字统一 13sp / 19sp 行高，长句不再挤成一坨
+
+                ## 关于页
+                - 「历史更新公告」改名 **近期更新公告**，只列最近 5 条
+                - 补上 v0.14 之后断更的公告——之前只种到 v0.9.1，之后每版都只发了 GitHub Release
+
+                ## 更新弹窗
+                - 发布说明改为 Markdown 排版（和公告页同一套渲染器），
+                  不再把 `##`、`**` 这些源码符号直接显示出来
+
+                ## 说明
+                - 这版没有数据结构变更，升级无感；调色板与圆角变化不影响任何账目计算
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.16.6', -10, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.16.6-announce",
+                "v0.16.6 更新公告",
+                """
+                # v0.16.6 更新公告
+                > 更新日期：2026-12-09
+
+                ## 岛卡片左侧那个圆
+                - 那个圆底是**系统画的**：它拿通知小图标当剪影、自己垫一层圆底染色，
+                  彩色原图不参与——这就是「怎么给图都只出来三条杠」的原因
+                - 小图标改成与桌面图标同形（两条等长 + 一条 62% 短条），不再是三条递减
+                - 圆底色改成墨色 `#1C1B19`，配白色横条，最接近桌面那张「深底 + 三条」的图标
+                - 代价说清楚：缩小态只有「一个剪影 + 一种底色」的自由度，做不到彩色方图
+
+                ## 说明
+                - 彩色原图标仍然出现在：下拉通知栏大图、通知栏本体
+                - 无数据结构变更
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.16', -9, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.16-announce",
+                "v0.16 更新公告",
+                """
+                # v0.16 更新公告
+                > 更新日期：2026-12-08
+
+                ## 桌面小组件重做（仍是 2×2）
+                - 视角改成「今天」：主数字是可自由支配，下面一条进度、底部吃饭底线
+                - 真机上按 156×180dp 收过一遍高度：主数字 22sp、其余 8.5~11sp，
+                  一张卡只许有一档大字，剩下的都退到说明位
+                - 桌面格子比这更矮时（`OPTION_APPWIDGET_MIN_HEIGHT ≤ 172dp`）自动进「矮版」，
+                  收起底部一行，**降级而不是截断**
+                - 箱子声明抬到 150dp、可缩到 110dp，但格子数仍是 2×2
+
+                ## 通知
+                - 三类卡片各管各的，总开关是总闸；关掉即全静默，连闹钟一起取消
+
+                ## 说明
+                - 无数据结构变更
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.15.1', -8, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.15.1-announce",
+                "v0.15.1 更新公告",
+                """
+                # v0.15.1 更新公告
+                > 更新日期：2026-12-08
+
+                ## 岛通知接回来了
+                - v0.14 清私有协议链路时把岛参数一起删掉了，三类通知只剩普通通知形态
+                - 这版按真机验证过的四层挂法接回（澎湃新协议的开关组、岛数据包、
+                  旧焦点参数与图片槽位、Android 16 的收起态短文案）
+                - 三类通知统一走同一个投递入口，投递口径只有一份
+                - 设置页恢复「岛自检」：和正式通知同一条路径发一张样本卡，
+                  返回挂上的岛键数（正常 8，-1 = 没通知权限）
+
+                ## 说明
+                - Android 16 需要「提升通知」权限，没给时岛不出现
+                - 无数据结构变更
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.15', -7, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.15-announce",
+                "v0.15 更新公告",
+                """
+                # v0.15 更新公告
+                > 更新日期：2026-12-08
+
+                ## 一个开关管三类通知
+                - 收支回执、待确认、每日核对全部读同一个总开关，关掉即全静默
+                - 设置页新增「通知提醒」分组：总开关 + 三类说明 + 改时间 + 现在试一次
+                - 旧的两个分散开关的值会迁移过来，之前关掉的不会突然开始响
+
+                ## 说明
+                - 通知渠道改中性名 `xm_transaction`，旧渠道自动清掉，
+                  系统设置里不留空条目
+                - 无数据结构变更
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.14', -6, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.14-announce",
+                "v0.14 更新公告",
+                """
+                # v0.14 更新公告
+                > 更新日期：2026-12-08
+
+                ## 设置页整体重写
+                - 按打开设置的真实频率重排：预算底线 → 通知提醒 → 自动记账 → 小组件 →
+                  数据管理 → 版本更新 → 危险区
+                - 开关和数值**改完立刻落库**，没有「保存」按钮
+                - 吃饭保底可以手输（停手 350ms 提交），也保留 15/20/25/30/40 快捷档
+
+                ## 私有协议链路整体删除
+                - v0.10~v0.13 试过厂商私有通知协议，依赖私有字段与设备白名单，
+                  个人分发包走不通，整段代码、探针服务、偏好键一并清掉
+                - 通知回归标准 `NotificationCompat`，统一 24dp 单色小图标
+
+                ## 说明
+                - 无数据结构变更
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

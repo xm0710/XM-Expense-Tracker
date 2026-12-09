@@ -1,4 +1,4 @@
-﻿package com.xm.expense.ui
+package com.xm.expense.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,9 +58,9 @@ fun DialogShell(title: String, onDismiss: () -> Unit, content: @Composable () ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Palette.Card, RoundedCornerShape(4.dp))
-                .border(2.dp, Palette.Line, RoundedCornerShape(4.dp))
-                .padding(18.dp)
+                .background(Palette.Card, Radius.cardShape)
+                .border(1.dp, Palette.Line, Radius.cardShape)
+                .padding(20.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -556,7 +556,7 @@ fun CategoryGrid(
                                 if (selected) Palette.Ink else Palette.Card,
                                 RoundedCornerShape(2.dp)
                             )
-                            .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                            .border(1.dp, Palette.Line, Radius.chipShape)
                             .clickable { onPick(c) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
@@ -601,14 +601,14 @@ fun ChoiceChip(
                 scaleX = scale
                 scaleY = scale
             }
-            .background(bg, RoundedCornerShape(2.dp))
-            .border(1.dp, color, RoundedCornerShape(2.dp))
+            .background(bg, Radius.chipShape)
+            .border(if (selected) 0.dp else 1.dp, color.copy(alpha = if (selected) 1f else 0.45f), Radius.chipShape)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         Text(
             label,
-            color = if (selected) Palette.Paper else color,
+            color = if (selected) Palette.Card else Palette.Ink,
             style = MaterialTheme.typography.bodyMedium
         )
     }
@@ -905,7 +905,7 @@ fun ImportDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                        .border(1.dp, Palette.Line, Radius.chipShape)
                         .background(
                             if (keepZero) Palette.Ink else Palette.Card,
                             RoundedCornerShape(2.dp)
@@ -990,7 +990,7 @@ fun ImportDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                            .border(1.dp, Palette.Line, Radius.chipShape)
                             .background(
                                 if (countInBudget) Palette.Ink else Palette.Card,
                                 RoundedCornerShape(2.dp)
@@ -1192,10 +1192,10 @@ fun UpdatePromptDialog(
                 .heightIn(max = 320.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-            Text(
-                notes.ifBlank { "（这一版没有写更新说明）" },
-                style = MaterialTheme.typography.bodyMedium
-            )
+            // 发布说明是 Markdown（GitHub Release 正文），必须走排版器。
+            // 直接丢进 Text 的话，用户会看到「## / ** / - 」这些源码符号——
+            // v0.16.6 及以前就是这样，被用户点了出来。
+            MarkdownText(notes.ifBlank { "（这一版没有写更新说明）" })
         }
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1252,7 +1252,7 @@ fun YearMonthPickerDialog(ym: String, onDismiss: () -> Unit, onPick: (String) ->
                                         if (selected) Palette.Ink else Palette.Card,
                                         RoundedCornerShape(2.dp)
                                     )
-                                    .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                                    .border(1.dp, Palette.Line, Radius.chipShape)
                                     .clickable { onPick("%04d-%02d".format(year, m)) }
                                     .padding(vertical = 10.dp),
                                 contentAlignment = Alignment.Center
@@ -1294,7 +1294,7 @@ fun YearPickerDialog(year: String, onDismiss: () -> Unit, onPick: (String) -> Un
                                     if (selected) Palette.Ink else Palette.Card,
                                     RoundedCornerShape(2.dp)
                                 )
-                                .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                                .border(1.dp, Palette.Line, Radius.chipShape)
                                 .clickable { onPick(y.toString()) }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
@@ -1375,7 +1375,7 @@ fun ReportFilterDialog(
                                         if (selected) Palette.Ink else Palette.Card,
                                         RoundedCornerShape(2.dp)
                                     )
-                                    .border(1.dp, Palette.Ink, RoundedCornerShape(2.dp))
+                                    .border(1.dp, Palette.Line, Radius.chipShape)
                                     .clickable { categoryIds = toggle(categoryIds, c.id) }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
