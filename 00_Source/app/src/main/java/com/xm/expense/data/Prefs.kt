@@ -82,8 +82,30 @@ class Prefs(context: Context) {
         get() = sp.getString("current_period_id", "") ?: ""
         set(value) = sp.edit().putString("current_period_id", value).apply()
 
-    /** 启动时自动检查新版本（节流到至少 6 小时一次）。 */
-    var autoCheckUpdate: Boolean
+    // ---- 主题（v0.27）----
+
+    /**
+     * APP 主题 id。
+     *
+     * 存字符串而不是序号：以后往中间插一套新主题时，序号会整体错位，
+     * 用户明明选的是「青竹」却变成隔壁那套。字符串认不出来时由
+     * `AppTheme.of()` 兜底回默认，不会白屏。
+     */
+    var appTheme: String
+        get() = sp.getString("app_theme", "paper") ?: "paper"
+        set(value) = sp.edit().putString("app_theme", value).apply()
+
+    /**
+     * 桌面小组件主题 id。
+     *
+     * 与 [appTheme] 刻意分开存：深色 App + 浅色桌面是很常见的搭配，
+     * 一个键管两处就只能「要么都亮要么都暗」。
+     */
+    var widgetTheme: String
+        get() = sp.getString("widget_theme", "porcelain") ?: "porcelain"
+        set(value) = sp.edit().putString("widget_theme", value).apply()
+
+    /** 启动时自动检查新版本（节流到至少 6 小时一次）。 */    var autoCheckUpdate: Boolean
         get() = sp.getBoolean("auto_check_update", true)
         set(value) = sp.edit().putBoolean("auto_check_update", value).apply()
 

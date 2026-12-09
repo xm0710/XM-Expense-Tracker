@@ -135,6 +135,12 @@ fun SettingsPage(
                 }
             }
 
+            // ---------- 0. 主题（v0.27）：界面与桌面各选一份 ----------
+            //
+            // 放在「关于」下面、预算底线上面：它是**外观**，不属于任何一项业务设置，
+            // 但又是用户第一眼想找的东西。再往下塞进「通知」「数据」之间就找不到了。
+            ThemePanel(state = state, onMessage = onMessage)
+
             // ---------- 1. 预算底线（最高频） ----------
             SettingsGroup(title = "预算底线") {
                 Text("每日吃饭保底", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)

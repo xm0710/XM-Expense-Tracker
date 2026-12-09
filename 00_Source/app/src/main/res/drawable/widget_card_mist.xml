@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件卡片底 · 雾蓝（v0.27）。冷蓝板面 + 浅蓝描边，配澎湃蓝的 App。
+  颜色写死是刻意的：用户手选的主题优先于系统深色跟随。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#EDF3FC" />
+    <stroke
+        android:width="2dp"
+        android:color="#B9CCE6" />
+    <corners android:radius="22dp" />
+</shape>

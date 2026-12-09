@@ -7,8 +7,13 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.view.View
 import android.widget.RemoteViews
+import androidx.compose.ui.graphics.toArgb
 import com.xm.expense.R
 import com.xm.expense.data.Prefs
 import com.xm.expense.data.Repo
@@ -18,6 +23,7 @@ import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.Ledger
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
+import com.xm.expense.ui.WidgetTheme
 import java.time.LocalDate
 import java.util.Calendar
 
@@ -187,6 +193,37 @@ class DailyWidgetProvider : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_daily)
             val app = context.applicationContext
 
+            // ---- 主题（v0.27）：先上色，后面所有内容都画在选好的这套底上 ----
+            val theme = WidgetTheme.of(Prefs(app).widgetTheme)
+            // 默认那套仍走 @color/widget_*（values-night 会跟着系统深色换），
+            // 手选的其他主题则写死：用户的选择优先于系统跟随。
+            val inkColor = if (theme == WidgetTheme.PORCELAIN) {
+                app.getColor(R.color.widget_ink)
+            } else {
+                theme.ink.toArgb()
+            }
+            val mutedColor = if (theme == WidgetTheme.PORCELAIN) {
+                app.getColor(R.color.widget_muted)
+            } else {
+                theme.muted.toArgb()
+            }
+            val trackColor = if (theme == WidgetTheme.PORCELAIN) {
+                app.getColor(R.color.widget_track)
+            } else {
+                theme.track.toArgb()
+            }
+            views.setInt(R.id.widget_root, "setBackgroundResource", cardRes(theme))
+            if (theme != WidgetTheme.PORCELAIN) {
+                listOf(
+                    R.id.widget_brand, R.id.widget_hero, R.id.widget_period_value,
+                    R.id.widget_balance_value, R.id.widget_elapsed, R.id.widget_daily
+                ).forEach { views.setTextColor(it, inkColor) }
+                listOf(
+                    R.id.widget_date, R.id.widget_today_label, R.id.widget_period_label,
+                    R.id.widget_balance_label, R.id.widget_daily_label
+                ).forEach { views.setTextColor(it, mutedColor) }
+            }
+
             views.setOnClickPendingIntent(R.id.widget_root, openApp(app))
             views.setOnClickPendingIntent(R.id.widget_plus, openAdd(app))
             // 矮版：少一行说明，别把待还那行顶出去
@@ -202,13 +239,21 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_balance_value, "—")
                 views.setTextViewText(R.id.widget_elapsed, app.getString(R.string.widget_no_period_hint))
                 views.setTextViewText(R.id.widget_daily, "—")
-                views.setProgressBar(R.id.widget_bar, 100, 0, false)
+                views.setImageViewBitmap(R.id.widget_bar, barBitmap(0, trackColor, inkColor))
                 views.setViewVisibility(R.id.widget_alert, View.GONE)
                 return views
             }
 
             views.setTextViewText(R.id.widget_hero, Money.formatYuan(data.todaySpent))
-            views.setTextColor(R.id.widget_hero, color(app, if (data.warn) R.color.widget_alert_border else R.color.widget_ink))
+            if (data.warn) {
+                // 警示色优先于主题色：主题只管「平时长什么样」，触线要说的话不能被主题改掉
+                views.setTextColor(R.id.widget_hero, app.getColor(R.color.widget_alert_border))
+            } else if (theme != WidgetTheme.PORCELAIN) {
+                views.setTextColor(R.id.widget_hero, inkColor)
+            } else {
+                // 默认主题：不触线就是资源里的墨色（深色模式下自动变亮）
+                views.setTextColor(R.id.widget_hero, app.getColor(R.color.widget_ink))
+            }
 
             views.setTextViewText(R.id.widget_period_value, Money.formatYuan(data.periodSpent))
             views.setTextViewText(R.id.widget_balance_value, Money.formatYuan(data.balance))
@@ -218,7 +263,10 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 app.getString(R.string.widget_elapsed, data.daysElapsed, data.totalDays)
             )
             views.setTextViewText(R.id.widget_daily, Money.formatYuan(data.dailyAvg))
-            views.setProgressBar(R.id.widget_bar, 100, data.progressPercent(), false)
+            views.setImageViewBitmap(
+                R.id.widget_bar,
+                barBitmap(data.progressPercent(), trackColor, inkColor)
+            )
 
             // 没欠款就整行隐藏：留一条「待还 ¥0.00」等于每天提醒用户「你没欠钱」
             if (data.debt > 0L) {
@@ -231,8 +279,39 @@ class DailyWidgetProvider : AppWidgetProvider() {
             return views
         }
 
-        /** 日期标签：`12-08 周二`。解析失败就只显示原始串，不让组件崩。 */
-        private fun dateLabel(today: String): String {
+        /** 主题 → 卡片底图。圆角与描边画在各张 drawable 里，见 widget_card_*.xml。 */
+        private fun cardRes(theme: WidgetTheme): Int = when (theme) {
+            WidgetTheme.PORCELAIN -> R.drawable.widget_card
+            WidgetTheme.INK -> R.drawable.widget_card_ink
+            WidgetTheme.MIST -> R.drawable.widget_card_mist
+            WidgetTheme.EMBER -> R.drawable.widget_card_ember
+        }
+
+        /**
+         * 整条进度条现画成位图（v0.27）。
+         *
+         * 画布固定 480×24 px、由 ImageView 的 fitXY 拉到实际宽度：
+         * 小组件只有 4dp 高，位图再大也只是浪费内存，缩小反而锯齿明显，这个比例刚好。
+         * 填充最少给一个圆头宽度，否则「今天一笔都没花」时进度条会看起来坏掉。
+         */
+        private fun barBitmap(percent: Int, trackColor: Int, fillColor: Int): Bitmap {
+            val w = 480
+            val h = 24
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val r = h / 2f
+            paint.color = trackColor
+            canvas.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), r, r, paint)
+            val fillW = w.toFloat() * percent.coerceIn(0, 100) / 100f
+            if (fillW > 0f) {
+                paint.color = fillColor
+                canvas.drawRoundRect(RectF(0f, 0f, maxOf(fillW, h.toFloat()), h.toFloat()), r, r, paint)
+            }
+            return bmp
+        }
+
+        /** 日期标签：`12-08 周二`。解析失败就只显示原始串，不让组件崩。 */        private fun dateLabel(today: String): String {
             val date = runCatching { LocalDate.parse(today) }.getOrNull() ?: return today
             val week = when (date.dayOfWeek.value) {
                 1 -> "周一"

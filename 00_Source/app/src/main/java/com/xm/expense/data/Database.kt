@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 21
+        const val DB_VERSION = 22
     }
 
     /**
@@ -196,6 +196,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 19) addV19(db)
         if (oldVersion < 20) addV20(db)
         if (oldVersion < 21) addV21(db)
+        if (oldVersion < 22) addV22(db)
     }
 
     /**
@@ -253,6 +254,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v21：纯公告版本（v0.26 前台服务代发岛卡），无结构变更。 */
     private fun addV21(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v22：纯公告版本（v0.27 主题），无结构变更。 */
+    private fun addV22(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -748,6 +754,52 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.27', -21, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.27-announce",
+                "v0.27 更新公告",
+                """
+                # v0.27 更新公告
+                > 更新日期：2026-12-09
+
+                ## 岛先放着，这版做主题
+                你说不改了，那就照现状收工。这一版只做一件新事：**设置里的「主题」**。
+
+                ## 两个选择器，不是一个开关
+                - **APP 主题**：纸墨（原来的样子）、澎湃蓝、小米橙、青竹、夜航（深色）
+                - **小部件主题**：纸白、墨黑、雾蓝、暮橙
+
+                为什么拆成两个：桌面要配壁纸、App 要配眼睛，是两件不相关的事。
+                绑成一个开关就变成「要么都亮要么都暗」，怎么选都别扭。
+                所以深色 App + 浅色桌面，是允许的。
+
+                ## 预览画的是真东西
+                每个小方片上用的就是那套主题自己的底色、卡片面、强调色，
+                不是随手画的色块——选之前看到什么，选之后就是什么。
+
+                ## 几个必须说清楚的取舍
+                1. **主题只换颜色，不换字号和间距**。排版骨架跟着主题抖，每套都会难看。
+                2. **「纸墨」保持原样**。升级上来什么都不点，看上去跟 v0.26 一模一样。
+                3. **小部件的警示行和「+」按钮不跟主题变**。橙＝欠钱、蓝＝记一笔，
+                这两个颜色是约定，跟着主题漂移就失效了。
+                4. 小部件进度条从系统控件改成**按主题现画**：系统那个进度条在桌面
+                换不了填充色（RemoteViews 传不进 ColorStateList），只能自己画。
+
+                ## 怎么用
+                设置 → 主题。点一下立刻生效，不用重启。
+                换小部件主题会**立刻推一次桌面**，不用等下一次记账或零点刷新。
+
+                ## 数据
+                无结构变更（DB_VERSION 22 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

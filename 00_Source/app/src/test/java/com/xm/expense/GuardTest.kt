@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 21", db.contains("const val DB_VERSION = 21"))
+        assertTrue("版本号必须是 22", db.contains("const val DB_VERSION = 22"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -556,6 +556,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 21 分支，老用户升上来收不到 v0.26 的前台服务公告",
             db.contains("if (oldVersion < 21) addV21(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 22 分支，老用户升上来收不到 v0.27 的主题公告",
+            db.contains("if (oldVersion < 22) addV22(db)")
         )
     }
 
@@ -947,15 +951,17 @@ class GuardTest {
 
         val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
         assertTrue("必须有主数字", layout.contains("@+id/widget_hero"))
-        assertTrue("必须有账期进度条", layout.contains("<ProgressBar"))
-        assertTrue("进度条要用自定义 drawable", layout.contains("@drawable/widget_progress"))
+        // v0.27：进度条从 ProgressBar 换成 ImageView——ProgressBar 的填充色在
+        // RemoteViews 里换不了（setProgressTintList 吃 ColorStateList，传不进去），
+        // 主题化必须自己画位图。断言的是「能按主题着色」，不是某一种控件。
+        assertTrue("必须有账期进度条", layout.contains("@+id/widget_bar"))
         assertTrue("主数字要能自适应长度", layout.contains("autoSizeTextType=\"uniform\""))
         assertTrue("必须有待还警示行", layout.contains("@+id/widget_alert"))
         assertTrue("必须有记一笔按钮", layout.contains("@+id/widget_plus"))
 
         val provider = src("ui/widget/DailyWidgetProvider.kt")
-        assertTrue("必须真的设置进度", provider.contains("setProgressBar("))
-        assertTrue("无账期也要给 0 进度，不能留着上一次的值", provider.contains("widget_bar, 100, 0, false"))
+        assertTrue("必须真的画进度", provider.contains("barBitmap("))
+        assertTrue("无账期也要给 0 进度，不能留着上一次的值", provider.contains("barBitmap(0, trackColor, inkColor)"))
         assertTrue("待还 0 要整行隐藏，不许显示「待还 ¥0.00」", provider.contains("widget_alert, View.GONE"))
         assertTrue("整卡要能打开 App", provider.contains("widget_root"))
         assertTrue("「+」要能直达记一笔", provider.contains("EXTRA_OPEN_ADD"))
@@ -1150,5 +1156,89 @@ class GuardTest {
         assertFalse("设置页不许再调模板自检", panel.contains("islandSelfTestTemplate("))
         val state = src("ui/AppState.kt")
         assertFalse("AppState 不许留模板自检入口", state.contains("islandSelfTestTemplate("))
+    }
+
+    // ---------------- v0.27：主题（APP / 小部件分开选） ----------------
+
+    @Test
+    fun `主题切换必须是真的换色，而不是只改一个名字`() {
+        // 最容易做假的地方是「选项能点、点了存进偏好、界面一点不变」。
+        // 这条守卫锁的是链路：Palette 读 ThemeState，ThemeState 由设置页写。
+        val theme = src("ui/Theme.kt")
+        assertTrue(
+            "Palette 必须是从 ThemeState 派生的只读视图，写死常量就换不了主题",
+            theme.contains("private val t: Tone get() = ThemeState.app.tone")
+        )
+        assertTrue(
+            "Palette.Paper 必须是 getter",
+            theme.contains("val Paper: Color get() = t.paper")
+        )
+        assertTrue(
+            "深色主题必须走 darkColorScheme，否则输入框与弹窗按浅色算，深色下糊成一片",
+            theme.contains("darkColorScheme(")
+        )
+        val spec = src("ui/Themes.kt")
+        assertTrue("APP 主题必须是枚举", spec.contains("enum class AppTheme("))
+        assertTrue("小部件主题必须是独立的一套", spec.contains("enum class WidgetTheme("))
+        assertTrue(
+            "主题 id 必须存字符串：存序号会在中间插新主题时整体错位",
+            spec.contains("val id: String")
+        )
+        assertTrue("未知 id 必须兜底回默认，不能白屏", spec.contains("?: PAPER"))
+    }
+
+    @Test
+    fun `设置页必须有主题栏目且 APP 与小部件分开选`() {
+        val settings = src("ui/SettingsPage.kt")
+        assertTrue("设置页必须挂主题面板", settings.contains("ThemePanel(state = state"))
+        val panel = src("ui/ThemePanel.kt")
+        assertTrue("必须能选 APP 主题", panel.contains("AppTheme.entries.forEach"))
+        assertTrue("必须能选小部件主题", panel.contains("WidgetTheme.entries.forEach"))
+        assertTrue("选 APP 主题要真的落地", panel.contains("state.setAppTheme(theme)"))
+        assertTrue("选小部件主题要真的落地", panel.contains("state.setWidgetTheme(theme)"))
+        val state = src("ui/AppState.kt")
+        assertTrue(
+            "启动时必须恢复主题，否则冷启动先闪一帧默认色再跳过去",
+            state.contains("ThemeState.restore(prefs.appTheme, prefs.widgetTheme)")
+        )
+        assertTrue(
+            "换小部件主题后必须立刻推桌面，不然点完没有任何变化",
+            state.contains("DailyWidgetProvider.refreshAll(appContext)")
+        )
+        val prefs = src("data/Prefs.kt")
+        assertTrue("APP 主题必须落库", prefs.contains("\"app_theme\""))
+        assertTrue(
+            "小部件主题必须独立落库（和 APP 共用一个键就变成「要么都亮要么都暗」）",
+            prefs.contains("\"widget_theme\"")
+        )
+    }
+
+    @Test
+    fun `小组件必须按所选主题换底图与字色`() {
+        // RemoteViews 两个坑：换不了 ProgressBar 的填充色，也扛不住 setBackgroundColor
+        // （会把 22dp 圆角抹成直角）。所以底色换整张 drawable，进度条改成现画位图。
+        val widget = src("ui/widget/DailyWidgetProvider.kt")
+        assertTrue("必须读小部件主题", widget.contains("WidgetTheme.of(Prefs(app).widgetTheme)"))
+        assertTrue(
+            "底板必须换整张 drawable",
+            widget.contains("setBackgroundResource")
+        )
+        assertTrue("必须按主题改字色", widget.contains("setTextColor(it, inkColor)"))
+        assertTrue(
+            "进度条必须现画位图，RemoteViews 换不了 ProgressBar 的填充色",
+            widget.contains("setImageViewBitmap(")
+        )
+        assertTrue("默认主题仍要跟着系统深色走（走 values-night 的资源色）", widget.contains("R.color.widget_track"))
+        val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
+        assertFalse(
+            "布局里不许再留 ProgressBar（它不接受运行时着色）",
+            layout.contains("<ProgressBar")
+        )
+        listOf("widget_card_ink", "widget_card_mist", "widget_card_ember").forEach { name ->
+            assertTrue(
+                "缺少 $name.xml，换主题会退回默认底图",
+                File(moduleRoot, "src/main/res/drawable/$name.xml").exists()
+            )
+        }
     }
 }

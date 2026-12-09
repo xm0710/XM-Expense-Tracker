@@ -168,8 +168,41 @@ class AppState(context: Context) {
     }
 
     init {
+        // 主题要在第一帧之前恢复：否则先闪一下默认的纸墨再跳到用户选的那套，
+        // 冷启动时这一帧是看得见的白闪。
+        ThemeState.restore(prefs.appTheme, prefs.widgetTheme)
         categories = runCatching { repo.categories() }.getOrDefault(emptyList())
         refresh()
+    }
+
+    // ---------------- 主题（v0.27） ----------------
+
+    /** 当前 APP 主题。读的是 [ThemeState]，所以换主题后所有页面自动重组。 */
+    val appTheme: AppTheme get() = ThemeState.app
+
+    /** 当前小组件主题（桌面上的那张卡）。 */
+    val widgetTheme: WidgetTheme get() = ThemeState.widget
+
+    /**
+     * 换 APP 主题：先落地 [ThemeState]（界面立刻变），再写偏好（下次启动还是它）。
+     *
+     * 不调 `refresh()`：主题跟账本数据无关，全量重读一次库只是白等。
+     */
+    fun setAppTheme(theme: AppTheme) {
+        ThemeState.app = theme
+        prefs.appTheme = theme.id
+    }
+
+    /**
+     * 换小组件主题：写偏好后**立刻推一次桌面**。
+     *
+     * 不推的话要等到下一次记账或 00:05 才变——用户点完看不到任何变化，
+     * 会以为这个开关没生效。
+     */
+    fun setWidgetTheme(theme: WidgetTheme) {
+        ThemeState.widget = theme
+        prefs.widgetTheme = theme.id
+        runCatching { DailyWidgetProvider.refreshAll(appContext) }
     }
 
     /**

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件卡片底 · 墨黑（v0.27）。
+
+  为什么每套主题一个 drawable，而不是运行时 setBackgroundColor：
+  `setBackgroundColor` 会把 22dp 圆角一起抹成直角方块，桌面上立刻变成「一块糊上去的色板」。
+  RemoteViews 只允许 `setInt(id, "setBackgroundResource", ...)` 换整张底图，
+  所以圆角与描边只能跟着画在各自的 drawable 里。
+
+  颜色写死、不引用 @color/widget_*：用户既然手选了这套主题，
+  就不该在系统切深色时被自动改掉——选择优先于跟随。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#15171A" />
+    <stroke
+        android:width="2dp"
+        android:color="#3A414B" />
+    <corners android:radius="22dp" />
+</shape>

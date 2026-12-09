@@ -1,8 +1,10 @@
 package com.xm.expense.ui
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -13,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 视觉方向：纸 + 墨，克制版（v0.17）。
+ * 视觉方向：纸 + 墨，克制版（v0.17）；v0.27 起多主题，颜色从这里读当前生效的那套。
  *
  * v0.16 及以前叫「粗野主义」：2dp 纯黑边框把每张卡、每个按钮都框起来。单个卡片看是有性格的，
  * 但设置页那种「卡里套卡、每个按钮都描一圈黑」的密度下，黑线会连成一张网——用户的反馈是
@@ -28,54 +30,60 @@ import androidx.compose.ui.unit.sp
  * 数字仍然一律等宽：记账应用最怕数字看不清，扫一眼要能比大小。
  */
 object Palette {
-    /** 暖白纸底。比卡片深一档，卡片才能「浮」出来而不需要描边。 */
-    val Paper = Color(0xFFF3F0E9)
+    /**
+     * v0.27 起，这里是**只读视图**，真正的值来自 [ThemeState.app]。
+     *
+     * 为什么不是「改成语义上更正确的 CompositionLocal」：`Palette.Xxx` 在界面里
+     * 被上百处引用，改读取方式要动上百个调用点，而这上百处里没有一处会因此变清楚。
+     * 改成 getter 后，调用点一个字都不用动，换主题却已经全局生效——
+     * 代价只是这些属性不再是编译期常量，不能用在 `const` 场景（本来也没有）。
+     */
+    private val t: Tone get() = ThemeState.app.tone
 
-    /** 卡片面：纯白。 */
-    val Card = Color(0xFFFFFFFF)
+    /** 页面底色。比卡片深一档，卡片才浮得出来。 */
+    val Paper: Color get() = t.paper
+
+    /** 卡片面。 */
+    val Card: Color get() = t.card
 
     /** 下沉面：输入框、次级按钮、芯片、进度槽。 */
-    val Sunken = Color(0xFFEDE9DF)
+    val Sunken: Color get() = t.sunken
 
-    val Ink = Color(0xFF1B1A17)
+    val Ink: Color get() = t.ink
 
     /** 说明文字。比正文浅一档，但保证在纸底上仍有对比度。 */
-    val Muted = Color(0xFF7B766B)
+    val Muted: Color get() = t.muted
 
-    /**
-     * 线：**只做 1dp 结构线**，不再是 2dp 黑框。
-     *
-     * 这个名字被几十处引用，改值比改名安全；语义已从「黑框」变成「细分割」。
-     */
-    val Line = Color(0xFFE3DCCD)
+    /** 线：只做 1dp 结构线。名字被几十处引用，改值比改名安全。 */
+    val Line: Color get() = t.line
 
     /** 固定必扣池：灰。它已经承诺出去了，不参与日常。 */
-    val Fixed = Color(0xFF8C8A85)
+    val Fixed: Color get() = t.fixed
 
-    /** 基础生存池：蓝。吃饭通勤，红线。 */
-    val Base = Color(0xFF3E6E8E)
+    /** 基础生存池。吃饭通勤，红线。 */
+    val Base: Color get() = t.base
 
-    /** 弹性快乐池：琥珀。独立开关。 */
-    val Flex = Color(0xFFE5653A)
+    /** 弹性快乐池。独立开关。 */
+    val Flex: Color get() = t.flex
 
     /**
-     * 弹性享乐池：深紫。
+     * 弹性享乐池。
      *
      * 必须和 Flex（日常弹性）在色相上明确分开——这两个池子一个「随手花」、
      * 一个「只能最后花」，用同一个颜色会让用户以为它们是一个池子。
      */
-    val Pleasure = Color(0xFF7A5AA8)
+    val Pleasure: Color get() = t.pleasure
 
     /** 语义色：只在表达状态时出现。 */
-    val Yellow = Color(0xFFC8891B)
-    val Orange = Color(0xFFD9722B)
-    val Red = Color(0xFFB3261E)
+    val Yellow: Color get() = t.yellow
+    val Orange: Color get() = t.orange
+    val Red: Color get() = t.red
 
-    /** 主操作蓝：只给悬浮「+」和「今」用。全应用唯一的饱和色按钮。 */
-    val Accent = Color(0xFF2B6FE0)
+    /** 主操作色：只给悬浮「+」和「今」、以及选中态用。 */
+    val Accent: Color get() = t.accent
 
     /** 收入绿：与支出（墨色）区分，只在收支对照时出现。 */
-    val Income = Color(0xFF2F7D5B)
+    val Income: Color get() = t.income
 }
 
 /**
@@ -101,18 +109,44 @@ object Space {
     val row = 6.dp
 }
 
-private val Scheme = lightColorScheme(
-    primary = Palette.Ink,
-    onPrimary = Palette.Card,
-    secondary = Palette.Base,
-    onSecondary = Palette.Card,
-    background = Palette.Paper,
-    onBackground = Palette.Ink,
-    surface = Palette.Card,
-    onSurface = Palette.Ink,
-    error = Palette.Red,
-    onError = Palette.Card
-)
+/**
+ * 配色方案由当前主题现算（v0.27）。
+ *
+ * 之前是一个 `private val Scheme`（编译期常量）。主题一多就不能再固定：
+ * 深色的「夜航」必须走 `darkColorScheme`，否则 Material 的默认可见性判断
+ * （比如 OutlinedTextField 的描边、Dialog 的遮罩）会按浅色算，深色下直接糊掉。
+ */
+private val currentScheme: ColorScheme
+    get() {
+        val t = ThemeState.app.tone
+        return if (t.dark) {
+            darkColorScheme(
+                primary = t.ink,
+                onPrimary = t.card,
+                secondary = t.base,
+                onSecondary = t.card,
+                background = t.paper,
+                onBackground = t.ink,
+                surface = t.card,
+                onSurface = t.ink,
+                error = t.red,
+                onError = t.card
+            )
+        } else {
+            lightColorScheme(
+                primary = t.ink,
+                onPrimary = t.card,
+                secondary = t.base,
+                onSecondary = t.card,
+                background = t.paper,
+                onBackground = t.ink,
+                surface = t.card,
+                onSurface = t.ink,
+                error = t.red,
+                onError = t.card
+            )
+        }
+    }
 
 /** 金额一律等宽：等宽字体下每一位数字等宽，扫视时能直接比大小。 */
 val MoneyStyle = TextStyle(
@@ -158,7 +192,7 @@ private val AppTypography = Typography(
 @Composable
 fun XMExpenseTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = Scheme,
+        colorScheme = currentScheme,
         typography = AppTypography,
         content = content
     )
