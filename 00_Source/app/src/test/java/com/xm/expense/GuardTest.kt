@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 19", db.contains("const val DB_VERSION = 19"))
+        assertTrue("版本号必须是 20", db.contains("const val DB_VERSION = 20"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -548,6 +548,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 19 分支，老用户升上来收不到 v0.24 的提升通知公告",
             db.contains("if (oldVersion < 19) addV19(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 20 分支，老用户升上来收不到 v0.25 的提升通知修正",
+            db.contains("if (oldVersion < 20) addV20(db)")
         )
     }
 
@@ -793,18 +797,23 @@ class GuardTest {
 
     @Test
     fun `提升通知必须真的向系统申请`() {
-        // v0.24：Android 16 的「超级岛」＝系统提升通知（promoted ongoing）。
+        // v0.25：Android 16 的「超级岛」＝系统提升通知（promoted ongoing）。
         // 只往 extras 塞 `android.requestPromotedOngoing` 只是声明意图，
         // 真正生效要调 Notification.Builder.setRequestPromotedOngoing(true)。
-        // 参考 App（灵动蓝盒 1.7.1）dex 里就是这么反射调的。
+        // 注意 compat Builder 里没有平台 Builder（v0.24 摸 mBuilder 直接 NoSuchField 被吞掉），
+        // 只能走 Notification.Builder.recoverBuilder 拿回平台 Builder，再重新 build 发出去。
         val provider = src("util/island/PromotedIsland.kt")
         assertTrue(
-            "投递层必须真的调用 setRequestPromotedOngoing",
+            "必须通过 recoverBuilder 拿回平台 Builder",
+            provider.contains("Notification.Builder.recoverBuilder(")
+        )
+        assertTrue(
+            "必须真的调用 setRequestPromotedOngoing",
             provider.contains("\"setRequestPromotedOngoing\"")
         )
         assertTrue(
-            "必须提供统一的 Builder 入口，三类通知才都吃到提升申请",
-            provider.contains("fun newBuilder(")
+            "重建出的通知必须真的拿去 notify（否则提升申请白打）",
+            provider.contains("nm.notify(id, out)")
         )
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             assertTrue("$file 必须走统一 Builder 入口", src(file).contains("PromotedIsland.newBuilder("))

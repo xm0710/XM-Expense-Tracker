@@ -43,8 +43,8 @@ android {
         // v0.15：三类通知收进一个开关（收支回执/待确认/每日核对），关掉即全静默、
         //       闹钟一并取消；渠道 id 与偏好键改中性名并自动迁移旧值。DB 无结构变更
         // v0.17：观感重做（1dp 细线 + 三档圆角 + 主按钮唯一实心）+ 近期公告补到 v0.17 + 更新弹窗渲染 Markdown。DB 无结构变更
-        versionCode = 49
-        versionName = "0.24.0"
+        versionCode = 50
+        versionName = "0.25.0"
     }
 
     testOptions {

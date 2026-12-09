@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 19
+        const val DB_VERSION = 20
     }
 
     /**
@@ -194,6 +194,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 17) addV17(db)
         if (oldVersion < 18) addV18(db)
         if (oldVersion < 19) addV19(db)
+        if (oldVersion < 20) addV20(db)
     }
 
     /**
@@ -241,6 +242,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v19：纯公告版本（v0.24 提升通知真的申请），无结构变更。 */
     private fun addV19(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v20：纯公告版本（v0.25 换成 recoverBuilder 真打提升申请），无结构变更。 */
+    private fun addV20(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -736,6 +742,46 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.25', -19, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.25-announce",
+                "v0.25 更新公告",
+                """
+                # v0.25 更新公告
+                > 更新日期：2026-12-09
+
+                ## 上一版的提升申请根本没打上
+                我核了 androidx.core 1.13.1 里 `NotificationCompat` 的 Builder 内部类：它**没有** `mBuilder` 这个字段
+                （javap 列出来的只有 `mNotification`、`mSmallIcon`、`mChannelId` 这些）。
+                上一版摸 `mBuilder` 反射必抛 `NoSuchFieldException`，又被 try/catch 静默吞掉——
+                所以那一版等于什么都没做，你看到的紫底黑块是必然的。
+
+                ## 这一版真的走官方后门
+                `Notification.Builder.recoverBuilder(context, notification)` 从已有通知拿回**平台 Builder**，
+                反射调 `setRequestPromotedOngoing(true)`，再 `build()` 出一条新的、带提升申请的通知。
+                这条新对象必须真的拿去 `notify`——旧的那条提升申请不在身上。
+
+                顺手修了两个连带问题：
+                - 参数（六个图片槽、焦点参数 JSON 等）改成贴在**重建后的对象**上，否则又贴回旧对象；
+                - 重建出的是另一个对象时，参数同步回贴一份给调用方，「岛自检」数岛键才不会数错。
+
+                ## 验收
+                左边彩色应用图标 + 中间「XM记账 / 支出 ¥25.00：微信 · 待确认」 + 右边空着 = 真岛。
+
+                如果还是紫底黑块，把自检回话发我。下一个要查的是**提升通知权限**到底授没授予——
+                Android 16 上 `POST_PROMOTED_NOTIFICATIONS` 是运行时权限，没授予时我们打的申请会被系统直接丢掉。
+
+                ## 数据
+                无结构变更（DB_VERSION 20 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

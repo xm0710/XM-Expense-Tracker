@@ -206,7 +206,10 @@ object PromotedIsland {
         val islandTitle = appName
         val islandText = if (text.isBlank()) title else "$title：$text"
 
-        n.extras.putAll(
+        // v0.25.0：先申请提升通知，再往对象上贴参数——recoverBuilder 会新建对象，
+        // 参数贴在旧对象上等于白贴，所以顺序不能反。
+        val out = promoteOngoing(context, n)
+        out.extras.putAll(
             Bundle().apply {
                 putBoolean(KEY_REQUEST_PROMOTED, true)
                 putString(KEY_SHORT_CRITICAL, shortCritical)
@@ -235,10 +238,16 @@ object PromotedIsland {
                 )
             }
         )
-        n.extras.putBundle(EXTRA_PICS, picsBundle(icon))
-        n.extras.putString(EXTRA_PARAM, focusParam(islandTitle, islandText, shortCritical))
-        n.flags = n.flags or FLAG_SUPERX
-        return n
+        out.extras.putBundle(EXTRA_PICS, picsBundle(icon))
+        out.extras.putString(EXTRA_PARAM, focusParam(islandTitle, islandText, shortCritical))
+        out.flags = out.flags or FLAG_SUPERX
+        // 重建出的是新对象时，把同一份参数也贴回入参：
+        // 自检要数岛键个数，数的是调用方手里那条通知，不能让两份对不上。
+        if (out !== n) {
+            n.extras.putAll(out.extras)
+            n.flags = out.flags
+        }
+        return out
     }
 
     /**
@@ -262,7 +271,9 @@ object PromotedIsland {
         // 岛卡片按真机验证过的形态来：ongoing、不自动消失，由我们限时收。
         // （验证过的那条就是 ongoing；autoCancel 的普通通知在部分版本上会被当静态通知处理。）
         n.flags = (n.flags and Notification.FLAG_AUTO_CANCEL.inv()) or Notification.FLAG_ONGOING_EVENT
-        decorate(app, n, title, text, shortCritical, leftTemplate)
+        // decorate 可能返回**另一个对象**（提升通知要 recoverBuilder 重新 build），
+        // 所以必须用它去 notify，不能还用入参。
+        val out = decorate(app, n, title, text, shortCritical, leftTemplate)
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         // v0.23.0：照参考 App 的路子——挂参数前把小米服务框架的出网掐掉 0.7 秒，
         // 让开放平台的 APP_ID 鉴权请求发不出去，SystemUI 才肯按本地参数排岛。
@@ -270,7 +281,7 @@ object PromotedIsland {
         val blocked = XmsfGate.block()
         try {
             if (blocked) android.os.SystemClock.sleep(XmsfGate.SETTLE_MS)
-            nm.notify(id, n)
+            nm.notify(id, out)
         } finally {
             if (blocked) main.postDelayed({ runCatching { XmsfGate.restore() } }, XmsfGate.RESTORE_DELAY_MS)
         }
@@ -300,30 +311,37 @@ object PromotedIsland {
     fun gateNote(): String = XmsfGate.describe()
 
     /**
-     * 造一个**已经申请「提升通知」**的 Builder。
+     * 造通知的统一入口。
      *
-     * v0.24.0：Android 16 起，「超级岛」走的是系统那套提升通知（promoted ongoing），
-     * 光往 extras 里塞 `android.requestPromotedOngoing` 只是声明意图，真正生效要调
-     * `Notification.Builder.setRequestPromotedOngoing(true)`——参考 App 的 dex 里
-     * 就是这么反射调的（`const-string "setRequestPromotedOngoing"`，参数 `Boolean.TYPE`）。
-     *
-     * `NotificationCompat.Builder` 不暴露这个方法，只能摸到它内部的平台 Builder 再反射，
-     * 拿不到就静静退回普通 Builder——上不了岛也不能让通知发不出去。
+     * 三类通知与自检卡都从这里出，避免哪天某一处又漏挂东西。
+     * 提升通知的申请**不在这里**——`NotificationCompat.Builder`（core 1.13.1）内部
+     * 根本没有平台 Builder 字段（已用 javap 核对：只有 `mNotification`/`mSmallIcon` 等），
+     * 拿 `mBuilder` 反射只会抛 NoSuchFieldException 被静默吞掉。真正的申请见 [promoteOngoing]。
      */
-    fun newBuilder(context: Context, channel: String): NotificationCompat.Builder {
-        val builder = NotificationCompat.Builder(context, channel)
-        runCatching {
-            val field = NotificationCompat.Builder::class.java.getDeclaredField("mBuilder")
-            field.isAccessible = true
-            val platform = field.get(builder) ?: return@runCatching
-            val method = platform.javaClass.getMethod(
-                "setRequestPromotedOngoing",
-                Boolean::class.javaPrimitiveType
-            )
-            method.invoke(platform, true)
-        }
-        return builder
-    }
+    fun newBuilder(context: Context, channel: String): NotificationCompat.Builder =
+        NotificationCompat.Builder(context, channel)
+
+    /**
+     * 把一条已经建好的通知改造成「提升通知」（promoted ongoing）。
+     *
+     * v0.25.0：Android 16 的超级岛认的是系统提升通知，必须真的调
+     * `Notification.Builder.setRequestPromotedOngoing(true)`——参考 App 的 dex 里就是这么反射调的。
+     *
+     * compat 的 Builder 里没有平台 Builder，所以走官方后门 `Notification.Builder.recoverBuilder`：
+     * 拿回平台 Builder → 反射打上申请 → 重新 build。拿不到/调不通就原样返回，
+     * 上不了岛也不能让通知发不出去。
+     *
+     * 返回值可能是**另一个对象**（recoverBuilder 重新 build 出来的），调用方必须拿它去 notify。
+     */
+    private fun promoteOngoing(context: Context, n: Notification): Notification = runCatching {
+        val builder = Notification.Builder.recoverBuilder(context, n)
+        val method = builder.javaClass.getMethod(
+            "setRequestPromotedOngoing",
+            Boolean::class.javaPrimitiveType
+        )
+        method.invoke(builder, true)
+        builder.build()
+    }.getOrNull() ?: n
 
     /**
      * 自检：用与生产完全相同的路径发一张样本卡。
