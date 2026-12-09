@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import com.xm.expense.util.island.PromotedIsland
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +54,24 @@ class IslandIconTest {
         assertNotNull("通知必须带小图标", small)
         assertEquals("小图标必须是位图 Icon，不能是剪影资源", Icon.TYPE_BITMAP, small.type)
         assertNotNull("小图标位图必须能解码出来", small.loadDrawable(context()))
+    }
+
+    @Test
+    fun `掐网不可用时照样把通知发出去`() {
+        // 掐网只是「能不能上岛」的加分项，不许变成「发不出通知」的单点。
+        // 测试环境没有 Shizuku，闸门必然失败——此时通知仍必须投递成功。
+        val ctx = context()
+        val ok = PromotedIsland.post(
+            ctx,
+            4999,
+            PromotedIsland.sampleNotification(ctx),
+            "支出 ¥25.00",
+            "微信 · 待确认",
+            "¥25.00"
+        )
+        assertTrue("没有 Shizuku 也必须把通知发出去", ok)
+        assertFalse("掐网没成功就不能声称成功", com.xm.expense.util.island.XmsfGate.lastBlocked)
+        assertTrue("失败原因要能摊开给人看", com.xm.expense.util.island.XmsfGate.lastError.isNotBlank())
     }
 
     private fun slot(pics: android.os.Bundle, name: String): Icon {

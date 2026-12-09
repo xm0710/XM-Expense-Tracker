@@ -207,7 +207,8 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                         when {
                             keys < 0 -> "通知权限没开，先允许通知再自检"
                             keys == 0 -> "样本卡没发出去（无渠道或投递被拦），先点「现在试一次」确认通知通"
-                            else -> "已发样本卡（$keys 个岛键，正常 8）：岛应显示 20 秒。没上岛就点右边授权提升通知"
+                            else -> "已发样本卡（$keys 个岛键，正常 8）：岛应显示 20 秒。" +
+                                "掐网闸门——" + state.islandGateNote()
                         }
                     )
                 },

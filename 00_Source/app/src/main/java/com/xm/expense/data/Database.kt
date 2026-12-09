@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 17
+        const val DB_VERSION = 18
     }
 
     /**
@@ -192,6 +192,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 15) addV15(db)
         if (oldVersion < 16) addV16(db)
         if (oldVersion < 17) addV17(db)
+        if (oldVersion < 18) addV18(db)
     }
 
     /**
@@ -229,6 +230,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v17：纯公告版本（v0.22 小图标换成 app 图标本身），无结构变更。 */
     private fun addV17(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v18：纯公告版本（v0.23 接回掐网闸门），无结构变更。 */
+    private fun addV18(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -724,6 +730,55 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.23', -17, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.23-announce",
+                "v0.23 更新公告",
+                """
+                # v0.23 更新公告
+                > 更新日期：2026-12-09
+
+                ## 岛为什么一直上不去：系统先鉴权，后渲染
+                把参考 App（灵动蓝盒 1.7.1）的 dex 又拆了一遍，答案在它 `LC2/h` 那个方法里——
+                它发卡前用 Shizuku 跑了两条 shell：
+
+                ```
+                cmd connectivity set-chain3-enabled true
+                cmd connectivity set-package-networking-enabled false com.xiaomi.xmsf
+                ```
+
+                也就是**先把小米服务框架的网断掉，再发通知**。鉴权请求发不出去，SystemUI 只能
+                退回信任本地参数，岛才排得出来；发完再把它打开。
+
+                它自己也是个人签名包，没有开放平台的 APP_ID——走的是同一条路，不是什么特权。
+
+                ## 这一版接回了什么
+                - 新增一层「掐网闸门」：用 Shizuku 执行上面两条命令，投递窗口内断网 0.7 秒后恢复
+                - 投递顺序：断网 → 发卡 → 700ms 后恢复 → 20 秒后收卡
+                - 掐网失败（没装/没授权 Shizuku）照常发普通通知，不影响记账提醒
+                - 「岛自检」的回话里会带上闸门状态
+
+                ## 你需要做的
+                1. 装/开 Shizuku，在 Shizuku 里给 XM记账 授权（设置 → 通知提醒 → 岛自检 那一片）
+                2. 点「岛自检」
+                3. 第一次会闪一下小米服务框架的断网，属正常
+
+                ## 验收
+                卡片应该是：左边彩色应用图标 + 中间「XM记账 / 支出 ¥25.00：微信 · 待确认」，
+                右边空着，点一下回 App。如果是这样，就是真岛；仍是紫底黑块，说明断网没生效
+                （自检回话里会写明原因）。
+
+                ## 数据
+                无结构变更（DB_VERSION 18 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

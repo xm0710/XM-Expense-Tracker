@@ -740,6 +740,10 @@ class AppState(context: Context) {
     fun needsPromotedPermission(): Boolean =
         com.xm.expense.util.island.PromotedIsland.needsPromotedPermission(appContext)
 
+    /** 掐网闸门状态（上岛靠它断小米服务框架的网）。 */
+    fun islandGateNote(): String =
+        com.xm.expense.util.island.PromotedIsland.gateNote()
+
     fun reminderLabel(): String =
         com.xm.expense.domain.ReminderPlan.label(remindHour, remindMinute)
 

@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 17", db.contains("const val DB_VERSION = 17"))
+        assertTrue("版本号必须是 18", db.contains("const val DB_VERSION = 18"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -540,6 +540,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 17 分支，老用户升上来收不到 v0.22 的小图标公告",
             db.contains("if (oldVersion < 17) addV17(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 18 分支，老用户升上来收不到 v0.23 的掐网公告",
+            db.contains("if (oldVersion < 18) addV18(db)")
         )
     }
 
@@ -781,6 +785,32 @@ class GuardTest {
             "单色剪影资源已随 v0.19 的位图方案删除，不许复活",
             File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml").exists()
         )
+    }
+
+    @Test
+    fun `上岛前必须先断小米服务框架的网`() {
+        // v0.23.0：岛是「先鉴权、后渲染」的，个人包没有 APP_ID，鉴权必过不了。
+        // 参考 App（灵动蓝盒 1.7.1，dex 里 LC2/h）就是用 Shizuku 跑
+        // `cmd connectivity set-package-networking-enabled false com.xiaomi.xmsf`
+        // 把鉴权请求憋回去，SystemUI 才肯按本地参数排岛。这一层不许再被「顺手清理」掉。
+        val gate = src("util/island/XmsfGate.kt")
+        assertTrue(
+            "闸门必须断的是小米服务框架",
+            gate.contains("com.xiaomi.xmsf")
+        )
+        assertTrue(
+            "闸门必须照参考 App 用 cmd connectivity 关掉该包的网",
+            gate.contains("cmd connectivity set-package-networking-enabled false")
+        )
+        assertTrue(
+            "闸门必须先打开 chain3 总闸，否则按包规则不生效",
+            gate.contains("cmd connectivity set-chain3-enabled true")
+        )
+        assertTrue("掐网后必须能恢复", gate.contains("set-package-networking-enabled true"))
+
+        val provider = src("util/island/PromotedIsland.kt")
+        assertTrue("投递前必须过闸门", provider.contains("XmsfGate.block()"))
+        assertTrue("notify 之后必须恢复网络", provider.contains("XmsfGate.restore()"))
     }
 
     @Test

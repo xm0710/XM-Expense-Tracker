@@ -263,8 +263,17 @@ object PromotedIsland {
         // （验证过的那条就是 ongoing；autoCancel 的普通通知在部分版本上会被当静态通知处理。）
         n.flags = (n.flags and Notification.FLAG_AUTO_CANCEL.inv()) or Notification.FLAG_ONGOING_EVENT
         decorate(app, n, title, text, shortCritical, leftTemplate)
-        (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .notify(id, n)
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // v0.23.0：照参考 App 的路子——挂参数前把小米服务框架的出网掐掉 0.7 秒，
+        // 让开放平台的 APP_ID 鉴权请求发不出去，SystemUI 才肯按本地参数排岛。
+        // 掐网失败（没装/没授权 Shizuku）时照常发普通通知，不影响提醒。
+        val blocked = XmsfGate.block()
+        try {
+            if (blocked) android.os.SystemClock.sleep(XmsfGate.SETTLE_MS)
+            nm.notify(id, n)
+        } finally {
+            if (blocked) main.postDelayed({ runCatching { XmsfGate.restore() } }, XmsfGate.RESTORE_DELAY_MS)
+        }
         main.postDelayed({ runCatching { dismiss(app, id) } }, HOLD_MS)
         true
     }.getOrDefault(false)
@@ -286,6 +295,9 @@ object PromotedIsland {
     }
 
     fun needsPromotedPermission(context: Context): Boolean = !hasPromotedPermission(context)
+
+    /** 掐网闸门的一句话状态，给设置页「岛自检」回话用。 */
+    fun gateNote(): String = XmsfGate.describe()
 
     /**
      * 自检：用与生产完全相同的路径发一张样本卡。
