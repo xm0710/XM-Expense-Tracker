@@ -123,4 +123,56 @@ class IslandIconTest {
         // 改图标不该动协议层：八个键少一个，真机上就可能是「不出现」，而不是报错
         assertEquals("八个岛键必须齐全", 8, PromotedIsland.countIslandKeys(decorated()))
     }
+
+    /**
+     * 焦点参数的结构对照。
+     *
+     * v0.20.0 的真因：结构不对（`islandProperty=1`、文字放左区、缺 `iconTextInfo`）时，
+     * 系统根本不认这是岛，退回焦点通知形态——左区染色圆、中间用通知自带标题正文。
+     * 这条测试把参考 App 的字段形状钉住，改一处就红。
+     */
+    @Test
+    fun `焦点参数必须是参考 App 那份图文岛结构`() {
+        val raw = decorated().extras.getString(PromotedIsland.EXTRA_PARAM)
+        assertNotNull("必须挂上 miui.focus.param", raw)
+        val v2 = org.json.JSONObject(raw!!).getJSONObject("param_v2")
+
+        assertEquals("缺 showSmallIcon，左区会再叠一颗小图标", false, v2.getBoolean("showSmallIcon"))
+        assertTrue("islandFirstFloat 必须给", v2.has("islandFirstFloat"))
+        assertEquals("baseInfo.type 必须是 2", 2, v2.getJSONObject("baseInfo").getInt("type"))
+        assertEquals(
+            "第一行必须是应用名",
+            "XM记账",
+            v2.getJSONObject("baseInfo").getString("title")
+        )
+
+        // 图标文字块：type 0 + 指向 expand_icon 槽位
+        val anim = v2.getJSONObject("iconTextInfo").getJSONObject("animIconInfo")
+        assertEquals("animIconInfo.type 必须是 0", 0, anim.getInt("type"))
+        assertEquals("animIconInfo.src 必须指向槽位", "expand_icon", anim.getString("src"))
+
+        // 背景图：亮/暗两张，缺 picDark 夜间会掉图
+        val bg = v2.getJSONObject("picInfo")
+        assertEquals("global_light", bg.getString("pic"))
+        assertEquals("global_dark", bg.getString("picDark"))
+
+        val island = v2.getJSONObject("param_island")
+        assertEquals("islandProperty 必须是 2（1 是纯图标岛，不认文字）", 2, island.getInt("islandProperty"))
+
+        val area = island.getJSONObject("bigIslandArea")
+        val left = area.getJSONObject("imageTextInfoLeft")
+        assertTrue("左区只放图，不许塞 textInfo（v0.19 之前就是这么错的）", !left.has("textInfo"))
+        assertEquals("big_icon", left.getJSONObject("picInfo").getString("pic"))
+        assertEquals("文字必须在 imageTextInfoRight", 3, area.getJSONObject("imageTextInfoRight").getInt("type"))
+        assertEquals(
+            "第二行必须是「标题：正文」",
+            "支出 ¥25.00：微信 · 待确认",
+            area.getJSONObject("imageTextInfoRight").getJSONObject("textInfo").getString("content")
+        )
+
+        // 老结构里的自造字段必须消失：它们是我们自己拼的，参考 App 没有
+        assertTrue("不许再带 bgInfo", !v2.has("bgInfo"))
+        assertTrue("不许再带 protocol", !v2.has("protocol"))
+        assertTrue("不许再带 business", !v2.has("business"))
+    }
 }

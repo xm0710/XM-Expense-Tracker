@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 14
+        const val DB_VERSION = 15
     }
 
     /**
@@ -189,6 +189,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 12) addV12(db)
         if (oldVersion < 13) addV13(db)
         if (oldVersion < 14) addV14(db)
+        if (oldVersion < 15) addV15(db)
     }
 
     /**
@@ -211,6 +212,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v14：纯公告版本（v0.19 的左区图标换成位图），无结构变更。 */
     private fun addV14(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v15：纯公告版本（v0.20 的岛参数结构改正），无结构变更。 */
+    private fun addV15(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -706,6 +712,43 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.20', -14, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.20-announce",
+                "v0.20 更新公告",
+                """
+                # v0.20 更新公告
+                > 更新日期：2026-12-09
+
+                ## 那个卡一直不是超级岛
+                - v0.19 换成位图图标后，真机上一格没变；而且卡上是「支出 ¥25.00 / 微信 · 待确认」——
+                  这是通知自己的标题正文，不是我们塞进岛参数的「XM记账 / …：…」
+                - 这说明整包岛参数**根本没被采纳**，系统走的是**焦点通知**形态：
+                  左边一个染色圆（拿小图标当剪影）、中间通知原文、右边一张大图
+                - 从 v0.16 到现在反复看到的那个卡，一直是这个回退形态，不是岛
+
+                ## 真因：参数结构写错了
+                - 对照参考 App 的反汇编（`D2.n.a`）：`param_island.islandProperty` 是 **2**（图文岛），
+                  我们写的是 1（纯图标岛）
+                - 文字该放 `imageTextInfoRight.textInfo`，我们塞进了 `imageTextInfoLeft.textInfo`；
+                  左边只该有 `picInfo`
+                - 根上还缺 `iconTextInfo`（图 + 字的排版块）、缺 `picInfo{pic, picDark}`、
+                  缺 `showSmallIcon: false`、缺 `islandFirstFloat`
+                - 而我们多带了三个自造字段：`protocol`、`business`、`bgInfo`
+                - 这一版把焦点参数 JSON 按参考 App 逐个字段重写，其余（模板 7、左区模板 1、
+                  六个位图槽位、superx 那组开关）保持不变
+
+                ## 说明
+                - 无数据结构变更（DB_VERSION 15 只多一条公告种子）
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 14", db.contains("const val DB_VERSION = 14"))
+        assertTrue("版本号必须是 15", db.contains("const val DB_VERSION = 15"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -528,6 +528,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 14 分支，老用户升上来收不到 v0.19 的岛图标公告",
             db.contains("if (oldVersion < 14) addV14(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 15 分支，老用户升上来收不到 v0.20 的岛参数结构公告",
+            db.contains("if (oldVersion < 15) addV15(db)")
         )
     }
 
@@ -984,6 +988,25 @@ class GuardTest {
             "不许再拿业务标题直接当岛标题",
             Regex("""putCharSequence\(KEY_BASE_TITLE,\s*title\)""").containsMatchIn(body)
         )
+    }
+
+    @Test
+    fun `焦点参数必须是图文岛结构而不是焦点通知结构`() {
+        // v0.20.0 的结论：结构写错（islandProperty=1、文字塞左区、缺 iconTextInfo）
+        // 时系统不认岛，退回「焦点通知」形态——左区染色圆 + 通知原文 + 右侧大图。
+        // 参考 App（D2.n.a，dex 0x0e7884）建的是：islandProperty=2 +
+        // imageTextInfoLeft 只放图 / imageTextInfoRight 放文字 + iconTextInfo + picInfo。
+        val island = src("util/island/PromotedIsland.kt")
+        val body = island.substring(island.indexOf("private fun focusParam("))
+            .substringBefore("fun icon(")
+        assertTrue("islandProperty 必须是 2", body.contains("put(\"islandProperty\", 2)"))
+        assertTrue("必须有 iconTextInfo", body.contains("put(\"iconTextInfo\""))
+        assertTrue("必须有 imageTextInfoRight", body.contains("put(\"imageTextInfoRight\""))
+        assertTrue("必须给 showSmallIcon", body.contains("put(\"showSmallIcon\", false)"))
+        assertTrue("背景图必须给 picDark", body.contains("put(\"picDark\""))
+        assertFalse("不许再带 bgInfo（参考 App 没有这个字段）", body.contains("bgInfo"))
+        assertFalse("不许再带自造 business 字段", body.contains("\"business\""))
+        assertFalse("左区不许再塞 textInfo", body.contains("put(\"subTitle\""))
     }
 
     @Test

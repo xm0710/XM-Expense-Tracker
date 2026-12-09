@@ -63,6 +63,19 @@ import org.json.JSONObject
  *   我们跟着设 color 只是把回退形态染成墨色而已，属于对着错误现象做修正，已删。
  * - `setLargeIcon` 那边参考 App 给的是 **Bitmap**（被接管那条通知的大图），
  *   不是 Icon；岛卡片右侧那块图就是它。
+ *
+ * ## v0.20.0：左区还是圆，因为整条通知根本没被当成岛
+ *
+ * v0.19.0 换成位图之后真机截图**一点没变**，而且卡上是「支出 ¥25.00 / 微信 · 待确认」——
+ * 那是通知自己的 title/text，不是我们塞进 `island_data.baseInfos` 的「XM记账 / …：…」。
+ * 说明 `notification.superx.*` 与 `island_data` 整包没被采纳，系统走的是**焦点通知**
+ * 形态（左区染色圆 + 通知原文 + 右侧大图）。这解释了 v0.16 以来反复看到的那个卡。
+ *
+ * 真因在 `miui.focus.param` 的 JSON 结构上：参考 App 的 `D2.n.a()` 建的是
+ * `param_island.islandProperty = 2`（图文岛）、文字放在 `imageTextInfoRight.textInfo`、
+ * 根上还有 `iconTextInfo` 与 `picInfo{pic,picDark}`、`showSmallIcon=false`；
+ * 而我们是 `islandProperty = 1`、文字塞在 `imageTextInfoLeft.textInfo`、
+ * 多带了 `protocol`/`business`/`bgInfo`。结构不对 → 不是岛。
  */
 object PromotedIsland {
 
@@ -129,7 +142,6 @@ object PromotedIsland {
 
     private const val KEY_FOCUS_PROTOCOL = "notification_focus_protocol"
     private const val KEY_ISLAND_FEATURE = "persist.sys.feature.island"
-    private const val BUSINESS = "expense_tracker"
 
     /** 位图缓存：同一张应用图标在一次进程里只光栅化一次（按目标边长分开存）。 */
     private val iconCache = HashMap<Int, Bitmap>()
@@ -334,60 +346,72 @@ object PromotedIsland {
     /**
      * 焦点参数 payload。
      *
-     * 结构：`param_v2 { protocol, business, enableFloat, updatable, ticker, tickerPic,
-     * param_island { islandProperty, bigIslandArea { imageTextInfoLeft { picInfo, textInfo }, picInfo },
-     * smallIslandArea { picInfo } }, baseInfo {…}, bgInfo {…} }`，
-     * 所有 `pic` 值都指向 [picsBundle] 里的槽位名。
+     * v0.20.0 起**逐字段照抄**参考 App（`D2.n.a()`，dex 偏移 0x0e7884–0x0e7ada），
+     * 结构是：`{"param_v2": { ticker, tickerPic, showSmallIcon, updatable, enableFloat,
+     * islandFirstFloat, baseInfo{type,title,content},
+     * iconTextInfo{title,content,animIconInfo{type,src}},
+     * picInfo{type,pic,picDark},
+     * param_island{islandProperty, bigIslandArea{imageTextInfoLeft{type,picInfo{type,pic}},
+     * imageTextInfoRight{type,textInfo{title,content}}}, smallIslandArea{picInfo{type,pic}}} }}`
+     *
+     * 以前那份是我们自己拼的：`islandProperty` 写成 1、把文字塞进 `imageTextInfoLeft.textInfo`、
+     * 多了 `protocol` / `business` / `bgInfo`、少了 `iconTextInfo` / `picInfo` / `showSmallIcon`。
+     * 结构不对，系统就整条不认岛，退回「焦点通知」形态——左区一个染色圆、中间直接用
+     * 通知自带的标题正文、右侧一张大图，正是 v0.16~v0.19 一直看到的那个卡。
      */
     private fun focusParam(title: String, content: String, ticker: String): String =
         JSONObject().apply {
             put("param_v2", JSONObject().apply {
-                put("protocol", 1)
-                put("business", BUSINESS)
-                put("enableFloat", true)
-                put("updatable", true)
                 put("ticker", ticker)
-                put("tickerPic", "ticker")
-                put("aodTitle", ticker)
-                put("aodPic", "global_light")
+                put("tickerPic", SLOT_TICKER)
+                // 左区已经给了应用图标盘，顶部再挂一颗小图标就重复了
+                put("showSmallIcon", false)
+                put("updatable", true)
+                put("enableFloat", true)
+                put("islandFirstFloat", true)
+                put("baseInfo", JSONObject().apply {
+                    put("type", 2)
+                    put("title", title)
+                    put("content", content)
+                })
+                put("iconTextInfo", JSONObject().apply {
+                    put("title", title)
+                    put("content", content)
+                    put("animIconInfo", JSONObject().apply {
+                        put("type", 0)
+                        put("src", SLOT_EXPAND_ICON)
+                    })
+                })
+                put("picInfo", JSONObject().apply {
+                    put("type", 1)
+                    put("pic", SLOT_GLOBAL_LIGHT)
+                    put("picDark", SLOT_GLOBAL_DARK)
+                })
                 put("param_island", JSONObject().apply {
-                    put("islandProperty", 1)
+                    // 2 = 图文岛（1 是纯图标岛）。参考 App 用的就是 2。
+                    put("islandProperty", 2)
                     put("bigIslandArea", JSONObject().apply {
                         put("imageTextInfoLeft", JSONObject().apply {
                             put("type", 1)
                             put("picInfo", JSONObject().apply {
                                 put("type", 1)
-                                put("pic", "big_icon")
+                                put("pic", SLOT_BIG_ICON)
                             })
+                        })
+                        put("imageTextInfoRight", JSONObject().apply {
+                            put("type", 3)
                             put("textInfo", JSONObject().apply {
                                 put("title", title)
                                 put("content", content)
                             })
                         })
-                        put("picInfo", JSONObject().apply {
-                            put("type", 1)
-                            put("pic", "big_icon")
-                        })
                     })
                     put("smallIslandArea", JSONObject().apply {
                         put("picInfo", JSONObject().apply {
                             put("type", 1)
-                            put("pic", "small_icon")
+                            put("pic", SLOT_SMALL_ICON)
                         })
                     })
-                })
-                put("baseInfo", JSONObject().apply {
-                    put("type", 2)
-                    put("title", title)
-                    put("subTitle", content)
-                    put("content", content)
-                    put("subContent", ticker)
-                    put("pic", "expand_icon")
-                })
-                put("bgInfo", JSONObject().apply {
-                    put("type", 2)
-                    put("color", "#1C1C1E")
-                    put("pic", "global_dark")
                 })
             })
         }.toString()
