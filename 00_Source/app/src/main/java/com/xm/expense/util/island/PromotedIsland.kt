@@ -300,6 +300,32 @@ object PromotedIsland {
     fun gateNote(): String = XmsfGate.describe()
 
     /**
+     * 造一个**已经申请「提升通知」**的 Builder。
+     *
+     * v0.24.0：Android 16 起，「超级岛」走的是系统那套提升通知（promoted ongoing），
+     * 光往 extras 里塞 `android.requestPromotedOngoing` 只是声明意图，真正生效要调
+     * `Notification.Builder.setRequestPromotedOngoing(true)`——参考 App 的 dex 里
+     * 就是这么反射调的（`const-string "setRequestPromotedOngoing"`，参数 `Boolean.TYPE`）。
+     *
+     * `NotificationCompat.Builder` 不暴露这个方法，只能摸到它内部的平台 Builder 再反射，
+     * 拿不到就静静退回普通 Builder——上不了岛也不能让通知发不出去。
+     */
+    fun newBuilder(context: Context, channel: String): NotificationCompat.Builder {
+        val builder = NotificationCompat.Builder(context, channel)
+        runCatching {
+            val field = NotificationCompat.Builder::class.java.getDeclaredField("mBuilder")
+            field.isAccessible = true
+            val platform = field.get(builder) ?: return@runCatching
+            val method = platform.javaClass.getMethod(
+                "setRequestPromotedOngoing",
+                Boolean::class.javaPrimitiveType
+            )
+            method.invoke(platform, true)
+        }
+        return builder
+    }
+
+    /**
      * 自检：用与生产完全相同的路径发一张样本卡。
      *
      * 设置页「岛自检」按钮调它。之前删掉实验台之后，出了「一个通知都上不了岛」也没法验证——
@@ -328,7 +354,7 @@ object PromotedIsland {
     internal fun sampleNotification(context: Context): Notification {
         val title = "支出 ¥25.00"
         val text = "微信 · 待确认"
-        return NotificationCompat.Builder(context, TransactionNotify.CHANNEL)
+        return PromotedIsland.newBuilder(context, TransactionNotify.CHANNEL)
             .setSmallIcon(notifyIcon(context))
             .setContentTitle(title)
             .setContentText(text)

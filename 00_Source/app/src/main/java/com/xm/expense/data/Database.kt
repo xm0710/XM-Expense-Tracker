@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 18
+        const val DB_VERSION = 19
     }
 
     /**
@@ -193,6 +193,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 16) addV16(db)
         if (oldVersion < 17) addV17(db)
         if (oldVersion < 18) addV18(db)
+        if (oldVersion < 19) addV19(db)
     }
 
     /**
@@ -235,6 +236,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v18：纯公告版本（v0.23 接回掐网闸门），无结构变更。 */
     private fun addV18(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v19：纯公告版本（v0.24 提升通知真的申请），无结构变更。 */
+    private fun addV19(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -730,6 +736,48 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.24', -18, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.24-announce",
+                "v0.24 更新公告",
+                """
+                # v0.24 更新公告
+                > 更新日期：2026-12-09
+
+                ## 先纠正上一版的判断
+                v0.23 那套「断小米服务框架的网」按你的实测是多余的：灵动蓝盒没给它 Shizuku 也能展开出
+                自己的彩色应用图标。所以「鉴权靠断网绕过」这条不成立，那一层现在留着但不影响任何流程
+                （没授权就什么都不做）。
+
+                ## 真正缺的是「提升通知」的申请动作
+                Android 16 起，超级岛落到了系统那套提升通知（promoted ongoing）上。要真的成为提升通知，
+                必须调 `Notification.Builder.setRequestPromotedOngoing(true)`——
+                我们之前只往 extras 里塞了一个 `android.requestPromotedOngoing` 布尔值，
+                那只是「声明意图」，系统不会因此把它当提升通知。
+                参考 App 的 dex 里是直接反射调这个方法的（`const-string "setRequestPromotedOngoing"`）。
+
+                这一版把三类通知和自检卡统一走新入口 `PromotedIsland.newBuilder()`，
+                里面摸到 `NotificationCompat.Builder` 内部的平台 Builder，反射把提升申请打上。
+
+                ## 你还需要确认一件事
+                `设置 → 应用管理 → XM记账 → 通知`（或「通知与状态栏」里）要有**提升通知 / 实况通知**的开关，
+                没开的话点一下「岛自检」旁边的「授权提升通知」按钮。
+
+                ## 验收
+                左边彩色应用图标 + 中间「XM记账 / 支出 ¥25.00：微信 · 待确认」 + 右边空着 = 真岛。
+                仍是紫底黑块就把自检回话发我，下一步查提升通知权限是否真的授予了。
+
+                ## 数据
+                无结构变更（DB_VERSION 19 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

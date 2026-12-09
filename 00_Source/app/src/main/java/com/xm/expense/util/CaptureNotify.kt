@@ -81,7 +81,7 @@ object CaptureNotify {
             }
             val body = listOf(detail, more).filter { it.isNotBlank() }.joinToString(" · ")
 
-            val n = NotificationCompat.Builder(app, CHANNEL)
+            val n = PromotedIsland.newBuilder(app, CHANNEL)
                 .setSmallIcon(PromotedIsland.notifyIcon(app))
                 .setContentTitle(title)
                 .setContentText(body)

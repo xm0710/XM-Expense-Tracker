@@ -127,7 +127,7 @@ object TransactionNotify {
                 money
             }
 
-            val n = NotificationCompat.Builder(app, CHANNEL)
+            val n = PromotedIsland.newBuilder(app, CHANNEL)
                 .setSmallIcon(PromotedIsland.notifyIcon(app))
                 // v0.21.0：不再挂通知大图——岛卡片右侧那块图就是大图，
                 // 用户要的是「左边一个应用图标，右边空着」。通知栏也跟着不带，两处形态一致。

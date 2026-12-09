@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 18", db.contains("const val DB_VERSION = 18"))
+        assertTrue("版本号必须是 19", db.contains("const val DB_VERSION = 19"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -544,6 +544,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 18 分支，老用户升上来收不到 v0.23 的掐网公告",
             db.contains("if (oldVersion < 18) addV18(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 19 分支，老用户升上来收不到 v0.24 的提升通知公告",
+            db.contains("if (oldVersion < 19) addV19(db)")
         )
     }
 
@@ -690,7 +694,7 @@ class GuardTest {
         // 所以三类文件只负责造一条标准通知，投递统一交给 PromotedIsland（见上一条守卫）。
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             val body = src(file)
-            assertTrue("$file 必须用 NotificationCompat.Builder", body.contains("NotificationCompat.Builder"))
+            assertTrue("$file 必须用通知 Builder 造标准通知", body.contains("PromotedIsland.newBuilder("))
             // 小图标必须是**应用图标位图**本身：v0.22.0 之前给的是单色剪影 ic_notify，
             // 系统按剪影画，左区就成了染色圆里的三条白杠——用户的原话是「我要的是 app 的图标」
             assertTrue("$file 通知小图标必须是应用图标位图", body.contains("setSmallIcon(PromotedIsland.notifyIcon("))
@@ -785,6 +789,29 @@ class GuardTest {
             "单色剪影资源已随 v0.19 的位图方案删除，不许复活",
             File(moduleRoot, "src/main/res/drawable/ic_island_mono.xml").exists()
         )
+    }
+
+    @Test
+    fun `提升通知必须真的向系统申请`() {
+        // v0.24：Android 16 的「超级岛」＝系统提升通知（promoted ongoing）。
+        // 只往 extras 塞 `android.requestPromotedOngoing` 只是声明意图，
+        // 真正生效要调 Notification.Builder.setRequestPromotedOngoing(true)。
+        // 参考 App（灵动蓝盒 1.7.1）dex 里就是这么反射调的。
+        val provider = src("util/island/PromotedIsland.kt")
+        assertTrue(
+            "投递层必须真的调用 setRequestPromotedOngoing",
+            provider.contains("\"setRequestPromotedOngoing\"")
+        )
+        assertTrue(
+            "必须提供统一的 Builder 入口，三类通知才都吃到提升申请",
+            provider.contains("fun newBuilder(")
+        )
+        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
+            assertTrue("$file 必须走统一 Builder 入口", src(file).contains("PromotedIsland.newBuilder("))
+        }
+        val sample = provider.substring(provider.indexOf("internal fun sampleNotification("))
+            .substringBefore("/**")
+        assertTrue("自检卡也必须走同一入口", sample.contains("PromotedIsland.newBuilder("))
     }
 
     @Test
