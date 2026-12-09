@@ -496,9 +496,9 @@ class GuardTest {
     }
 
     @Test
-    fun `DB_VERSION 12 必须有对应的升级分支`() {
+    fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 12", db.contains("const val DB_VERSION = 12"))
+        assertTrue("版本号必须是 13", db.contains("const val DB_VERSION = 13"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -520,6 +520,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 12 分支，老用户升上来关于页还停在 v0.9.1 的旧公告列表",
             db.contains("if (oldVersion < 12) addV12(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 13 分支，老用户升上来收不到 v0.18 的岛排版公告",
+            db.contains("if (oldVersion < 13) addV13(db)")
         )
     }
 
@@ -973,5 +977,36 @@ class GuardTest {
         )
         val mdPage = src("ui/MarkdownPage.kt")
         assertTrue("MarkdownText 必须复用同一套解析器", mdPage.contains("fun MarkdownText(") && mdPage.contains("Markdown.toAnnotated("))
+    }
+
+    // ---------------- v0.18：岛排版与模板对照 ----------------
+
+    @Test
+    fun `岛卡片第一行必须是应用名`() {
+        // 参考 App 的卡片是「应用名 / 标题：正文」两行。以前第一行是「支出 ¥25.00」，
+        // 卡上读不出「谁在说话」。这条守卫锁语义：island 的 title 取 app_name，
+        // 正文是「原标题：原文」，而不是把原标题直接当标题用。
+        val island = src("util/island/PromotedIsland.kt")
+        assertTrue("岛标题必须取应用名", island.contains("R.string.app_name"))
+        val body = island.substring(island.indexOf("fun decorate(")).substringBefore("fun post(")
+        assertTrue("岛正文必须是「标题：正文」拼起来", body.contains("\$title：\$text"))
+        assertFalse(
+            "不许再拿业务标题直接当岛标题",
+            Regex("""putCharSequence\(KEY_BASE_TITLE,\s*title\)""").containsMatchIn(body)
+        )
+    }
+
+    @Test
+    fun `模板对照必须能试到三个候选值`() {
+        // 左区模板值是唯一还没摸清的旋钮。守卫两条：
+        // ① 生产默认值与参考 App 一致（1），改动必须显式发生；
+        // ② 三个候选都得能发出去（少一个就试不全，等于白装一次包）。
+        val island = src("util/island/PromotedIsland.kt")
+        assertTrue("默认左区模板必须与逆向值一致", island.contains("DEFAULT_LEFT_TEMPLATE = 1"))
+        assertTrue("候选模板必须列出来", island.contains("TEMPLATE_CANDIDATES = listOf(1, 2, 3)"))
+        assertTrue("必须能把模板值透传出去", island.contains("fun selfTest(context: Context, leftTemplate: Int"))
+        val panel = src("ui/NotifyPanel.kt")
+        assertTrue("设置页必须能逐个试发", panel.contains("TEMPLATE_CANDIDATES.forEach"))
+        assertTrue("必须真的调自检接口", panel.contains("islandSelfTestTemplate("))
     }
 }

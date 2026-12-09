@@ -85,6 +85,24 @@ object PromotedIsland {
     /** 自检用的通知 id：与三类业务 id（4301/4302/4202）都不冲突，不会顶掉真实记录。 */
     const val SELFTEST_ID = 4397
 
+    /**
+     * 左区模板值。
+     *
+     * 这是整条链路上**唯一还没摸清的旋钮**：参考 App（灵动蓝盒）能弹出「左边一个大图标 +
+     * 右边一张大图」的卡，我们照抄它的字段却只得到一个圆。差别很可能就在这个值上——
+     * 它决定左区按「小图标」还是「应用图标 + 标题」排版。
+     *
+     * 默认 1（与逆向到的参考值一致）；`TEMPLATE_CANDIDATES` 里的值可以在设置页逐个试发。
+     */
+    const val DEFAULT_LEFT_TEMPLATE = 1
+
+    /**
+     * 设置页「岛模板」要试的值。
+     *
+     * 一次装包能试完三个候选，发一张看一眼，比一版一版猜快得多。
+     */
+    val TEMPLATE_CANDIDATES = listOf(1, 2, 3)
+
     private val main = Handler(Looper.getMainLooper())
 
     private const val KEY_FOCUS_PROTOCOL = "notification_focus_protocol"
@@ -138,10 +156,19 @@ object PromotedIsland {
         n: Notification,
         title: String,
         text: String,
-        shortCritical: String
+        shortCritical: String,
+        leftTemplate: Int = DEFAULT_LEFT_TEMPLATE
     ): Notification {
         val icon = colorIcon(context)
         val mono = monoIcon(context)
+
+        // 岛上的排版照参考图来：**第一行是应用名，第二行才是「标题：正文」**。
+        // 通知栏里仍然是「支出 ¥25.00 / 余额…」——两处的读者不一样：
+        // 通知栏是竖着读的一条消息，岛上是一张卡片，需要先回答「谁在说话」。
+        val appName = runCatching { context.getString(R.string.app_name) }
+            .getOrDefault("XM记账")
+        val islandTitle = appName
+        val islandText = if (text.isBlank()) title else "$title：$text"
 
         n.extras.putAll(
             Bundle().apply {
@@ -155,7 +182,7 @@ object PromotedIsland {
                 putBundle(
                     KEY_ISLAND_DATA,
                     Bundle().apply {
-                        putInt(KEY_LEFT_TEMPLATE, 1)
+                        putInt(KEY_LEFT_TEMPLATE, leftTemplate)
                         putBundle(
                             KEY_LEFT_INFO,
                             Bundle().apply { putParcelable(KEY_LEFT_ICON, icon) }
@@ -163,8 +190,8 @@ object PromotedIsland {
                         putBundle(
                             KEY_BASE_INFOS,
                             Bundle().apply {
-                                putCharSequence(KEY_BASE_TITLE, title)
-                                putCharSequence(KEY_BASE_CONTENT, text)
+                                putCharSequence(KEY_BASE_TITLE, islandTitle)
+                                putCharSequence(KEY_BASE_CONTENT, islandText)
                                 putParcelable(KEY_BASE_ICON, icon)
                             }
                         )
@@ -173,7 +200,7 @@ object PromotedIsland {
             }
         )
         n.extras.putBundle(EXTRA_PICS, picsBundle(icon, mono))
-        n.extras.putString(EXTRA_PARAM, focusParam(title, text, shortCritical))
+        n.extras.putString(EXTRA_PARAM, focusParam(islandTitle, islandText, shortCritical))
         n.flags = n.flags or FLAG_SUPERX
         return n
     }
@@ -192,13 +219,14 @@ object PromotedIsland {
         n: Notification,
         title: String,
         text: String,
-        shortCritical: String
+        shortCritical: String,
+        leftTemplate: Int = DEFAULT_LEFT_TEMPLATE
     ): Boolean = runCatching {
         val app = context.applicationContext
         // 岛卡片按真机验证过的形态来：ongoing、不自动消失，由我们限时收。
         // （验证过的那条就是 ongoing；autoCancel 的普通通知在部分版本上会被当静态通知处理。）
         n.flags = (n.flags and Notification.FLAG_AUTO_CANCEL.inv()) or Notification.FLAG_ONGOING_EVENT
-        decorate(app, n, title, text, shortCritical)
+        decorate(app, n, title, text, shortCritical, leftTemplate)
         (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             .notify(id, n)
         main.postDelayed({ runCatching { dismiss(app, id) } }, HOLD_MS)
@@ -231,7 +259,7 @@ object PromotedIsland {
      *
      * @return 挂上的岛键数量（0 = 代码没跑到；正常 8）；-1 = 没通知权限
      */
-    fun selfTest(context: Context): Int {
+    fun selfTest(context: Context, leftTemplate: Int = DEFAULT_LEFT_TEMPLATE): Int {
         val app = context.applicationContext
         if (!TransactionNotify.canPost(app)) return -1
         TransactionNotify.ensureChannel(app)
@@ -244,9 +272,21 @@ object PromotedIsland {
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .build()
-        val ok = post(app, SELFTEST_ID, n, title, text, short)
+        val ok = post(app, SELFTEST_ID, n, title, text, short, leftTemplate)
         return if (ok) countIslandKeys(n) else 0
     }
+
+    /**
+     * 模板对照：把 [leftTemplate] 换成指定值发一张样本卡。
+     *
+     * 为什么要有它：参考 App 能弹「大图标 + 大图」的卡，我们照抄字段却只得到圆，
+     * 唯一没试的旋钮就是 leftTemplate。改一次装一次包要十分钟，而这个值只有三个候选——
+     * 做成按钮，一次装包就能试完，用户发一张截图就能定案。
+     *
+     * @return 挂上的岛键数（正常 8）；-1 = 没通知权限
+     */
+    fun selfTestTemplate(context: Context, leftTemplate: Int): Int =
+        selfTest(context, leftTemplate)
 
 
     /**

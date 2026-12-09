@@ -227,6 +227,37 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                 modifier = Modifier.weight(1f)
             )
         }
+
+        // v0.18：模板对照。
+        //
+        // 参考 App（灵动蓝盒）能弹出「左边一个大图标 + 右边一张大图」的卡，我们照抄字段
+        // 却只得到一个圆；唯一没试的旋钮是左区模板值。三个候选各发一张卡，看哪张对了就定下来。
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "模板对照（看哪张出「左图标 + 右大图」）",
+            style = LabelStyle,
+            color = Palette.Muted
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PromotedIsland.TEMPLATE_CANDIDATES.forEach { t ->
+                GhostButton(
+                    label = "模板 $t",
+                    onClick = {
+                        val keys = state.islandSelfTestTemplate(t)
+                        onMessage(
+                            when {
+                                keys < 0 -> "通知权限没开，先允许通知"
+                                keys == 0 -> "样本卡没发出去（无渠道或投递被拦）"
+                                else -> "已发模板 $t 的样本卡（$keys 个岛键）：看卡片左侧是大图标还是圆"
+                            }
+                        )
+                    },
+                    enabled = state.notifyEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
     }
 
     if (showTimePicker) {

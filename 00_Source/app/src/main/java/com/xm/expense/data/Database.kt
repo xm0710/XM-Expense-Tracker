@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 12
+        const val DB_VERSION = 13
     }
 
     /**
@@ -187,6 +187,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 10) addV10(db)
         if (oldVersion < 11) addV11(db)
         if (oldVersion < 12) addV12(db)
+        if (oldVersion < 13) addV13(db)
     }
 
     /**
@@ -199,6 +200,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
      * 和 v10 一样：seedDocuments 只在升级路径里跑，DB_VERSION 不动老用户就永远看不到。
      */
     private fun addV12(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v13：纯公告版本（v0.18 的岛排版与模板对照），无结构变更。 */
+    private fun addV13(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -694,6 +700,37 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.18', -12, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.18-announce",
+                "v0.18 更新公告",
+                """
+                # v0.18 更新公告
+                > 更新日期：2026-12-09
+
+                ## 岛卡片换成参考 App 的两行排版
+                - 第一行改成**应用名**（XM记账），第二行是「支出 ¥25.00：微信 · 待确认」
+                - 依据是灵动蓝盒弹出来的那张卡：它把「谁在说话」放第一行，消息退到第二行；
+                  通知栏里仍是原样（金额打头），两处读者不同，排版也不同
+                - 收起态胶囊仍是金额
+
+                ## 新增「模板对照」
+                - 设置 → 通知提醒 → 三个按钮「模板 1 / 2 / 3」，各发一张样本卡
+                - 用途：参考 App 能弹「左边一个大图标 + 右边一张大图」的卡片，
+                  我们照抄字段却只得到一个圆，剩下唯一没试的旋钮就是左区模板值（`leftTemplate`）
+                - 点完看一眼哪张出现大图标，把编号告诉我，下一版直接定死
+
+                ## 说明
+                - 无数据结构变更（DB_VERSION 13 只多一条公告种子）
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents
