@@ -135,9 +135,6 @@ object PromotedIsland {
      */
     const val ICON_MAX_PX = 96
 
-    /** 通知栏大图（下拉那一条）单独用更大的一张，避免放大后发虚。 */
-    private const val LARGE_ICON_PX = 192
-
     private val main = Handler(Looper.getMainLooper())
 
     private const val KEY_FOCUS_PROTOCOL = "notification_focus_protocol"
@@ -304,15 +301,27 @@ object PromotedIsland {
         val title = "支出 ¥25.00"
         val text = "微信 · 待确认"
         val short = "¥25.00"
-        val n = NotificationCompat.Builder(app, TransactionNotify.CHANNEL)
+        val n = sampleNotification(app)
+        val ok = post(app, SELFTEST_ID, n, title, text, short)
+        return if (ok) countIslandKeys(n) else 0
+    }
+
+    /**
+     * 自检那张卡用到的通知本体。
+     *
+     * 单独抽出来是为了能测：卡上要能点开 App（`setContentIntent`），
+     * 也**不许**再挂大图——用户要的是「左边一个应用图标，右边空着」。
+     */
+    internal fun sampleNotification(context: Context): Notification {
+        val title = "支出 ¥25.00"
+        val text = "微信 · 待确认"
+        return NotificationCompat.Builder(context, TransactionNotify.CHANNEL)
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setLargeIcon(largeIcon(app))
+            .setContentIntent(TransactionNotify.openApp(context, SELFTEST_ID))
             .build()
-        val ok = post(app, SELFTEST_ID, n, title, text, short)
-        return if (ok) countIslandKeys(n) else 0
     }
 
     /**
@@ -429,18 +438,13 @@ object PromotedIsland {
             ?: Icon.createWithResource(context, R.drawable.ic_launcher)
 
     /**
-     * 通知栏大图（`setLargeIcon`）。
-     *
-     * 参考 App 这里给的是 Bitmap，不是 Icon——岛卡片右侧那块图就是它。
-     * 给 192px 是给下拉通知栏留清晰度；岛上会自己缩到槽位大小。
-     */
-    fun largeIcon(context: Context): Bitmap? = appIconBitmap(context, LARGE_ICON_PX)
-
-    /**
      * 把应用图标光栅化成位图，长边不超过 [maxPx]。
      *
      * 与参考 App 的做法一致：`PackageManager.getApplicationIcon` → 画到 Bitmap，
-     * 超过上限就等比缩小。两者都按边长缓存，记账一次只算一次。
+     * 超过上限就等比缩小。按边长缓存，一次记账只算一次。
+     *
+     * 注意：这里**不再**提供 `setLargeIcon` 用的那张大图。v0.21.0 起通知不再挂大图——
+     * 用户要的是「左边一个应用图标，右边空着」，那块大图原来就是 `largeIcon` 画出来的。
      */
     fun appIconBitmap(context: Context, maxPx: Int): Bitmap? {
         iconCache[maxPx]?.let { return it }

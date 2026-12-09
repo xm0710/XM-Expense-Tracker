@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 15
+        const val DB_VERSION = 16
     }
 
     /**
@@ -190,6 +190,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 13) addV13(db)
         if (oldVersion < 14) addV14(db)
         if (oldVersion < 15) addV15(db)
+        if (oldVersion < 16) addV16(db)
     }
 
     /**
@@ -217,6 +218,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v15：纯公告版本（v0.20 的岛参数结构改正），无结构变更。 */
     private fun addV15(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v16：纯公告版本（v0.21 去掉右侧大图 + 点击跳转），无结构变更。 */
+    private fun addV16(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -712,6 +718,31 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.21', -15, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.21-announce",
+                "v0.21 更新公告",
+                """
+                # v0.21 更新公告
+                > 更新日期：2026-12-09
+
+                ## 按你说的两条改
+                - **右边不要东西**：卡片右侧那块大图来自 `setLargeIcon`，三类通知和岛自检都不再挂。
+                  现在岛上只有「左边一个应用图标 + 中间两行字」
+                - **点一下回应用**：自检卡以前没挂点击意图，所以点了没反应；现在补上了，
+                  三类通知本来就有（点开回到对应的页面）
+
+                ## 说明
+                - 无数据结构变更（DB_VERSION 16 只多一条公告种子）
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

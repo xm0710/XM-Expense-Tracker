@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 15", db.contains("const val DB_VERSION = 15"))
+        assertTrue("版本号必须是 16", db.contains("const val DB_VERSION = 16"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -532,6 +532,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 15 分支，老用户升上来收不到 v0.20 的岛参数结构公告",
             db.contains("if (oldVersion < 15) addV15(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 16 分支，老用户升上来收不到 v0.21 的「去大图 + 点击跳转」公告",
+            db.contains("if (oldVersion < 16) addV16(db)")
         )
     }
 
@@ -719,14 +723,33 @@ class GuardTest {
         ).forEach { assertTrue("缺槽位赋值：$it", provider.contains(it)) }
         assertFalse("不许再出现单色剪影那套分工", provider.contains("monoIcon"))
 
-        // 三类通知：大图必须是 Bitmap（参考 App 那块右侧图就是从这来的）
+        // 三类通知：不许挂大图（岛卡片右侧那块图就是它，用户要右边空着），也不许染色
         for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
             val body = src(file)
-            assertTrue("$file 通知大图必须是 App 原图标", body.contains("setLargeIcon(PromotedIsland.largeIcon("))
+            assertFalse(
+                "$file 不许再 setLargeIcon：岛卡片右侧那块大图就是它画出来的",
+                body.contains("setLargeIcon(")
+            )
             assertFalse(
                 "$file 不许给通知设 color：那个圆底是系统给资源 Icon 画的，位图图标没有可染的底",
                 body.contains("setColor(")
             )
+        }
+    }
+
+    @Test
+    fun `卡片不许挂大图且必须能点回应用`() {
+        // 用户两条明确要求：
+        // ① 图标在左边、右边不该有东西 → 通知不许 setLargeIcon；
+        // ② 展开后点岛卡片要跳回 App → 通知必须带 contentIntent，自检卡也不例外。
+        val provider = src("util/island/PromotedIsland.kt")
+        assertFalse("投递层不许再提供大图", provider.contains("fun largeIcon("))
+        val sample = provider.substring(provider.indexOf("internal fun sampleNotification("))
+            .substringBefore("/**")
+        assertTrue("自检卡必须带点击意图", sample.contains("setContentIntent("))
+        assertTrue("自检卡必须真的指向本应用", sample.contains("openApp("))
+        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
+            assertTrue("$file 必须给通知挂点击意图", src(file).contains("setContentIntent("))
         }
     }
 

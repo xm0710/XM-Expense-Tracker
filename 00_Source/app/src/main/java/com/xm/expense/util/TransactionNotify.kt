@@ -129,9 +129,9 @@ object TransactionNotify {
 
             val n = NotificationCompat.Builder(app, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notify)
-                // 通知栏大图给应用图标位图（v0.19.0 起是 Bitmap 而不是 Icon，与参考 App 一致）。
-                // 不再 setColor：岛左区那块是位图图标本身，不是系统染色圆，没有可染的底。
-                .setLargeIcon(PromotedIsland.largeIcon(app))
+                // v0.21.0：不再挂通知大图——岛卡片右侧那块图就是大图，
+                // 用户要的是「左边一个应用图标，右边空着」。通知栏也跟着不带，两处形态一致。
+                // 也不再染色：左区是位图图标本身，没有可染的底。
                 .setContentTitle(title)
                 .setContentText(body)
                 // 正文比一行长：折叠态给摘要，展开态给全句，不让关键数字被省略号吃掉

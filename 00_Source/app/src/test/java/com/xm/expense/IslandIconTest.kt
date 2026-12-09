@@ -40,7 +40,6 @@ class IslandIconTest {
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle("支出 ¥25.00")
             .setContentText("微信 · 待确认")
-            .setLargeIcon(PromotedIsland.largeIcon(ctx))
             .build()
         return PromotedIsland.decorate(ctx, n, "支出 ¥25.00", "微信 · 待确认", "¥25.00")
     }
@@ -109,13 +108,24 @@ class IslandIconTest {
     }
 
     @Test
-    fun `通知大图必须是位图且比岛内那张大`() {
-        // 岛卡片右侧那块图来自 setLargeIcon；参考 App 给的是 Bitmap，不是 Icon。
-        val bmp = PromotedIsland.largeIcon(context())
-        assertNotNull("必须能拿到通知大图", bmp)
-        val side = maxOf(bmp!!.width, bmp.height)
-        assertTrue("大图长边必须大于岛内图标（否则下拉通知栏会发虚）", side > PromotedIsland.ICON_MAX_PX)
-        assertTrue("大图边长上限 192px（实际 $side）", side <= 192)
+    fun `卡片不许再挂大图`() {
+        // 用户要求：「图标在左边，右边不该有东西」。那块右侧大图就是 setLargeIcon 画的，
+        // 所以从通知本体到自检卡都不许再挂。（三类通知的静态检查在 GuardTest）
+        val n = PromotedIsland.sampleNotification(context())
+        assertTrue(
+            "自检卡不许带大图（右侧那块图就是它）",
+            n.extras.getParcelable(Notification.EXTRA_LARGE_ICON, android.graphics.Bitmap::class.java) == null
+        )
+    }
+
+    @Test
+    fun `点岛卡片必须能跳回应用`() {
+        // 展开后点一下要回 App：靠通知的 contentIntent，自检卡也得有，否则点了没反应。
+        val n = PromotedIsland.sampleNotification(context())
+        assertNotNull("自检卡必须带点击意图", n.contentIntent)
+        val ctx = context()
+        val decorated = PromotedIsland.decorate(ctx, n, "支出 ¥25.00", "微信 · 待确认", "¥25.00")
+        assertNotNull("装饰之后点击意图不能被弄丢", decorated.contentIntent)
     }
 
     @Test
