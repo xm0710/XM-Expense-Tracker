@@ -100,8 +100,10 @@ class PaymentAccessibilityService : AccessibilityService() {
             date = hit.date.ifBlank { Dates.today() },
             capturedAt = now,
             kind = hit.kind,
-            // 只记「从哪条路径来的」，不存屏幕正文
-            title = (if (hit.fromDetail) "无障碍捕获 · 账单详情" else "无障碍捕获 · ${hit.marker}") +
+            // 只记「从哪条路径来的」，不存屏幕正文。
+            // 前缀用 Capture 里的常量：仓库靠它区分「详情页」与「通知」两条来源（v0.28.1）。
+            title = "${Capture.TITLE_SCREEN_PREFIX} · " +
+                (if (hit.fromDetail) "账单详情" else hit.marker) +
                 if (hit.orderNo.isNotBlank()) " · 单号尾 ${hit.orderNo.takeLast(4)}" else ""
         )
 

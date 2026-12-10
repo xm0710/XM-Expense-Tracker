@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 23
+        const val DB_VERSION = 24
     }
 
     /**
@@ -198,6 +198,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 21) addV21(db)
         if (oldVersion < 22) addV22(db)
         if (oldVersion < 23) addV23(db)
+        if (oldVersion < 24) addV24(db)
     }
 
     /**
@@ -265,6 +266,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v23：纯公告版本（v0.28 小组件改版 + 账单详情页直读），无结构变更。 */
     private fun addV23(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v24：纯公告版本（v0.28.1 通知让位、只读账单详情页），无结构变更。 */
+    private fun addV24(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -761,6 +767,51 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.28.1', -23, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.28.1-announce",
+                "v0.28.1 更新公告",
+                """
+                # v0.28.1 更新公告
+                > 更新日期：2026-12-10
+
+                ## 一、只读账单详情页，不再读通知
+                你截图里那七条「微信支付 ¥10.00」是通知留下的：通知最多只能给出一句
+                「微信支付 ¥10.00」加一个弹窗时间，商户名有时候干脆是「晚上 6:52」。
+                真正准的东西在详情页：**商户全称、交易单号、真实到秒的支付时间**。
+
+                所以改成：**无障碍已授权时，微信/支付宝/云闪付的通知直接不再入库**，
+                只等详情页/结果页那一条。没有授权才退回通知——否则一笔都收不到，那更糟。
+
+                ## 二、详情页那条会「升级」通知那条
+                以前通知先到、占了场，详情页那条被当成重复丢掉（这就是你一直只看到
+                「微信支付」的原因）。现在反过来：
+                - 同一笔（同天 + 同金额 + 同方向 + 2 分钟内）如果已有通知记录，
+                  详情页到达时**就地改写成真商户、真单号、真日期**，不会多出一条；
+                - 详情页先到，通知那条直接认输，也不会把商户名覆盖回去。
+
+                待核对里从此写的是「古茗科技集团」，不是「微信支付」。
+
+                ## 三、小部件字号再调一档
+                「今日支出」标签 9.5 → **8.5sp**，主数字 23 → **26sp**（autoSize 上限同步抬到 26）。
+                其余小标签跟着一起收到 8.5sp，保证同一行里的字一样大。
+
+                ## 四、真机上要确认的两件事
+                1. 微信/支付宝付完，**点开那笔的账单详情**（微信：我 → 服务 → 钱包 → 账单；
+                   支付宝：首页 → 账单），确认「待核对」里出现的是商户全称，不是「微信支付」。
+                2. 支付宝「碰一碰」那页如果没有「交易单号」这一行，还是读不到。
+                   真读不到就把那页截图发我。
+
+                ## 数据
+                无结构变更（DB_VERSION 24 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

@@ -9,6 +9,7 @@ import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.NotificationParser
+import com.xm.expense.util.A11yAccess
 import com.xm.expense.util.CaptureNotify
 import java.util.concurrent.Executors
 
@@ -29,6 +30,15 @@ class PaymentNotificationListener : NotificationListenerService() {
         val target = sbn ?: return
         val prefs = Prefs(this)
         if (!prefs.captureEnabled) return
+
+        // v0.28.1：无障碍能读账单详情页时，**通知这条就别再抢着记了**。
+        //
+        // 通知能给的最多是一句「微信支付 ¥10.00」+ 弹窗时间，商户是「微信支付」、
+        // 时间还常常是通知标题里的「晚上 6:52」；详情页有商户全称、交易单号、真实支付时间。
+        // 两条都进库就是用户在待核对里看到的「一堆微信支付 ¥10.00」——正是他要求停掉的东西。
+        //
+        // 只在**无障碍确实已授权**时让位：没授权就还得靠通知兜底，否则一笔都收不到。
+        if (prefs.a11yEnabled && A11yAccess.isGranted(this)) return
 
         val notification = target.notification ?: return
         // 分组摘要通知没有正文，且会跟着子通知重复到达

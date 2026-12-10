@@ -486,7 +486,22 @@ data class Capture(
     val kind: CaptureKind = CaptureKind.EXPENSE,
     val title: String = "",
     val status: CaptureStatus = CaptureStatus.PENDING
-)
+) {
+    /**
+     * 是否来自**无障碍读屏**（账单详情页 / 支付结果页），而不是通知。
+     *
+     * 靠标题前缀判断，是为了不再加一个数据库列：这一位只影响入库时的取舍
+     * （详情页那条比通知那条准，见 [com.xm.expense.data.Repository.insertCaptureIfNew]），
+     * 不参与任何账本口径，没必要为它改表结构。
+     */
+    val fromScreen: Boolean
+        get() = title.startsWith(TITLE_SCREEN_PREFIX)
+
+    companion object {
+        /** 无障碍捕获的标题前缀，服务端与仓库共用同一个字面量。 */
+        const val TITLE_SCREEN_PREFIX = "无障碍捕获"
+    }
+}
 
 /**
  * 延迟支付缓冲：想买的东西先标记意向，延后到下一个账期扣款。

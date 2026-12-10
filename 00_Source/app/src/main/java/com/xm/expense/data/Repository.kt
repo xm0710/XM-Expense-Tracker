@@ -496,9 +496,13 @@ class Repository(context: Context) {
         // ③ 跨来源近重复：同一天、同金额、同方向、2 分钟内 —— 通知和无障碍各记一遍就是这种。
         //    两条路径的商户名往往写得不一样（一个「微信支付」一个「古茗」），
         //    只靠指纹拦不住，所以这里不看商户。
-        db.rawQuery(
-            "SELECT id FROM captures WHERE amount_cents = ? AND kind = ? AND date = ? " +
-                "AND captured_at BETWEEN ? AND ? LIMIT 1",
+        //
+        //    v0.28.1：不再一律「后来的丢掉」。详情页读到的东西（商户全称、交易单号、
+        //    真实支付时间）比通知准得多，所以详情页这条到了就地**升级**已有的通知记录，
+        //    这样待核对列表上写的是「古茗」而不是「微信支付」+ 弹窗时间。
+        val near = db.rawQuery(
+            "SELECT id, title FROM captures WHERE amount_cents = ? AND kind = ? AND date = ? " +
+                "AND captured_at BETWEEN ? AND ? ORDER BY captured_at ASC LIMIT 1",
             arrayOf(
                 c.amountCents.toString(),
                 c.kind.name,
@@ -506,14 +510,44 @@ class Repository(context: Context) {
                 (c.capturedAt - NEAR_DUP_WINDOW_MS).toString(),
                 (c.capturedAt + NEAR_DUP_WINDOW_MS).toString()
             )
-        ).use { cur -> if (cur.moveToFirst()) return false }
+        ).use { cur ->
+            if (cur.moveToFirst()) cur.getString(0) to (cur.getString(1) ?: "") else null
+        }
+        if (near != null) {
+            val (id, existingTitle) = near
+            val existingFromScreen = existingTitle.startsWith(Capture.TITLE_SCREEN_PREFIX)
+            if (c.fromScreen && !existingFromScreen) upgradeCapture(id, c)
+            return false
+        }
 
         db.insertOrThrow("captures", null, captureValues(c.copy(id = newId("cap"))))
         return true
     }
 
-    fun captures(status: CaptureStatus? = null): List<Capture> {
-        val out = mutableListOf<Capture>()
+    /**
+     * 用详情页读到的那条**升级**已有的通知记录（v0.28.1）。
+     *
+     * 只补齐信息，不改状态、不动用户已经填过的东西——这条还在 PENDING，
+     * 用户可能正看着它，所以这里刷的是「它到底是哪一笔」：商户、单号指纹、
+     * 真实支付日期和来源文案。金额与方向已经在近重复判定里确认相同。
+     */
+    private fun upgradeCapture(id: String, c: Capture) {
+        helper.writableDatabase.update(
+            "captures",
+            ContentValues().apply {
+                put("fingerprint", c.fingerprint)
+                put("source", c.source)
+                put("merchant", c.merchant)
+                put("date", c.date)
+                put("captured_at", c.capturedAt)
+                put("title", c.title)
+            },
+            "id = ?",
+            arrayOf(id)
+        )
+    }
+
+    fun captures(status: CaptureStatus? = null): List<Capture> {        val out = mutableListOf<Capture>()
         val sql = if (status == null) {
             "SELECT * FROM captures ORDER BY captured_at DESC"
         } else {

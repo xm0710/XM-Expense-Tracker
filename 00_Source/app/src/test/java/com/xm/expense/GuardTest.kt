@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 23", db.contains("const val DB_VERSION = 23"))
+        assertTrue("版本号必须是 24", db.contains("const val DB_VERSION = 24"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -564,6 +564,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 23 分支，老用户升上来收不到 v0.28 的小组件与自动记账公告",
             db.contains("if (oldVersion < 23) addV23(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 24 分支，老用户升上来收不到 v0.28.1 的「只读详情页」公告",
+            db.contains("if (oldVersion < 24) addV24(db)")
         )
     }
 
@@ -1283,8 +1287,8 @@ class GuardTest {
         val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
         assertTrue("布局里必须有 widget_secrow 这个 id", layout.contains("@+id/widget_secrow"))
         assertTrue("自由支配标签要落在布局上", layout.contains("@string/widget_free_label"))
-        assertTrue("标签 9.5sp", layout.contains("android:textSize=\"9.5sp\""))
-        assertTrue("主数字 23sp", layout.contains("android:textSize=\"23sp\""))
+        assertTrue("标签 8.5sp", layout.contains("android:textSize=\"8.5sp\""))
+        assertTrue("主数字 26sp", layout.contains("android:textSize=\"26sp\""))
         assertFalse("v0.27 定过：布局里不许复活 ProgressBar", layout.contains("<ProgressBar"))
         val colors = File(moduleRoot, "src/main/res/values/colors.xml").readText()
         listOf("widget_tier_red", "widget_tier_orange", "widget_tier_green").forEach {
@@ -1359,4 +1363,51 @@ class GuardTest {
         )
         assertTrue("详情页要读支付时间", parser.contains("fun pickDate"))
         assertTrue("商户全称优先", parser.contains("MERCHANT_LABELS"))
+    }
+
+    // ---------------- v0.28.1：读详情页，不读通知 ----------------
+
+    @Test
+    fun `无障碍读屏可用时，通知不许再抢着记一笔`() {
+        // 用户原话：「读取支付详情页啊别老是读取通知」。
+        // 通知最多给「微信支付 ¥10.00 + 弹窗时间」，详情页有商户全称、单号、真实支付时间。
+        // 两条都进库，待核对里就是一堆「微信支付 ¥10.00」——这正是要停掉的东西。
+        val listener = src("service/PaymentNotificationListener.kt")
+        assertTrue(
+            "通知监听必须在无障碍已授权时让位",
+            listener.contains("if (prefs.a11yEnabled && A11yAccess.isGranted(this)) return")
+        )
+        assertTrue(
+            "让位必须先看授权，没授权就得靠通知兜底（否则一笔都收不到）",
+            listener.contains("A11yAccess.isGranted(this)")
+        )
+        // 两处标题前缀必须来自同一个常量，否则仓库认不出哪条是读屏来的
+        assertTrue(
+            "无障碍服务必须用 Capture.TITLE_SCREEN_PREFIX 拼标题",
+            src("service/PaymentAccessibilityService.kt").contains("Capture.TITLE_SCREEN_PREFIX")
+        )
+        assertTrue(
+            "Capture 必须能从标题判断来源",
+            src("domain/Models.kt").contains("val fromScreen: Boolean")
+        )
+    }
+
+    @Test
+    fun `详情页那条必须升级已有的通知记录，而不是被当成重复丢掉`() {
+        // 先到的通知已经占了「同金额 + 2 分钟」那个坑。如果详情页那条被直接丢弃，
+        // 用户就永远只看到「微信支付」+ 弹窗时间。所以要就地升级。
+        val repo = src("data/Repository.kt")
+        assertTrue("必须有升级入口", repo.contains("private fun upgradeCapture(id: String, c: Capture)"))
+        assertTrue(
+            "近重复命中时，读屏那条要升级、通知那条要认输",
+            repo.contains("if (c.fromScreen && !existingFromScreen) upgradeCapture(id, c)")
+        )
+        assertTrue(
+            "升级要写回商户与真实支付日期",
+            repo.contains("put(\"merchant\", c.merchant)") && repo.contains("put(\"date\", c.date)")
+        )
+        assertTrue(
+            "查近重复时必须把标题一起查出来，否则不知道对方是通知还是读屏",
+            repo.contains("SELECT id, title FROM captures")
+        )
     }}

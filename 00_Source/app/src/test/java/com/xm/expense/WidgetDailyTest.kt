@@ -184,9 +184,9 @@ class WidgetDailyTest {
         // 用户原话：标签小 1 号、下面数字大 1 号。锁住 sp 数值，
         // 免得以后调版式时又悄悄回到「标签比数字显眼」。
         val layout = java.io.File(moduleDir(), "src/main/res/layout/widget_daily.xml").readText()
-        assertTrue("标签必须是 9.5sp", layout.contains("android:textSize=\"9.5sp\""))
-        assertTrue("主数字必须是 23sp", layout.contains("android:textSize=\"23sp\""))
-        assertTrue("主数字 autoSize 上限也要跟着抬", layout.contains("android:autoSizeMaxTextSize=\"23sp\""))
+        assertTrue("标签必须是 8.5sp", layout.contains("android:textSize=\"8.5sp\""))
+        assertTrue("主数字必须是 26sp", layout.contains("android:textSize=\"26sp\""))
+        assertTrue("主数字 autoSize 上限也要跟着抬", layout.contains("android:autoSizeMaxTextSize=\"26sp\""))
     }
 
     private fun moduleDir(): java.io.File {
