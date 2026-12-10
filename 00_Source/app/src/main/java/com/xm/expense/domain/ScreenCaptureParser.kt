@@ -1,37 +1,56 @@
 package com.xm.expense.domain
 
 /**
- * 屏幕文本解析：从支付 App 的「结果页」里认出一笔交易。
+ * 屏幕文本解析：从支付 App 的「结果页」或「账单详情页」里认出一笔交易。
  *
  * 为什么要有它：通知捕获依赖用户没有关掉支付通知。现实里很多人把微信支付通知关了，
- * 那边一笔都收不到。无障碍服务能直接看到「支付成功」这一屏，补上这个缺口。
+ * 那边一笔都收不到。无障碍服务能直接看到屏幕文字，补上这个缺口。
+ *
+ * v0.28 起多认一种页面——**账单详情页**（微信「账单详情」、支付宝「账单详情」）。
+ * 原因很具体：用户反馈「自动记账经常重复、有时反应太慢」，而详情页上有一样东西
+ * 结果页没有：**交易单号**。拿它当幂等键，重复问题从「靠时间窗猜」变成「靠单号判」。
  *
  * 边界（写在这里是为了让后面改代码的人别越界）：
  *  - **只在白名单包名上工作**，系统层面还用 packageNames 再限定一次；
- *  - **只认结果页**：屏幕上必须出现「支付成功」这类强特征，账单列表页不触发；
+ *  - 只认两种页：结果页（有「支付成功」这类强特征）/ 详情页（有单号 + 金额）；
  *  - **一屏只能出一笔**：金额候选超过 3 个就判定是列表页，直接放弃；
- *  - 只取金额、方向、商户，**不保存屏幕全文**；
- *  - 解析结果只进「待确认」，绝不自动入账——三池要求每笔明确刚需/弹性。
+ *  - 只取金额、方向、商户、单号、时间，**不保存屏幕全文**；
+ *  - 解析结果只进「待确认」，绝不自动入账。
  */
 object ScreenCaptureParser {
 
     /**
      * 强特征：支付「结果页」才会出现的完成态文案。
      *
-     * 刻意排除「交易成功」——支付宝账单列表每一行都有这四个字，
-     * 拿它当特征会导致每次划列表都被当成一笔新交易。
+     * 刻意排除「交易成功」「支付成功」以外的宽泛词——支付宝账单列表每一行都有
+     * 「交易成功」，拿它当特征会导致每次划列表都被当成一笔新交易。
+     * 「支付成功」保留：详情页的「当前状态」也是这四个字，但那类页面还有单号，
+     * 由 [ORDER_LABELS] 兜住，见下面的两段式判断。
      */
     private val SUCCESS_MARKERS = listOf(
-        "支付成功", "付款成功", "支付完成", "转账成功", "收款成功", "已支付"
+        "支付成功", "付款成功", "支付完成", "转账成功", "收款成功", "已支付", "碰一下成功"
     )
+
+    /** 详情页的状态文案：单独出现不算数，必须同时有单号。 */
+    private val DETAIL_STATUS = listOf("支付成功", "交易成功", "付款成功", "已支付", "当前状态")
 
     /** 收款类文案：这几句出现时方向是收入。 */
     private val INCOME_MARKERS = listOf("收款成功", "收款到账", "已收款")
 
+    /** 单号标签：详情页上「标签 … 值」通常是两个相邻节点。 */
+    private val ORDER_LABELS = listOf("交易单号", "商户单号", "订单号", "交易订单号", "支付宝交易号")
+
+    /** 商户标签：优先取「全称」，比标题里的简称准确。 */
+    private val MERCHANT_LABELS = listOf("商户全称", "收款方全称", "商户名称", "收款方", "商户")
+
+    /** 时间标签：详情页有精确到秒的支付时间。 */
+    private val TIME_LABELS = listOf("支付时间", "交易时间", "付款时间", "创建时间")
+
     /** 结果页上的按钮与辅助文字，不能当商户名。 */
     private val NOISE = listOf(
-        "完成", "查看详情", "返回", "确定", "知道了", "分享", "账单", "详情",
-        "交易成功", "支付成功", "付款成功", "支付完成", "转账成功", "收款成功"
+        "完成", "查看详情", "返回", "确定", "知道了", "分享", "账单", "详情", "全部账单",
+        "交易成功", "支付成功", "付款成功", "支付完成", "转账成功", "收款成功", "当前状态",
+        "交易服务", "账单服务", "联系商家", "账单管理", "账单分类", "标签", "更多"
     )
 
     /** 一屏金额候选上限。超过就是列表页，宁可漏捕也不抓错。 */
@@ -42,7 +61,18 @@ object ScreenCaptureParser {
         val kind: CaptureKind,
         val merchant: String,
         /** 命中的特征文案，用于日志与调试，不写进账本。 */
-        val marker: String
+        val marker: String,
+        /**
+         * 交易单号（v0.28）。
+         *
+         * 有它就能做到「同一笔永远只进一次」——微信/支付宝的通知、结果页、详情页
+         * 三条路径读到的是同一串单号，靠它对齐比靠「金额 + 商户 + 时间窗」可靠得多。
+         */
+        val orderNo: String = "",
+        /** 详情页上读到的支付日期（yyyy-MM-dd）；结果页读不到就是空，由调用方用今天兜底。 */
+        val date: String = "",
+        /** 是否来自详情页：决定要不要按「补录历史」处理。 */
+        val fromDetail: Boolean = false
     )
 
     /**
@@ -56,43 +86,109 @@ object ScreenCaptureParser {
         val texts = nodes.map { it.trim() }.filter { it.isNotEmpty() }
         if (texts.isEmpty()) return null
 
-        // 找强特征所在位置
+        val orderNo = pickOrderNo(texts)
         val markerIdx = texts.indexOfFirst { t -> SUCCESS_MARKERS.any { t.contains(it) } }
-        if (markerIdx < 0) return null
-        val marker = SUCCESS_MARKERS.first { texts[markerIdx].contains(it) }
 
-        // 收集金额候选
-        val amounts = texts.mapIndexedNotNull { i, t ->
-            amountOf(t)?.let { i to it }
+        // 两段式准入：
+        //  ① 结果页：有强特征 —— 老路子；
+        //  ② 详情页：没有强特征，但有单号 + 状态 —— v0.28 新增（碰一碰这类页面就落在这里）。
+        val fromDetail = markerIdx < 0
+        if (fromDetail) {
+            if (orderNo.isBlank()) return null
+            if (DETAIL_STATUS.none { s -> texts.any { it.contains(s) } }) return null
         }
+        val marker = if (markerIdx >= 0) {
+            SUCCESS_MARKERS.first { texts[markerIdx].contains(it) }
+        } else {
+            DETAIL_STATUS.first { s -> texts.any { it.contains(s) } }
+        }
+        // 特征位置用于「取最近的金额」；详情页没有单点特征，退化成取第一个金额
+        val anchor = if (markerIdx >= 0) markerIdx else 0
+
+        val amounts = texts.mapIndexedNotNull { i, t -> amountOf(t)?.let { i to it } }
         if (amounts.isEmpty()) return null
         if (amounts.size > MAX_AMOUNT_CANDIDATES) return null
 
-        // 取离特征文案最近的那个：结果页上金额就印在「支付成功」旁边
-        val (amountIdx, cents) = amounts.minByOrNull { kotlin.math.abs(it.first - markerIdx) }!!
+        // 结果页取离特征最近的那个；详情页取「带负号或货币符号」的那个（账单额，
+        // 不是优惠额/余额），都没有就取第一个。
+        val picked = if (markerIdx >= 0) {
+            amounts.minByOrNull { kotlin.math.abs(it.first - anchor) }!!
+        } else {
+            amounts.firstOrNull { signedAmount(texts[it.first]) } ?: amounts.first()
+        }
+        val cents = picked.second
         if (cents <= 0L || cents > NotificationParser.MAX_AMOUNT_CENTS) return null
 
-        val kind = if (INCOME_MARKERS.any { marker.contains(it) }) {
-            CaptureKind.INCOME
-        } else {
-            CaptureKind.EXPENSE
+        val kind = when {
+            INCOME_MARKERS.any { marker.contains(it) } -> CaptureKind.INCOME
+            texts.any { it.contains("退款") || it.contains("已退款") } -> CaptureKind.REFUND
+            else -> CaptureKind.EXPENSE
         }
 
         return Hit(
             amountCents = cents,
             kind = kind,
-            merchant = pickMerchant(texts, markerIdx, amountIdx),
-            marker = marker
+            merchant = pickMerchant(texts, anchor, picked.first),
+            marker = marker,
+            orderNo = orderNo,
+            date = pickDate(texts),
+            fromDetail = fromDetail
         )
     }
+
+    /** 金额前面带减号或货币符号 —— 账单详情里「-12.00」才是交易额。 */
+    private fun signedAmount(text: String): Boolean {
+        val s = text.trim()
+        return s.startsWith("-") || s.startsWith("−") || s.contains('¥') || s.contains('￥')
+    }
+
+    /**
+     * 单号：标签与值在无障碍树里通常是两个相邻节点（「交易单号」/「45000…」），
+     * 所以先找标签、再取它后面那个像单号的节点；标签和值黏在一个节点里的写法也兼容。
+     */
+    fun pickOrderNo(texts: List<String>): String {
+        texts.forEachIndexed { i, t ->
+            val label = ORDER_LABELS.firstOrNull { t.contains(it) } ?: return@forEachIndexed
+            // ① 同一节点里就带值：「交易单号 4500…」
+            ORDER_INLINE.find(t)?.groupValues?.getOrNull(1)?.let { return it }
+            // ② 值在下一个节点
+            for (j in i + 1 until minOf(i + 3, texts.size)) {
+                val cand = texts[j].trim()
+                if (BARE_ORDER.matches(cand)) return cand
+                if (!cand.contains(label)) break
+            }
+        }
+        return ""
+    }
+
+    private val ORDER_INLINE = Regex("""(?:交易单号|商户单号|订单号|交易订单号|支付宝交易号)\s*[:：]?\s*(\d{10,32})""")
+    private val BARE_ORDER = Regex("""^\d{10,32}$""")
+
+    /** 支付日期：`2026年12月10日 12:17:03` / `2026-12-09 19:25:44`。 */
+    fun pickDate(texts: List<String>): String {
+        texts.forEachIndexed { i, t ->
+            val hasLabel = TIME_LABELS.any { t.contains(it) }
+            val probe = if (hasLabel) listOf(t) + texts.drop(i + 1).take(2) else listOf(t)
+            probe.forEach { raw ->
+                DATE_YMD.find(raw)?.let { m ->
+                    val y = m.groupValues[1]
+                    val mo = m.groupValues[2].padStart(2, '0')
+                    val d = m.groupValues[3].padStart(2, '0')
+                    return "$y-$mo-$d"
+                }
+            }
+        }
+        return ""
+    }
+
+    private val DATE_YMD = Regex("""(\d{4})\s*[-年/]\s*(\d{1,2})\s*[-月/]\s*(\d{1,2})""")
 
     /**
      * 单个文本节点是不是一个「金额」。
      *
      * 两步：
-     *  ① 整个节点就是金额（`¥12.50`、`12.50元`、`12.50`）；
-     *  ② 节点里混了文字但带货币符号（`实付 ¥15.00`、`原价 ¥20.00`）——
-     *     结果页经常把优惠和实付并排显示，只认第 ① 种会把实付金额整个漏掉。
+     *  ① 整个节点就是金额（`¥12.50`、`12.50元`、`12.50`、`-12.00`）；
+     *  ② 节点里混了文字但带货币符号（`实付 ¥15.00`、`原价 ¥20.00`）。
      *
      * 光秃秃的整数一律不认（"12" 可能是订单号片段、期数、时间），
      * 必须有货币符号、带「元」、或者写成带小数的形式。
@@ -120,8 +216,9 @@ object ScreenCaptureParser {
         return null
     }
 
+    /** 允许前导负号：账单详情页的交易额写成 `-12.00`。 */
     private val AMOUNT_ONLY = Regex(
-        """^[¥￥]?\s*(-?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元?$"""
+        """^[¥￥]?\s*-?\s*(-?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*元?$"""
     )
 
     private val SYMBOL_AMOUNT = Regex(
@@ -129,17 +226,29 @@ object ScreenCaptureParser {
     )
 
     /**
-     * 商户名的取法：先看结果页上有没有「收款方：XX」这类显式标签，
-     * 没有就取金额上方最近的那段文字——支付结果页的排版基本是
-     * 「收款方 / 金额 / 支付成功」这样的顺序。
+     * 商户名的取法，按可靠度排队：
+     *  ① 详情页的「商户全称 / 收款方全称」标签的下一个节点；
+     *  ② 通知里那套「收款方：XX」；
+     *  ③ 金额上方最近的一段短文本。
      */
-    private fun pickMerchant(texts: List<String>, markerIdx: Int, amountIdx: Int): String {
+    private fun pickMerchant(texts: List<String>, anchorIdx: Int, amountIdx: Int): String {
+        texts.forEachIndexed { i, t ->
+            if (MERCHANT_LABELS.any { t.contains(it) }) {
+                for (j in i + 1 until minOf(i + 3, texts.size)) {
+                    val cand = texts[j].trim()
+                    if (cand.length !in 2..30) continue
+                    if (amountOf(cand) != null) continue
+                    if (NOISE.any { cand.contains(it) }) continue
+                    return cand
+                }
+            }
+        }
+
         NotificationParser.extractMerchant(texts.joinToString(" ")).let {
             if (it.isNotBlank()) return it
         }
 
-        // 从金额位置往上找，找第一个既不是金额、也不是按钮的短文本
-        val from = minOf(amountIdx - 1, markerIdx - 1)
+        val from = minOf(amountIdx - 1, anchorIdx - 1)
         for (i in from downTo 0) {
             val t = texts[i]
             if (t.length !in 2..24) continue

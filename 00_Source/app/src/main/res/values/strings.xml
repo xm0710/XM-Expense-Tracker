@@ -38,7 +38,8 @@
     <string name="widget_period_spent">本期支出 </string>
     <string name="widget_balance_label">结余 </string>
     <string name="widget_elapsed">已过 %1$d/%2$d 天</string>
-    <string name="widget_daily_avg_label">日均 </string>
+    <string name="widget_free_hint">可自由支配 = 余额 − 吃饭安全底线</string>
+    <string name="widget_free_label">自由支配</string>
     <string name="widget_debt_label">待还</string>
     <string name="widget_no_period">还没有账期</string>
     <string name="widget_no_period_hint">打开 XM记账建一个账期</string>

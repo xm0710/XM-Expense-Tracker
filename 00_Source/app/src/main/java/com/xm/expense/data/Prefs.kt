@@ -27,6 +27,18 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putLong("floor_daily_cents", value.coerceAtLeast(1L)).apply()
 
     /**
+     * 每日吃饭保底是否**按账期自动算**（v0.28）。
+     *
+     * 开：保底 = 本账期到账 ÷ 账期总天数，账期一换自动跟着变，不用每月手填；
+     * 关：用 [floorDailyCents] 那个手填值（老行为）。
+     *
+     * 默认 **关**：升级上来的用户手填的数字不该被悄悄改掉。
+     */
+    var floorAuto: Boolean
+        get() = sp.getBoolean("floor_auto", false)
+        set(value) = sp.edit().putBoolean("floor_auto", value).apply()
+
+    /**
      * 【保护吃饭底线】开关（v0.10）。
      *
      * 开启：非吃饭类消费支出后余额不得低于安全底线；会触线就风险提示、由人确认；

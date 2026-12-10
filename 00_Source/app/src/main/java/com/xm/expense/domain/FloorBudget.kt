@@ -69,6 +69,19 @@ object FloorBudget {
         /** 整个账期按保底算的吃饭总额（展示参照）。 */
         val mealFloorTotalCents: Long
             get() = mealFloorDailyCents * totalDays
+
+        /**
+         * 每日可花（v0.28）：可自由支配 ÷ **剩余天数**。
+         *
+         * 这是用户要的「按本账期剩余天数算」的那个数——它不是保底，而是
+         * 「在不动饭钱的前提下，接下来每天还能自由花多少」。要跟保底分开看：
+         * 保底管「每天饭钱留多少」，每日可花管「每天零花还能有多少」。
+         */
+        val dailyFreeCents: Long
+            get() = when {
+                daysRemaining <= 0 -> freeCents
+                else -> freeCents / daysRemaining
+            }
     }
 
     /**
@@ -82,12 +95,14 @@ object FloorBudget {
      *  - 只统计账期内、今天（含）之前发生的账单，未来的不提前占用。
      *
      * @param bills 该账期内全部账单（调用方保证已按 periodId 过滤）
+     * @param autoFloorDaily v0.28：每日吃饭保底是否按账期自动算（见 [autoFloorRate]）
      */
     fun snapshot(
         period: Period,
         bills: List<Bill>,
         today: String,
-        protectEnabled: Boolean
+        protectEnabled: Boolean,
+        autoFloorDaily: Boolean = false
     ): Snapshot {
         val totalDays = Dates.daysInclusiveOrNull(period.startDate, period.endDate)
         if (totalDays == null || totalDays <= 0) return degraded(period, protectEnabled)
@@ -123,19 +138,34 @@ object FloorBudget {
         }
 
         val balance = (period.incomeCents - spent).coerceAtLeast(Long.MIN_VALUE / 2)
-        val floor = mealFloor(period, daysRemaining)
+        val rate = if (autoFloorDaily) autoFloorRate(period, totalDays) else period.floorDailyCents
+        val floor = if (daysRemaining <= 0) 0L else rate * daysRemaining
         return Snapshot(
             period = period,
             protectEnabled = protectEnabled,
             totalDays = totalDays,
             daysElapsed = daysElapsed,
             daysRemaining = daysRemaining,
-            mealFloorDailyCents = period.floorDailyCents,
+            mealFloorDailyCents = rate,
             balanceCents = balance,
             safeFloorCents = floor,
             freeCents = balance - floor,
             mealSpentCents = mealSpent
         )
+    }
+
+    /**
+     * 自动保底口径（v0.28）：**本账期到账总额 ÷ 账期总天数**。
+     *
+     * 为什么不是「余额 ÷ 剩余天数」——那样保底 × 剩余天数恰好等于余额，
+     * 可自由支配会被算成 0，等于「一分钱都不许乱花」，那是另一个功能。
+     * 用「到账 ÷ 总天数」的口径：账期一开始每天多少就是多少，
+     * 而底线 = 剩余天数 × 这个值，越接近月底底线越低，省下来的自然变成自由支配。
+     * 想按剩余天数看「每天还能自由花多少」，用 [Snapshot.dailyFreeCents]。
+     */
+    fun autoFloorRate(period: Period, totalDays: Int): Long {
+        if (totalDays <= 0) return period.floorDailyCents
+        return (period.incomeCents / totalDays).coerceAtLeast(1L)
     }
 
     /**
@@ -156,9 +186,6 @@ object FloorBudget {
         freeCents = period.incomeCents,
         mealSpentCents = 0L
     )
-
-    private fun mealFloor(period: Period, daysRemaining: Int): Long =
-        if (daysRemaining <= 0) 0L else period.floorDailyCents * daysRemaining
 
     /**
      * 非吃饭支出的触线评估。

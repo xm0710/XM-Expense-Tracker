@@ -105,4 +105,82 @@ class ScreenCaptureParserTest {
         val hit = ScreenCaptureParser.parse(alipay, nodes)
         assertEquals("应取实付金额", 1500L, hit?.amountCents)
     }
-}
+
+    // ---------------- v0.28：账单详情页 / 碰一碰 / 单号 ----------------
+
+    @Test
+    fun `微信交易详情页能读出金额单号与真实日期`() {
+        // 节点顺序照用户截图（古茗 -5.90，2026 年 12 月 10 日 12:17:03）
+        val nodes = listOf(
+            "古茗", "-5.90", "当前状态", "支付成功",
+            "支付时间", "2026年12月10日 12:17:03",
+            "商品", "一期肇庆广应店",
+            "商户全称", "古茗科技集团",
+            "交易单号", "4500000424202612101358810112"
+        )
+        val hit = ScreenCaptureParser.parse(wechat, nodes)
+        assertEquals(590L, hit?.amountCents)
+        assertEquals(CaptureKind.EXPENSE, hit?.kind)
+        assertEquals("古茗科技集团", hit?.merchant)
+        assertEquals("4500000424202612101358810112", hit?.orderNo)
+        assertEquals("2026-12-10", hit?.date)
+    }
+
+    @Test
+    fun `支付宝账单详情页没有结果页特征也能捕到`() {
+        // 用户截图：古茗 -12.00，支付时间 2026-12-09 19:25:44，收款方全称 古茗科技集团有限公司
+        // 页面上只有「交易成功」这种状态词，没有「支付成功」结果页文案。
+        val nodes = listOf(
+            "账单详情", "-12.00", "交易成功",
+            "支付时间", "2026-12-09 19:25:44",
+            "付款方式", "账户余额",
+            "收款方全称", "古茗科技集团有限公司",
+            "订单号", "2026120922001412345678901234"
+        )
+        val hit = ScreenCaptureParser.parse(alipay, nodes)
+        assertEquals(1200L, hit?.amountCents)
+        assertEquals("古茗科技集团有限公司", hit?.merchant)
+        assertEquals("2026120922001412345678901234", hit?.orderNo)
+        assertEquals("2026-12-09", hit?.date)
+        assertTrue("来自详情页，要按补录处理", hit!!.fromDetail)
+    }
+
+    @Test
+    fun `碰一碰页面只有碰一下成功也要能捕`() {
+        val nodes = listOf(
+            "碰一下成功", "¥3.50", "瑞幸咖啡",
+            "交易单号", "2026121022001456789012345678"
+        )
+        val hit = ScreenCaptureParser.parse(alipay, nodes)
+        assertEquals(350L, hit?.amountCents)
+        assertEquals("2026121022001456789012345678", hit?.orderNo)
+    }
+
+    @Test
+    fun `详情页没读到单号就不捕`() {
+        // 没有单号 = 拿不到幂等键，捕进来只会制造重复，宁可漏
+        val nodes = listOf("账单详情", "-12.00", "交易成功", "2026-12-09 19:25:44")
+        assertNull(ScreenCaptureParser.parse(alipay, nodes))
+    }
+
+    @Test
+    fun `账单列表页即便有状态词也不能捕`() {
+        val nodes = listOf(
+            "交易成功", "-12.00", "古茗",
+            "交易成功", "-8.00", "便利店"
+        )
+        assertNull(ScreenCaptureParser.parse(alipay, nodes))
+    }
+
+    @Test
+    fun `单号标签与值黏在一个节点里也认`() {
+        val nodes = listOf("古茗", "-5.90", "支付成功", "交易单号：4500000424202612101358810112")
+        assertEquals("4500000424202612101358810112", ScreenCaptureParser.parse(wechat, nodes)?.orderNo)
+    }
+
+    @Test
+    fun `日期两种写法都归一成 yyyy-MM-dd`() {
+        assertEquals("2026-12-10", ScreenCaptureParser.pickDate(listOf("支付时间", "2026年12月10日 12:17:03")))
+        assertEquals("2026-12-09", ScreenCaptureParser.pickDate(listOf("2026-12-09 19:25:44")))
+        assertEquals("", ScreenCaptureParser.pickDate(listOf("支付成功")))
+    }}

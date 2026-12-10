@@ -128,7 +128,24 @@ object NotificationParser {
     /**
      * 去重指纹。微信/支付宝在支付成功后会重复推送同一条通知，
      * 同一笔消费只靠「来源 + 金额 + 方向 + 商户」就能区分，配合时间窗足够。
+     *
+     * v0.28：屏幕侧能读到交易单号时，指纹改用单号（`pkg|order|单号`），
+     * 这样同一笔在通知、结果页、详情页读到的三次会落到同一把键上，
+     * 由 [com.xm.expense.data.Repo.insertCaptureIfNew] 直接判重，不再依赖时间窗。
      */
     fun fingerprint(packageName: String, amountCents: Long, kind: CaptureKind, merchant: String): String =
         "$packageName|$amountCents|${kind.name}|${merchant.trim()}"
+
+    /** 带单号的指纹；单号为空时退回 [fingerprint]。 */
+    fun fingerprint(
+        packageName: String,
+        amountCents: Long,
+        kind: CaptureKind,
+        merchant: String,
+        orderNo: String
+    ): String = if (orderNo.isBlank()) {
+        fingerprint(packageName, amountCents, kind, merchant)
+    } else {
+        "$packageName|order|$orderNo"
+    }
 }

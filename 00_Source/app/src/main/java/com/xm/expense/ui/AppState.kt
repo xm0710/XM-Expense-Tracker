@@ -167,6 +167,18 @@ class AppState(context: Context) {
         selectedMonth = Dates.currentYearMonth()
     }
 
+    /**
+     * 每日吃饭保底是否按账期自动算（v0.28）。
+     *
+     * 必须是 Compose state 的镜像：设置页那个开关要立刻回显，
+     * 直接读 prefs 不会触发重组，点了像没反应。
+     *
+     * ⚠️ 必须声明在 `init` **之前**：`init` 里就调了 [refresh]，而 refresh 会写它。
+     * 声明在后面，委托字段还是 null，构造阶段直接 NPE（v0.28 踩过一次）。
+     */
+    var floorAuto by mutableStateOf(false)
+        private set
+
     init {
         // 主题要在第一帧之前恢复：否则先闪一下默认的纸墨再跳到用户选的那套，
         // 冷启动时这一帧是看得见的白闪。
@@ -237,8 +249,12 @@ class AppState(context: Context) {
         a11yGranted = A11yAccess.isGranted(appContext)
         remindHour = prefs.remindHour
         remindMinute = prefs.remindMinute
+        floorAuto = prefs.floorAuto
         snapshot = cur?.let {
-            runCatching { FloorBudget.snapshot(it, bills, today, prefs.protectMealFloor) }.getOrNull()
+            runCatching {
+                // v0.28：保底可由账期自动算（到账 ÷ 天数），也可用手填值
+                FloorBudget.snapshot(it, bills, today, prefs.protectMealFloor, prefs.floorAuto)
+            }.getOrNull()
         }
         // 账本一变就把桌面小组件推一次：不等系统 onUpdate 周期，
         // 否则会出现「组件上还能花 80，点进去已经透支」的两套口径
@@ -823,6 +839,17 @@ class AppState(context: Context) {
     /** 设置开关：保护吃饭底线。 */
     fun setProtectMealFloor(enabled: Boolean) {
         prefs.protectMealFloor = enabled
+        refresh()
+    }
+
+    /**
+     * 每日吃饭保底：自动按账期算 / 手填（v0.28）。
+     *
+     * 切到自动时**不动**用户手填的那个数：切回来还要用，界面上也还在。
+     */
+    fun setFloorAutoMode(enabled: Boolean) {
+        prefs.floorAuto = enabled
+        floorAuto = enabled
         refresh()
     }
 

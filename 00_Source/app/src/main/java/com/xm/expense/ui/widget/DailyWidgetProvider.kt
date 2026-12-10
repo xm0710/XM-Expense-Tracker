@@ -226,8 +226,9 @@ class DailyWidgetProvider : AppWidgetProvider() {
 
             views.setOnClickPendingIntent(R.id.widget_root, openApp(app))
             views.setOnClickPendingIntent(R.id.widget_plus, openAdd(app))
-            // 矮版：少一行说明，别把待还那行顶出去
-            views.setViewVisibility(R.id.widget_capline, if (compact) View.GONE else View.VISIBLE)
+            // v0.28：改成收起「本期/结余」那一行，而不是收起说明行——
+            // 用户要的是「已过多少天」一直在，那是判断这个账期过到哪儿的唯一线索。
+            views.setViewVisibility(R.id.widget_secrow, if (compact) View.GONE else View.VISIBLE)
 
             views.setTextViewText(R.id.widget_date, dateLabel(Dates.today()))
 
@@ -245,15 +246,12 @@ class DailyWidgetProvider : AppWidgetProvider() {
             }
 
             views.setTextViewText(R.id.widget_hero, Money.formatYuan(data.todaySpent))
-            if (data.warn) {
-                // 警示色优先于主题色：主题只管「平时长什么样」，触线要说的话不能被主题改掉
-                views.setTextColor(R.id.widget_hero, app.getColor(R.color.widget_alert_border))
-            } else if (theme != WidgetTheme.PORCELAIN) {
-                views.setTextColor(R.id.widget_hero, inkColor)
-            } else {
-                // 默认主题：不触线就是资源里的墨色（深色模式下自动变亮）
-                views.setTextColor(R.id.widget_hero, app.getColor(R.color.widget_ink))
-            }
+            // 主数字颜色（v0.28）：按**日均日常支出**分三档
+            //   日均 < 吃饭保底      → 红（这个账期花得比保底还紧）
+            //   保底 ≤ 日均 < 40 元  → 橙
+            //   日均 ≥ 40 元         → 绿
+            // 分档色是语义色，主题不覆盖它：它表达的是「钱紧不紧」，跟皮肤无关。
+            views.setTextColor(R.id.widget_hero, app.getColor(data.tierColor()))
 
             views.setTextViewText(R.id.widget_period_value, Money.formatYuan(data.periodSpent))
             views.setTextViewText(R.id.widget_balance_value, Money.formatYuan(data.balance))
@@ -262,7 +260,13 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 R.id.widget_elapsed,
                 app.getString(R.string.widget_elapsed, data.daysElapsed, data.totalDays)
             )
-            views.setTextViewText(R.id.widget_daily, Money.formatYuan(data.dailyAvg))
+            // 这一格从「日均」换成「自由支配」（v0.28）：日均已经换成颜色表达了，
+            // 而自由支配是用户要看的另一个数（余额减去饭钱底线后还能自由花多少）。
+            views.setTextViewText(R.id.widget_daily, Money.formatYuan(data.freeCents))
+            views.setTextColor(
+                R.id.widget_daily,
+                if (theme == WidgetTheme.PORCELAIN) app.getColor(R.color.widget_ink) else inkColor
+            )
             views.setImageViewBitmap(
                 R.id.widget_bar,
                 barBitmap(data.progressPercent(), trackColor, inkColor)
@@ -311,7 +315,8 @@ class DailyWidgetProvider : AppWidgetProvider() {
             return bmp
         }
 
-        /** 日期标签：`12-08 周二`。解析失败就只显示原始串，不让组件崩。 */        private fun dateLabel(today: String): String {
+        /** 日期标签：`12-08 周二`。解析失败就只显示原始串，不让组件崩。 */
+        private fun dateLabel(today: String): String {
             val date = runCatching { LocalDate.parse(today) }.getOrNull() ?: return today
             val week = when (date.dayOfWeek.value) {
                 1 -> "周一"
@@ -325,8 +330,6 @@ class DailyWidgetProvider : AppWidgetProvider() {
             return "%02d-%02d %s".format(date.monthValue, date.dayOfMonth, week)
         }
 
-        private fun color(context: Context, id: Int): Int = context.getColor(id)
-
         private data class Data(
             /** 今日支出（退款已冲减） */
             val todaySpent: Long,
@@ -335,17 +338,41 @@ class DailyWidgetProvider : AppWidgetProvider() {
             val balance: Long,
             val daysElapsed: Int,
             val totalDays: Int,
+            /** 日均日常支出 = 本期支出 ÷ 已过天数，用来给主数字定档 */
             val dailyAvg: Long,
+            /** 每日吃饭保底（可能是自动算出来的那个值） */
+            val floorDaily: Long,
+            /** 可自由支配 = 余额 − 吃饭底线 */
+            val freeCents: Long,
             /** 全部负债账户欠款合计（>0 才显示警示行） */
-            val debt: Long,
-            /** 今日花得超过日均 1.5 倍，或可支配已低于底线两倍 → 主数字转橙 */
-            val warn: Boolean
+            val debt: Long
         ) {
             /** 账期走了多少（0..100）。 */
             fun progressPercent(): Int {
                 if (totalDays <= 0) return 0
                 return (daysElapsed.toLong() * 100 / totalDays).toInt().coerceIn(0, 100)
             }
+
+            /**
+             * 主数字分档色（v0.28，按用户口径）：
+             *  - 日均 < 吃饭保底 → 红
+             *  - 保底 ≤ 日均 < 40 元 → 橙
+             *  - 日均 ≥ 40 元 → 绿
+             */
+            fun tierColor(): Int = tierColorFor(dailyAvg, floorDaily)
+        }
+
+        /** 「宽裕线」：日均到 40 元就算绿（用户定的分档点）。 */
+        const val COMFORT_DAILY_CENTS = 4_000L
+
+        /**
+         * 分档逻辑单独抽出来，是为了能不碰数据库直接测边界：
+         * 红/橙、橙/绿两条分界各踩一次，否则改数字时没人会发现分档点漂了。
+         */
+        fun tierColorFor(dailyAvgCents: Long, floorDailyCents: Long): Int = when {
+            dailyAvgCents < floorDailyCents -> R.color.widget_tier_red
+            dailyAvgCents < COMFORT_DAILY_CENTS -> R.color.widget_tier_orange
+            else -> R.color.widget_tier_green
         }
 
         private fun load(context: Context): Data? {
@@ -359,7 +386,7 @@ class DailyWidgetProvider : AppWidgetProvider() {
             val bills = runCatching { repo.bills(cur.id) }.getOrDefault(emptyList())
             val today = Dates.today()
             val snap = runCatching {
-                FloorBudget.snapshot(cur, bills, today, prefs.protectMealFloor)
+                FloorBudget.snapshot(cur, bills, today, prefs.protectMealFloor, prefs.floorAuto)
             }.getOrNull() ?: return null
 
             // 今日支出：只算今天、只算真的花了（退款冲减），与余额口径同一套过滤
@@ -384,9 +411,6 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 )
             }.getOrDefault(0L)
 
-            val overDaily = dailyAvg > 0L && todaySpent > dailyAvg * 3 / 2
-            val thinFree = snap.safeFloorCents > 0L && snap.freeCents < snap.safeFloorCents * 2
-
             return Data(
                 todaySpent = todaySpent,
                 periodSpent = periodSpent,
@@ -394,8 +418,11 @@ class DailyWidgetProvider : AppWidgetProvider() {
                 daysElapsed = snap.daysElapsed,
                 totalDays = snap.totalDays,
                 dailyAvg = dailyAvg,
-                debt = debt,
-                warn = overDaily || thinFree
+                // 保底可能是按账期自动算出来的：小组件的红/橙/绿分档要用这个有效值，
+                // 不能读手填的那个数，否则自动模式下分档点跟 App 里的底线对不上
+                floorDaily = snap.mealFloorDailyCents,
+                freeCents = snap.freeCents,
+                debt = debt
             )
         }
     }

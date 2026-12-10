@@ -272,4 +272,54 @@ class FloorBudgetTest {
         assertFalse(FloorBudget.isMeal("c_water"))
         assertFalse(FloorBudget.isMeal("c_shop"))
     }
-}
+
+    // ---------------- v0.28：自动保底口径 ----------------
+
+    @Test
+    fun `自动保底 = 到账除以账期天数，而不是余额除以剩余天数`() {
+        // 用户原话是「按本账期剩余天数计算每日吃饭」。但 保底 = 余额 ÷ 剩余天数
+        // 会让 底线 = 剩余天数 × 保底 = 余额，自由支配恒为 0——那不是预算，是「不许花钱」。
+        // 所以自动口径定成「到账 ÷ 账期天数」，并在快照里另给 dailyFreeCents。
+        val p = period(income = 100_000L, floorDaily = 9_999L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true, autoFloorDaily = true)
+        // 1000.00 元 ÷ 10 天 = 100.00 元/天
+        assertEquals("自动保底必须盖掉手填值", 10_000L, snap.mealFloorDailyCents)
+        // 剩余 7 天（12-04..12-10）：底线 700.00，自由支配 300.00 —— 关键是不能是 0
+        assertEquals(7, snap.daysRemaining)
+        assertEquals(70_000L, snap.safeFloorCents)
+        assertEquals(30_000L, snap.freeCents)
+        assertTrue("自由支配必须为正，否则这个功能等于自锁", snap.freeCents > 0L)
+    }
+
+    @Test
+    fun `关闭自动时仍用手填的保底`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true, autoFloorDaily = false)
+        assertEquals(2_500L, snap.mealFloorDailyCents)
+        assertEquals(17_500L, snap.safeFloorCents)
+    }
+
+    @Test
+    fun `每日可花 = 自由支配除以剩余天数`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        // 余额 1000.00，底线 175.00 → 自由 825.00，剩 7 天 → 117.85/天
+        assertEquals(82_500L, snap.freeCents)
+        assertEquals(11_785L, snap.dailyFreeCents)
+    }
+
+    @Test
+    fun `账期过完后每日可花就是全部自由支配`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-20", protectEnabled = true)
+        assertEquals(0, snap.daysRemaining)
+        assertEquals(0L, snap.safeFloorCents)
+        assertEquals(snap.freeCents, snap.dailyFreeCents)
+    }
+
+    @Test
+    fun `自动保底不会因为到账为 0 而算出 0`() {
+        val p = period(income = 0L, floorDaily = 2_500L)
+        assertEquals("到账为 0 时不能把保底算成 0，否则底线形同不存在", 1L, FloorBudget.autoFloorRate(p, 10))
+        assertEquals("天数不可用时退回手填值", 2_500L, FloorBudget.autoFloorRate(p, 0))
+    }}

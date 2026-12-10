@@ -145,20 +145,68 @@ fun SettingsPage(
             SettingsGroup(title = "预算底线") {
                 Text("每日吃饭保底", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
-                FloorDailyField(state = state, onMessage = onMessage)
+
+                // v0.28：保底可以「按账期自动算」，也可以手填。
+                // 自动口径写在这里，避免用户猜：到账 ÷ 账期天数。
+                SettingToggleRow(
+                    title = "按账期自动算",
+                    checked = state.floorAuto,
+                    onCheckedChange = { next ->
+                        state.setFloorAutoMode(next)
+                        onMessage(
+                            if (next) "已改为自动：保底 = 本账期到账 ÷ 账期天数"
+                            else "已改为手填：沿用下面的数字"
+                        )
+                    },
+                    desc = if (state.floorAuto) {
+                        "保底每天随账期金额自动摊平，月底前不留下一天缺口"
+                    } else {
+                        "用下面这个手填值，账期换了也不变"
+                    }
+                )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1500L, 2000L, 2500L, 3000L, 4000L).forEach { v ->
-                        ChoiceChip(
-                            (v / 100).toString(),
-                            state.prefs.floorDailyCents == v,
-                            Palette.Ink,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            state.setFloorDaily(v)
-                            onMessage("每日吃饭保底已改为 ${Money.formatYuan(v)}")
+
+                if (state.floorAuto) {
+                    // 自动模式把算式摊开给用户看：数字是从哪来的，一眼能核
+                    val snap = state.snapshot
+                    val daily = snap?.mealFloorDailyCents ?: state.prefs.floorDailyCents
+                    Text(
+                        if (snap != null && snap.totalDays > 0) {
+                            "${Money.formatYuan(snap.period.incomeCents)} ÷ ${snap.totalDays} 天 = " +
+                                "${Money.formatYuan(daily)}/天"
+                        } else {
+                            "这个账期还没有可用日期，暂时按 ${Money.formatYuan(daily)}/天 算"
+                        },
+                        style = MoneySmall,
+                        color = Palette.Accent
+                    )
+                } else {
+                    FloorDailyField(state = state, onMessage = onMessage)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1500L, 2000L, 2500L, 3000L, 4000L).forEach { v ->
+                            ChoiceChip(
+                                (v / 100).toString(),
+                                state.prefs.floorDailyCents == v,
+                                Palette.Ink,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                state.setFloorDaily(v)
+                                onMessage("每日吃饭保底已改为 ${Money.formatYuan(v)}")
+                            }
                         }
                     }
+                }
+
+                // 每日可花 = 可自由支配 ÷ 剩余天数：按剩余天数算的那个数就在这里
+                state.snapshot?.let { snap ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "每日可花 ${Money.formatYuan(snap.dailyFreeCents)}" +
+                            "（自由支配 ${Money.formatYuan(snap.freeCents)} ÷ 剩余 ${snap.daysRemaining} 天）",
+                        style = LabelStyle,
+                        color = Palette.Muted
+                    )
                 }
 
                 DividerLine()

@@ -475,10 +475,39 @@ class Repository(context: Context) {
      */
     fun insertCaptureIfNew(c: Capture, dedupeWindowMs: Long = DEDUPE_WINDOW_MS): Boolean {
         val db = helper.writableDatabase
+
+        // ① 有单号的：同一笔永远只进一次，**不受时间窗限制**。
+        //    v0.28 起微信/支付宝的详情页能读到交易单号，用它当幂等键，
+        //    比「金额 + 商户 + 3 分钟」可靠得多：同一笔在通知、结果页、详情页
+        //    会被读到三次，三条路径的单号是同一串。
+        if (c.fingerprint.contains(ORDER_KEY)) {
+            db.rawQuery(
+                "SELECT id FROM captures WHERE fingerprint = ? LIMIT 1",
+                arrayOf(c.fingerprint)
+            ).use { cur -> if (cur.moveToFirst()) return false }
+        }
+
+        // ② 老规则：同指纹 3 分钟内视为重复推送
         db.rawQuery(
             "SELECT id FROM captures WHERE fingerprint = ? AND captured_at BETWEEN ? AND ? LIMIT 1",
             arrayOf(c.fingerprint, (c.capturedAt - dedupeWindowMs).toString(), (c.capturedAt + dedupeWindowMs).toString())
         ).use { cur -> if (cur.moveToFirst()) return false }
+
+        // ③ 跨来源近重复：同一天、同金额、同方向、2 分钟内 —— 通知和无障碍各记一遍就是这种。
+        //    两条路径的商户名往往写得不一样（一个「微信支付」一个「古茗」），
+        //    只靠指纹拦不住，所以这里不看商户。
+        db.rawQuery(
+            "SELECT id FROM captures WHERE amount_cents = ? AND kind = ? AND date = ? " +
+                "AND captured_at BETWEEN ? AND ? LIMIT 1",
+            arrayOf(
+                c.amountCents.toString(),
+                c.kind.name,
+                c.date,
+                (c.capturedAt - NEAR_DUP_WINDOW_MS).toString(),
+                (c.capturedAt + NEAR_DUP_WINDOW_MS).toString()
+            )
+        ).use { cur -> if (cur.moveToFirst()) return false }
+
         db.insertOrThrow("captures", null, captureValues(c.copy(id = newId("cap"))))
         return true
     }
@@ -1046,6 +1075,16 @@ class Repository(context: Context) {
     companion object {
         /** 同一条支付通知的重复推送间隔：3 分钟内同指纹视为同一笔。 */
         const val DEDUPE_WINDOW_MS = 3 * 60 * 1000L
+
+        /**
+         * 跨来源近重复窗口（v0.28）：通知与无障碍会在前后几秒各读同一笔，
+         * 两条路径给出的商户名经常不同，指纹对不上。同金额 + 同方向 + 同一天
+         * 且落在 2 分钟内，按同一笔处理。
+         */
+        const val NEAR_DUP_WINDOW_MS = 2 * 60 * 1000L
+
+        /** 指纹里带这个标记 = 用的单号做幂等键（不受时间窗限制）。 */
+        const val ORDER_KEY = "|order|"
     }
 }
 

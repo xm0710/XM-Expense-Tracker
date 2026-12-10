@@ -1,6 +1,8 @@
 package com.xm.expense.service
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.xm.expense.data.Prefs
@@ -12,10 +14,10 @@ import com.xm.expense.domain.ScreenCaptureParser
 import java.util.concurrent.Executors
 
 /**
- * 无障碍捕获：读支付 App 的「支付成功」结果页。
+ * 无障碍捕获：读支付 App 的「支付成功」结果页与「账单详情」页。
  *
  * 为什么要多这一条腿：通知捕获的前提是用户没有关掉支付通知，
- * 而不少人恰恰关着。无障碍能直接看到结果页，补上这个缺口。
+ * 而不少人恰恰关着。无障碍能直接看到页面文字，补上这个缺口。
  *
  * 与通知捕获的区别（也解释了为什么它是可选开关）：
  *  - 通知使用权只能拿到通知本身；
@@ -24,52 +26,83 @@ import java.util.concurrent.Executors
  * 把系统层面能投递给我们的包**限定为三个支付应用**——不是我们自觉不看别的，
  * 而是系统压根不会把别的 App 的事件发过来。
  *
- * 五条自制约束，写在代码里便于后面改的人不越界：
- *  ① 只在白名单包名上工作；② 只认结果页强特征；③ 一屏金额候选超过 3 个就放弃；
+ * 六条自制约束，写在代码里便于后面改的人不越界：
+ *  ① 只在白名单包名上工作；② 只认结果页与详情页；③ 一屏金额候选超过 3 个就放弃；
  *  ④ 只读节点文字，**从不 performAction**（不点击、不输入、不代用户操作）；
- *  ⑤ 捕获结果进「待确认」，不自动入账。
+ *  ⑤ 捕获结果进「待确认」，不自动入账；
+ *  ⑥ v0.28 起读到交易单号就用它做幂等键，同一笔只进一次。
+ *
+ * v0.28 的两处修改都来自用户反馈「重复 + 反应太慢」：
+ *  - **反应慢**：以前只听 `TYPE_WINDOW_STATE_CHANGED`（页面切换）且全局节流 2.5 秒。
+ *    详情页是同一个 Activity 内部换内容，根本收不到那个事件；现在同时听
+ *    `TYPE_WINDOW_CONTENT_CHANGED`，用 650ms 去抖等页面稳住再读一次；
+ *  - **重复**：以前只按「金额 + 商户 + 3 分钟」判重，而通知与无障碍给出的商户名
+ *    经常不一样（一个「微信支付」一个「古茗」）。现在优先用单号，其次按
+ *    「同金额 + 同方向 + 2 分钟内」跨来源判重（见 [Repo.insertCaptureIfNew]）。
  */
 class PaymentAccessibilityService : AccessibilityService() {
 
     private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    /** 待执行的解析任务：连续事件只跑最后一次。 */
+    private val pending = Runnable { parseActiveWindow() }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
-        // 只关心「页面切换」。内容变化会随滚动、刷新高频触发，
-        // 拿那种事件去遍历全屏既费电，也容易在半截画面上抓错。
-        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val type = e.eventType
+        // 页面切换立刻读一次；内容变化（详情页展开、异步渲染）等 650ms 再读，
+        // 免得在半截画面上抓错金额。
+        val delay = when (type) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> CONTENT_DEBOUNCE_MS
+            else -> return
+        }
 
         val pkg = e.packageName?.toString().orEmpty()
         if (NotificationParser.WHITELIST.none { it.packageName == pkg }) return
+        if (!Prefs(this).a11yEnabled) return
 
+        // 去抖：事件风暴只保留最后一个，避免每帧遍历一次全屏节点
+        lastPackage = pkg
+        main.removeCallbacks(pending)
+        main.postDelayed(pending, delay)
+    }
+
+    @Volatile
+    private var lastPackage: String = ""
+
+    private fun parseActiveWindow() {
+        val pkg = lastPackage.ifBlank { return }
         val prefs = Prefs(this)
         if (!prefs.a11yEnabled) return
-
-        // 节流：页面切换可能连着来好几次（结果页 → 完成页 → 回到聊天）
-        val now = System.currentTimeMillis()
-        if (now - prefs.a11yLastAt < THROTTLE_MS) return
 
         val root = rootInActiveWindow ?: return
         val texts = runCatching { collect(root) }.getOrDefault(emptyList())
         if (texts.isEmpty()) return
 
         val hit = ScreenCaptureParser.parse(pkg, texts) ?: return
+        val now = System.currentTimeMillis()
 
         val source = NotificationParser.WHITELIST
             .firstOrNull { it.packageName == pkg }?.label.orEmpty()
 
         val capture = Capture(
             id = "",
-            fingerprint = NotificationParser.fingerprint(pkg, hit.amountCents, hit.kind, hit.merchant),
+            fingerprint = NotificationParser.fingerprint(
+                pkg, hit.amountCents, hit.kind, hit.merchant, hit.orderNo
+            ),
             source = source,
             packageName = pkg,
             amountCents = hit.amountCents,
             merchant = hit.merchant,
-            date = Dates.today(),
+            // 详情页能读到支付日期：读历史账单不该记成今天
+            date = hit.date.ifBlank { Dates.today() },
             capturedAt = now,
             kind = hit.kind,
             // 只记「从哪条路径来的」，不存屏幕正文
-            title = "无障碍捕获 · ${hit.marker}"
+            title = (if (hit.fromDetail) "无障碍捕获 · 账单详情" else "无障碍捕获 · ${hit.marker}") +
+                if (hit.orderNo.isNotBlank()) " · 单号尾 ${hit.orderNo.takeLast(4)}" else ""
         )
 
         prefs.a11yLastAt = now
@@ -103,15 +136,17 @@ class PaymentAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        main.removeCallbacks(pending)
         io.shutdown()
         super.onDestroy()
     }
 
     private companion object {
-        const val THROTTLE_MS = 2500L
+        /** 内容变化后的去抖：够异步渲染落地，又不至于让人等。 */
+        const val CONTENT_DEBOUNCE_MS = 650L
 
-        /** 深度与节点数上限：结果页是很浅的一棵树，超过这个数说明在看别的页面。 */
-        const val MAX_DEPTH = 22
-        const val MAX_NODES = 240
+        /** 深度与节点数上限：详情页是浅树，超过这个数说明在看别的页面。 */
+        const val MAX_DEPTH = 24
+        const val MAX_NODES = 300
     }
 }

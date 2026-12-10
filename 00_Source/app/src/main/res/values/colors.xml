@@ -18,6 +18,11 @@
     <color name="widget_alert_border">#D9541E</color>
     <color name="widget_alert_text">#B8431A</color>
 
+    <!-- 主数字分档（v0.28）：日均低于吃饭保底=红，保底~40 元=橙，40 元以上=绿 -->
+    <color name="widget_tier_red">#D2382F</color>
+    <color name="widget_tier_orange">#E07A1F</color>
+    <color name="widget_tier_green">#12A150</color>
+
     <!-- 记一笔蓝 -->
     <color name="widget_blue">#3D5AF1</color>
     <color name="widget_on_blue">#FFFFFF</color>

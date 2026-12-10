@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 22", db.contains("const val DB_VERSION = 22"))
+        assertTrue("版本号必须是 23", db.contains("const val DB_VERSION = 23"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -560,6 +560,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 22 分支，老用户升上来收不到 v0.27 的主题公告",
             db.contains("if (oldVersion < 22) addV22(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 23 分支，老用户升上来收不到 v0.28 的小组件与自动记账公告",
+            db.contains("if (oldVersion < 23) addV23(db)")
         )
     }
 
@@ -972,14 +976,23 @@ class GuardTest {
     fun `小组件高度不够时必须降级而不是截断`() {
         // v0.16 的真实反馈：小米 4×7 桌面 2×2 只有约 150dp 高，
         // 按样机 1:1 落会把待还那行顶出卡片。约定：读宿主给的实际高度，
-        // 偏矮时收起说明行；尺寸变化要立刻重画，不能等下一次刷新。
+        // 偏矮时收起次要行；尺寸变化要立刻重画，不能等下一次刷新。
+        // v0.28 起收起的是「本期 / 结余」行——「已过 N/N 天」是账期进度唯一线索，必须一直在。
         val provider = src("ui/widget/DailyWidgetProvider.kt")
         assertTrue("必须读宿主给的实际高度", provider.contains("OPTION_APPWIDGET_MIN_HEIGHT"))
         assertTrue("必须有矮版分支", provider.contains("compact"))
-        assertTrue("矮版必须收起说明行", provider.contains("widget_capline, if (compact) View.GONE"))
+        assertTrue(
+            "矮版必须收起本期/结余行",
+            provider.contains("R.id.widget_secrow, if (compact) View.GONE else View.VISIBLE")
+        )
+        assertTrue(
+            "矮版不许再把说明行（已过天数）收掉",
+            !provider.contains("widget_capline, if (compact) View.GONE")
+        )
         assertTrue("尺寸变化要立刻重画", provider.contains("onAppWidgetOptionsChanged"))
         val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
         assertTrue("说明行必须能单独收起（要有 id）", layout.contains("@+id/widget_capline"))
+        assertTrue("本期/结余行必须能单独收起（要有 id）", layout.contains("@+id/widget_secrow"))
     }
 
     @Test
@@ -1241,4 +1254,109 @@ class GuardTest {
             )
         }
     }
-}
+
+    // ---------------- v0.28：小组件改版 / 单号幂等 / 详情页直读 ----------------
+
+    @Test
+    fun `小组件必须显示自由支配与已过天数，主数字按日均分三档上色`() {
+        val widget = src("ui/widget/DailyWidgetProvider.kt")
+        assertTrue(
+            "主数字必须按分档上色，不能还走主题墨色",
+            widget.contains("setTextColor(R.id.widget_hero, app.getColor(data.tierColor()))")
+        )
+        assertTrue("分档点必须单独可测（40 元宽裕线）", widget.contains("COMFORT_DAILY_CENTS = 4_000L"))
+        assertTrue("红档", widget.contains("R.color.widget_tier_red"))
+        assertTrue("橙档", widget.contains("R.color.widget_tier_orange"))
+        assertTrue("绿档", widget.contains("R.color.widget_tier_green"))
+        assertTrue(
+            "右侧格子必须改成自由支配（日均改由颜色表达）",
+            widget.contains("R.id.widget_daily, Money.formatYuan(data.freeCents)")
+        )
+        assertTrue(
+            "已过天数必须一直渲染（矮版不能连它一起收掉）",
+            widget.contains("R.id.widget_elapsed")
+        )
+        assertTrue(
+            "矮版收起的是本期/结余那一行",
+            widget.contains("R.id.widget_secrow")
+        )
+        val layout = File(moduleRoot, "src/main/res/layout/widget_daily.xml").readText()
+        assertTrue("布局里必须有 widget_secrow 这个 id", layout.contains("@+id/widget_secrow"))
+        assertTrue("自由支配标签要落在布局上", layout.contains("@string/widget_free_label"))
+        assertTrue("标签 9.5sp", layout.contains("android:textSize=\"9.5sp\""))
+        assertTrue("主数字 23sp", layout.contains("android:textSize=\"23sp\""))
+        assertFalse("v0.27 定过：布局里不许复活 ProgressBar", layout.contains("<ProgressBar"))
+        val colors = File(moduleRoot, "src/main/res/values/colors.xml").readText()
+        listOf("widget_tier_red", "widget_tier_orange", "widget_tier_green").forEach {
+            assertTrue("缺少 $it，分档会退回默认墨色", colors.contains("name=\"$it\""))
+        }
+    }
+
+    @Test
+    fun `自动保底必须双口径：保底按账期天数，每日可花按剩余天数`() {
+        // 数学上「保底 = 余额 ÷ 剩余天数」会让自由支配恒为 0，这条守的是别再改回去
+        val floor = src("domain/FloorBudget.kt")
+        assertTrue("自动保底口径必须是到账 ÷ 账期天数", floor.contains("period.incomeCents / totalDays"))
+        assertTrue("每日可花必须单独给", floor.contains("val dailyFreeCents"))
+        assertTrue(
+            "不能把余额除剩余天数当成保底（那等于自由支配恒 0）",
+            !floor.contains("balanceCents / daysRemaining")
+        )
+        val prefs = src("data/Prefs.kt")
+        assertTrue(
+            "开关默认必须关：升级用户手填的保底不能被悄悄改掉",
+            prefs.contains("sp.getBoolean(\"floor_auto\", false)")
+        )
+        val state = src("ui/AppState.kt")
+        assertTrue(
+            "快照必须把开关传下去，否则设置改了 App 不算",
+            state.contains("FloorBudget.snapshot(it, bills, today, prefs.protectMealFloor, prefs.floorAuto)")
+        )
+        assertTrue(
+            "小组件必须用同一个开关，不然桌面和 App 两套数",
+            src("ui/widget/DailyWidgetProvider.kt")
+                .contains("FloorBudget.snapshot(cur, bills, today, prefs.protectMealFloor, prefs.floorAuto)")
+        )
+        val settings = src("ui/SettingsPage.kt")
+        assertTrue("设置页必须有自动/手动开关", settings.contains("state.setFloorAutoMode(next)"))
+        assertTrue("设置页要展示每日可花", settings.contains("snap.dailyFreeCents"))
+    }
+
+    @Test
+    fun `自动记账必须靠交易单号幂等，且听内容变化而不是只等窗口切换`() {
+        val repo = src("data/Repository.kt")
+        assertTrue("单号指纹键必须存在", repo.contains("ORDER_KEY = \"|order|\""))
+        assertTrue("跨来源近重复窗口必须存在", repo.contains("NEAR_DUP_WINDOW_MS"))
+        assertTrue("必须能按单号批量查重", repo.contains("fun existingOrderNos("))
+        assertTrue("必须落库单号，否则重启后判重失效", repo.contains("\"source_order_no\""))
+        val parser = src("domain/NotificationParser.kt")
+        assertTrue(
+            "指纹必须支持单号优先的重载",
+            parser.contains("fun fingerprint(") && parser.contains("orderNo")
+        )
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertTrue(
+            "必须同时听内容变化：详情页是同 Activity 换内容，没有窗口切换事件",
+            svc.contains("AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED")
+        )
+        assertTrue("必须有去抖，否则一屏内容变化要解析几十次", svc.contains("CONTENT_DEBOUNCE_MS"))
+        assertTrue(
+            "单号必须进指纹，重复问题才不靠时间窗猜",
+            svc.contains("fingerprint = NotificationParser.fingerprint(")
+        )
+        assertTrue("详情页读到的日期要用上，补录不能全记成今天", svc.contains("orderNo"))
+    }
+
+    @Test
+    fun `碰一碰这类页面没结果页特征也要能读，但没单号宁可漏`() {
+        val parser = src("domain/ScreenCaptureParser.kt")
+        assertTrue("碰一下成功必须算强特征", parser.contains("碰一下成功"))
+        assertTrue("详情页状态词必须单列", parser.contains("DETAIL_STATUS"))
+        assertTrue("单号标签必须认得", parser.contains("ORDER_LABELS"))
+        assertTrue(
+            "详情页准入必须有「没单号就放弃」这道闸",
+            parser.contains("if (orderNo.isBlank()) return null")
+        )
+        assertTrue("详情页要读支付时间", parser.contains("fun pickDate"))
+        assertTrue("商户全称优先", parser.contains("MERCHANT_LABELS"))
+    }}
