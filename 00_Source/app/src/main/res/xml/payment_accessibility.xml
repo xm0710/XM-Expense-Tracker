@@ -6,17 +6,20 @@
   列在这里之外的包，系统根本不会投递事件过来。也就是说，
   「只读三个支付应用」不是靠我们自觉，是系统替我们挡住的。
 
-  事件类型只留 typeWindowStateChanged（页面切换）。内容变化事件随滚动高频触发，
-  既费电，又容易在半截画面上抓到错的数据。
+  事件类型（v0.28.2 修正）：**必须同时要 typeWindowContentChanged**。
+  以前只订了 typeWindowStateChanged，而微信/支付宝的支付结果、账单详情都是
+  同一个 Activity 里换内容——系统层压根不会发窗口切换事件，代码里再怎么监听内容变化
+  也收不到任何东西。这正是「付完要等十多秒」与「支付宝干脆不识别」的根因：
+  v0.28 让服务去听内容变化，但配置里没把这类事件要过来，等于白改。
 
   这个文件里不允许出现 performAction / 点击类能力：本服务只读，不代用户操作。
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews"
     android:canRetrieveWindowContent="true"
     android:description="@string/a11y_service_description"
-    android:notificationTimeout="300"
+    android:notificationTimeout="100"
     android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.eg.android.Alipay,com.unionpay"
     android:settingsActivity="com.xm.expense.ui.MainActivity" />

@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 24", db.contains("const val DB_VERSION = 24"))
+        assertTrue("版本号必须是 25", db.contains("const val DB_VERSION = 25"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -568,6 +568,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 24 分支，老用户升上来收不到 v0.28.1 的「只读详情页」公告",
             db.contains("if (oldVersion < 24) addV24(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 25 分支，老用户升上来收不到 v0.28.2 的「无障碍事件类型」公告",
+            db.contains("if (oldVersion < 25) addV25(db)")
         )
     }
 
@@ -1410,4 +1414,64 @@ class GuardTest {
             "查近重复时必须把标题一起查出来，否则不知道对方是通知还是读屏",
             repo.contains("SELECT id, title FROM captures")
         )
+    }
+
+    // ---------------- v0.28.2：无障碍事件类型 / 连发三枪 / 支付宝可读性 ----------------
+
+    @Test
+    fun `无障碍配置必须同时订阅内容变化事件，否则代码里监听等于摆设`() {
+        // v0.28 的真实事故：代码在 onAccessibilityEvent 里处理 TYPE_WINDOW_CONTENT_CHANGED，
+        // 但 payment_accessibility.xml 只订了 typeWindowStateChanged。系统不会投递没订的事件，
+        // 结果就是「付完要等十多秒（等用户手动切页）」与「支付宝干脆不识别」。
+        val cfg = File(moduleRoot, "src/main/res/xml/payment_accessibility.xml").readText()
+        // 断言必须落在**属性本身**上：注释里也写着 typeWindowContentChanged，
+        // 只 contains 一个词的话，把属性删掉守卫还是绿的（第一版注入验证就栽在这）。
+        assertTrue(
+            "必须订阅 typeWindowContentChanged",
+            cfg.contains("android:accessibilityEventTypes=\"typeWindowStateChanged|typeWindowContentChanged\"")
+        )
+        assertFalse(
+            "只订换页事件就是 v0.28 那个「等十多秒」的根因",
+            cfg.contains("android:accessibilityEventTypes=\"typeWindowStateChanged\"")
+        )
+        assertTrue(
+            "必须带上 flagIncludeNotImportantViews，支付宝不少节点被标成无障碍不重要",
+            cfg.contains("flagIncludeNotImportantViews")
+        )
+        assertTrue("系统侧事件节流不许再是 300ms", cfg.contains("notificationTimeout=\"100\""))
+        assertTrue(
+            "包名白名单里必须有支付宝与微信",
+            cfg.contains("com.eg.android.AlipayGphone") && cfg.contains("com.tencent.mm")
+        )
+    }
+
+    @Test
+    fun `读屏必须是连发固定枪数，不许被内容事件无限续命`() {
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertTrue("必须有固定枪数的时间点表", svc.contains("SHOT_DELAYS"))
+        assertTrue(
+            "读不到才补下一枪",
+            svc.contains("if (attempt < SHOT_DELAYS.size) fire(SHOT_DELAYS[attempt])")
+        )
+        assertTrue(
+            "已有枪在排队时，内容事件不许重排（重排就是 v0.28 的十多秒 bug）",
+            svc.contains("if (!scheduled) fire(")
+        )
+        assertTrue(
+            "换页要清零重试计数，否则一次看账单后就不再读",
+            svc.contains("attempt = 0")
+        )
+        assertTrue(
+            "文字挂在 contentDescription 上时也要读（支付宝自定义 View）",
+            svc.contains("node.contentDescription")
+        )
+    }
+
+    @Test
+    fun `金额候选上限抬到 5，列表页改由完成文案数量判定`() {
+        val parser = src("domain/ScreenCaptureParser.kt")
+        assertTrue("上限必须是 5", parser.contains("const val MAX_AMOUNT_CANDIDATES = 5"))
+        assertTrue("必须有列表页的完成文案判据", parser.contains("LIST_MARKER_FLOOR"))
+        assertTrue("优惠/余额旁的金额要跳过", parser.contains("NOISE_AMOUNT_WORDS"))
+        assertTrue("带金额标签的裸数字也要认", parser.contains("LABEL_AMOUNT"))
     }}

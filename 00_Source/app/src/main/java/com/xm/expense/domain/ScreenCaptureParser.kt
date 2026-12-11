@@ -53,8 +53,20 @@ object ScreenCaptureParser {
         "交易服务", "账单服务", "联系商家", "账单管理", "账单分类", "标签", "更多"
     )
 
-    /** 一屏金额候选上限。超过就是列表页，宁可漏捕也不抓错。 */
-    const val MAX_AMOUNT_CANDIDATES = 3
+    /**
+     * 一屏金额候选上限。超过就是列表页，宁可漏捕也不抓错。
+     *
+     * v0.28.2 由 3 抬到 5：支付宝的结果页本身就常有三四个金额
+     * （实付、优惠、余额、积分抵扣），上限 3 会把**真实的结果页**当列表页丢掉，
+     * 用户端表现就是「支付宝干脆不识别」。列表页另有更硬的判据：[LIST_MARKER_FLOOR]。
+     */
+    const val MAX_AMOUNT_CANDIDATES = 5
+
+    /** 一屏里出现这么多条完成态文案，就按列表页处理（结果页只该有一条）。 */
+    private const val LIST_MARKER_FLOOR = 3
+
+    /** 这些词旁边的金额不是交易额：优惠、抵扣、余额、积分…… */
+    private val NOISE_AMOUNT_WORDS = listOf("优惠", "立减", "红包", "抵扣", "折扣", "余额", "积分", "满减", "省")
 
     data class Hit(
         val amountCents: Long,
@@ -105,16 +117,24 @@ object ScreenCaptureParser {
         // 特征位置用于「取最近的金额」；详情页没有单点特征，退化成取第一个金额
         val anchor = if (markerIdx >= 0) markerIdx else 0
 
+        // 列表页还有个更硬的判据：一屏好几条「支付成功/交易成功」，那不可能是某一笔的结果页
+        val markers = texts.count { t -> SUCCESS_MARKERS.any { t.contains(it) } }
+        if (markers >= LIST_MARKER_FLOOR) return null
+
         val amounts = texts.mapIndexedNotNull { i, t -> amountOf(t)?.let { i to it } }
         if (amounts.isEmpty()) return null
         if (amounts.size > MAX_AMOUNT_CANDIDATES) return null
 
+        // 交易额优先：优惠/红包/余额旁边的数字不是这笔花的钱
+        val realAmounts = amounts.filter { (i, _) -> !isNoiseAmount(texts[i]) }
+
         // 结果页取离特征最近的那个；详情页取「带负号或货币符号」的那个（账单额，
         // 不是优惠额/余额），都没有就取第一个。
+        val pool = realAmounts.ifEmpty { amounts }
         val picked = if (markerIdx >= 0) {
-            amounts.minByOrNull { kotlin.math.abs(it.first - anchor) }!!
+            pool.minByOrNull { kotlin.math.abs(it.first - anchor) }!!
         } else {
-            amounts.firstOrNull { signedAmount(texts[it.first]) } ?: amounts.first()
+            pool.firstOrNull { signedAmount(texts[it.first]) } ?: pool.first()
         }
         val cents = picked.second
         if (cents <= 0L || cents > NotificationParser.MAX_AMOUNT_CENTS) return null
@@ -135,6 +155,10 @@ object ScreenCaptureParser {
             fromDetail = fromDetail
         )
     }
+
+    /** 这个节点里的金额是不是「非交易额」（优惠、红包、余额…）。 */
+    private fun isNoiseAmount(text: String): Boolean =
+        NOISE_AMOUNT_WORDS.any { text.contains(it) }
 
     /** 金额前面带减号或货币符号 —— 账单详情里「-12.00」才是交易额。 */
     private fun signedAmount(text: String): Boolean {
@@ -213,8 +237,18 @@ object ScreenCaptureParser {
                 return Money.parseYuan(m.groupValues[1].replace(",", ""))
             }
         }
+        // v0.28.2：支付宝有些页面把金额写成「付款金额 12.00」，既没有货币符号也没「元」。
+        // 这种只有**明确金额标签**才认——没标签的裸小数（版本号、时间）一律不认。
+        LABEL_AMOUNT.find(s)?.let { m ->
+            return Money.parseYuan(m.groupValues[1].replace(",", ""))
+        }
         return null
     }
+
+    /** 「实付 12.00」「付款金额：12.00」——标签必须是我们列出来的那几个。 */
+    private val LABEL_AMOUNT = Regex(
+        """^(?:实付|付款金额|支付金额|交易金额|订单金额|应付金额|共计|合计)\s*[:：]?\s*[¥￥]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"""
+    )
 
     /** 允许前导负号：账单详情页的交易额写成 `-12.00`。 */
     private val AMOUNT_ONLY = Regex(

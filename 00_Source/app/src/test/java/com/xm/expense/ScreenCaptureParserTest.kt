@@ -59,11 +59,38 @@ class ScreenCaptureParserTest {
 
     @Test
     fun `一屏金额太多时判定为列表页并放弃`() {
-        val nodes = listOf("支付成功", "¥1.00", "¥2.00", "¥3.00", "¥4.00")
+        // v0.28.2 上限由 3 抬到 5：支付宝结果页本身就有 3~4 个金额（实付/优惠/余额），
+        // 上限 3 会把真实结果页当列表页丢掉，那正是「支付宝不识别」的一半原因。
+        val nodes = listOf("支付成功", "¥1.00", "¥2.00", "¥3.00", "¥4.00", "¥5.00", "¥6.00")
         assertNull(
             "候选超过 ${ScreenCaptureParser.MAX_AMOUNT_CANDIDATES} 个就不可信，必须放弃",
             ScreenCaptureParser.parse(alipay, nodes)
         )
+    }
+
+    @Test
+    fun `支付宝结果页有四个金额时仍要认出实付那一笔`() {
+        // 真实结果页：大金额 + 优惠 + 余额 + 积分抵扣，四个数字同屏。
+        // 上限从 3 抬到 5、并且跳过「优惠/余额/积分」旁边的数字，才认得对。
+        val nodes = listOf(
+            "付款成功", "12.00", "优惠 0.50", "余额 1,234.56", "积分抵扣 ¥1.00", "完成"
+        )
+        val hit = ScreenCaptureParser.parse(alipay, nodes)
+        assertEquals("必须取实付 12.00，不是优惠也不是余额", 1200L, hit?.amountCents)
+    }
+
+    @Test
+    fun `一屏三条完成文案按列表页处理`() {
+        val nodes = listOf("支付成功", "¥12.00", "支付成功", "¥8.00", "支付成功", "¥3.00")
+        assertNull("多条完成态 = 列表页，不能抓", ScreenCaptureParser.parse(alipay, nodes))
+    }
+
+    @Test
+    fun `没有货币符号但带金额标签也要认`() {
+        // 支付宝有些页面写成「付款金额 12.00」，既没 ¥ 也没「元」
+        assertEquals(1200L, ScreenCaptureParser.amountOf("付款金额 12.00"))
+        assertEquals(1250L, ScreenCaptureParser.amountOf("实付：12.50"))
+        assertNull("裸小数没标签不可信（版本号、时间）", ScreenCaptureParser.amountOf("2.5.0"))
     }
 
     @Test

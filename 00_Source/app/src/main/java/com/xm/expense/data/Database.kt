@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 24
+        const val DB_VERSION = 25
     }
 
     /**
@@ -199,6 +199,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 22) addV22(db)
         if (oldVersion < 23) addV23(db)
         if (oldVersion < 24) addV24(db)
+        if (oldVersion < 25) addV25(db)
     }
 
     /**
@@ -271,6 +272,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v24：纯公告版本（v0.28.1 通知让位、只读账单详情页），无结构变更。 */
     private fun addV24(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v25：纯公告版本（v0.28.2 无障碍事件类型修正 + 连发三枪），无结构变更。 */
+    private fun addV25(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -767,6 +773,63 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.28.2', -24, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.28.2-announce",
+                "v0.28.2 更新公告",
+                """
+                # v0.28.2 更新公告
+                > 更新日期：2026-12-11
+
+                这一版只修「慢」和「支付宝不识别」，两件事其实是同一个原因。
+
+                ## 一、十多秒延时的真正原因：配置里根本没要这类事件
+                v0.28 让服务去听「页面内容变化」，但无障碍服务的配置文件里
+                `accessibilityEventTypes` 只写了 `typeWindowStateChanged`（换页）。
+                **系统层没订的事件，代码里监听再多也收不到**——微信/支付宝的支付结果页
+                和账单详情都是同一个 Activity 里换内容，几乎没有「换页」事件。
+                所以只能等你手动返回、页面真正切换时才被扫到，那就是你感觉到的十多秒。
+
+                现在配置里把 `typeWindowContentChanged` 也订上了，并把系统侧的事件节流
+                从 300ms 降到 100ms，另外加了 `flagIncludeNotImportantViews`
+                （支付宝不少节点被标成「无障碍不重要」，不加上这一位读不到）。
+
+                ## 二、不再「等页面安静」，改成连发三枪
+                v0.28 的写法是「每来一个内容变化就把 650ms 计时器重置」。结果页有金额滚动、
+                倒计时、banner，事件一路续命，计时器永远等不到静默。
+                现在改成：事件到了就排**一枪**，150ms 读第一次，读不到再 500ms、1200ms 补两枪，
+                **最多 1.85 秒**结束。不重置、不叠加，页面再动也不会把读取无限推后。
+
+                ## 三、支付宝不识别：三个具体原因都补了
+                1. **只读 text**：支付宝大量自定义 View 把文字挂在 `contentDescription` 上，
+                   `text` 是空的；微信恰好是标准文本控件，所以「微信能认、支付宝不能」。
+                   现在 text 为空时读 contentDescription。
+                2. **金额上限 3 太紧**：支付宝结果页常同时有实付、优惠、余额、积分抵扣四个数字，
+                   超过 3 个就被判成列表页整页丢掉。上限抬到 5，并且跳过
+                   「优惠/立减/红包/余额/积分」旁边的数字，列表页改由「一屏三条完成文案」判定。
+                3. **金额没货币符号**：有些页面写成「付款金额 12.00」，既没 ¥ 也没「元」。
+                   现在带金额标签（实付/付款金额/支付金额/交易金额/合计…）的裸数字也认，
+                   没有标签的裸小数仍然不认（版本号、时间会混进来）。
+
+                ## 四、你说的「支付宝偶尔不弹通知」
+                这正是 v0.28.1 把通知让位的原因：通知不是每条都有，靠它必然漏。
+                现在这条链路完全不依赖通知——只要付完停在结果页或账单详情页，
+                无障碍就会读。**前提是无障碍服务是开着的**（设置 → 无障碍 → XM记账）。
+
+                ## 五、还是读不到怎么办
+                把那一页截图发我，并说明是「付完停在的那一页」还是「账单详情」。
+                我按实际页面结构改，不再靠猜。
+
+                ## 数据
+                无结构变更（DB_VERSION 25 只多一条公告种子），覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

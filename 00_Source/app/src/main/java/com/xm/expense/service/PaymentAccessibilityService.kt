@@ -46,42 +46,74 @@ class PaymentAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
 
     /** 待执行的解析任务：连续事件只跑最后一次。 */
-    private val pending = Runnable { parseActiveWindow() }
+    private val pending = Runnable { shot() }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
-        val type = e.eventType
-        // 页面切换立刻读一次；内容变化（详情页展开、异步渲染）等 650ms 再读，
-        // 免得在半截画面上抓错金额。
-        val delay = when (type) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> 0L
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> CONTENT_DEBOUNCE_MS
-            else -> return
-        }
-
         val pkg = e.packageName?.toString().orEmpty()
         if (NotificationParser.WHITELIST.none { it.packageName == pkg }) return
         if (!Prefs(this).a11yEnabled) return
 
-        // 去抖：事件风暴只保留最后一个，避免每帧遍历一次全屏节点
-        lastPackage = pkg
+        when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // 换页 = 新一轮：把之前的重试计数清零，并立刻读一次（结果页通常在换页后马上出现）
+                lastPackage = pkg
+                attempt = 0
+                fire(0L)
+            }
+
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                // 内容变化：**不重置**已经排好的那次读取（v0.28.2）。
+                //
+                // v0.28 的写法是「每来一个事件就 removeCallbacks + 重排 650ms」，
+                // 看起来像去抖，实际是「永远也等不到静默」——支付结果页有金额滚动、
+                // 倒计时、banner 这些小动画，事件一路续命，用户端表现就是
+                // **付完要等十多秒才冒出来**。现在改成固定次数的连发：
+                // 第一次 150ms 就读，读不到再 500ms、1200ms 补两枪，最多三枪。
+                lastPackage = pkg
+                if (!scheduled) fire(SHOT_DELAYS[attempt.coerceAtMost(SHOT_DELAYS.lastIndex)])
+            }
+
+            else -> return
+        }
+    }
+
+    /** 排一次读取。已有排队的就让它跑，不覆盖（覆盖就是 v0.28 那个「无限续命」的 bug）。 */
+    private fun fire(delayMs: Long) {
+        scheduled = true
         main.removeCallbacks(pending)
-        main.postDelayed(pending, delay)
+        main.postDelayed(pending, delayMs)
     }
 
     @Volatile
     private var lastPackage: String = ""
 
-    private fun parseActiveWindow() {
+    /** 当前窗口这一轮已经读了几枪（0 表示还没读过）。 */
+    private var attempt = 0
+
+    /** 是否已有一枪在排队。内容变化事件来得再多也只排一枪。 */
+    private var scheduled = false
+
+    /**
+     * 开一枪：读一次当前窗口，读到就落库，读不到就按 [SHOT_DELAYS] 补下一枪。
+     *
+     * 为什么是「连发几枪」而不是「等静默」：等待静默在会动的页面上永远等不到
+     * （金额滚动、倒计时、banner 都会续命），用户感知就是慢到十几秒；
+     * 而连发三枪最多 1.85 秒就把这一页读完，读不到就认了，也不至于一直占着主线程。
+     */
+    private fun shot() {
+        scheduled = false
         val pkg = lastPackage.ifBlank { return }
         val prefs = Prefs(this)
         if (!prefs.a11yEnabled) return
 
-        val root = rootInActiveWindow ?: return
-        val texts = runCatching { collect(root) }.getOrDefault(emptyList())
-        if (texts.isEmpty()) return
-
-        val hit = ScreenCaptureParser.parse(pkg, texts) ?: return
+        val hit = runCatching { readWindow(pkg) }.getOrNull()
+        attempt++
+        if (hit == null) {
+            if (attempt < SHOT_DELAYS.size) fire(SHOT_DELAYS[attempt])
+            return
+        }
+        attempt = 0
         val now = System.currentTimeMillis()
 
         val source = NotificationParser.WHITELIST
@@ -117,16 +149,36 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** 遍历当前窗口的文本节点，按从上到下的顺序返回。 */
+    /** 读当前窗口并解析；读不出东西时返回 null（交给下一枪）。 */
+    private fun readWindow(pkg: String): ScreenCaptureParser.Hit? {
+        val root = rootInActiveWindow ?: return null
+        val texts = collect(root)
+        if (texts.isEmpty()) return null
+        return ScreenCaptureParser.parse(pkg, texts)
+    }
+
+    /**
+     * 遍历当前窗口的文本节点，按从上到下的顺序返回。
+     *
+     * v0.28.2 起**也读 contentDescription**：支付宝的收银台/碰一碰页面大量用
+     * 自定义 View，文字挂在 contentDescription 上，`text` 是空的。只读 text
+     * 的后果就是「支付宝干脆不识别」，而微信恰好是标准文本控件、所以能认。
+     */
     private fun collect(root: AccessibilityNodeInfo): List<String> {
-        val out = ArrayList<String>(64)
+        val out = ArrayList<String>(96)
         walk(root, out, 0)
         return out
     }
 
     private fun walk(node: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
         if (node == null || depth > MAX_DEPTH || out.size >= MAX_NODES) return
-        node.text?.toString()?.trim()?.let { if (it.isNotEmpty()) out += it }
+        val text = node.text?.toString()?.trim()
+        if (!text.isNullOrEmpty()) {
+            out += text
+        } else {
+            val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()
+            if (!desc.isNullOrEmpty()) out += desc
+        }
         val n = node.childCount
         for (i in 0 until n) {
             if (out.size >= MAX_NODES) return
@@ -148,7 +200,13 @@ class PaymentAccessibilityService : AccessibilityService() {
         const val CONTENT_DEBOUNCE_MS = 650L
 
         /** 深度与节点数上限：详情页是浅树，超过这个数说明在看别的页面。 */
-        const val MAX_DEPTH = 24
-        const val MAX_NODES = 300
+        const val MAX_DEPTH = 32
+        const val MAX_NODES = 600
+
+        /**
+         * 连发三枪的时间点（毫秒，相对当前）：第一枪够快，第二三枪兜住异步渲染。
+         * 合计 1.85 秒还没读到，就是这页没有可记账的东西，继续读也只是白耗电。
+         */
+        val SHOT_DELAYS = longArrayOf(150L, 500L, 1200L)
     }
 }
