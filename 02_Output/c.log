@@ -1,0 +1,45 @@
+Starting a Gradle Daemon (subsequent builds will be faster)
+
+> Configure project :app
+WARNING: The option setting 'android.overridePathCheck=true' is experimental.
+The current default is 'false'.
+
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:generateDebugResValues UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugKotlin
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/Drawer.kt:73:39 'val Icons.Outlined.MenuBook: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.MenuBook.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/Drawer.kt:85:39 'val Icons.Outlined.ReceiptLong: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ReceiptLong.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/MainActivity.kt:337:38 'val Icons.Outlined.ReceiptLong: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ReceiptLong.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/MainActivity.kt:338:39 'val Icons.Outlined.FactCheck: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.FactCheck.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/MarkdownPage.kt:52:51 'val Icons.Outlined.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ArrowBack.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/MenuPage.kt:47:51 'val Icons.Outlined.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ArrowBack.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/Screens.kt:747:55 'val Icons.Outlined.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ArrowBack.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/Screens.kt:918:55 'val Icons.Outlined.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ArrowBack.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/ui/SettingsPage.kt:78:51 'val Icons.Outlined.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.ArrowBack.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/util/UpdateDownloader.kt:566:43 'static field ACTION_INSTALL_PACKAGE: String' is deprecated. Deprecated in Java.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/main/java/com/xm/expense/util/island/IslandPostService.kt:43:25 'fun <T : Parcelable!> getParcelableExtra(p0: String!): T?' is deprecated. Deprecated in Java.
+
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:compileDebugUnitTestKotlin
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/test/java/com/xm/expense/GuardTest.kt:34:40 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'java.io.File?'.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/test/java/com/xm/expense/GuardTest.kt:34:40 Java type mismatch: inferred type is 'java.io.File?', but 'java.io.File' was expected.
+w: file:///E:/Projects/XM-Expense-Tracker/00_Source/app/src/test/java/com/xm/expense/IslandIconTest.kt:147:49 'static field EXTRA_LARGE_ICON: String' is deprecated. Deprecated in Java.
+
+BUILD SUCCESSFUL in 6m 20s
+17 actionable tasks: 3 executed, 14 up-to-date

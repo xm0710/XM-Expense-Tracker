@@ -72,7 +72,10 @@ class CapturePriorityTest {
         date = date,
         capturedAt = at,
         kind = CaptureKind.EXPENSE,
-        title = title
+        title = title,
+        // v0.29.0：没有单号的那条就是「通知占位」，有单号的是详情页读到的成品
+        orderNo = orderNo,
+        placeholder = orderNo.isBlank()
     )
 
     @Test

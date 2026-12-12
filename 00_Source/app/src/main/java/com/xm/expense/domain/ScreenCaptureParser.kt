@@ -83,6 +83,14 @@ object ScreenCaptureParser {
         val orderNo: String = "",
         /** 详情页上读到的支付日期（yyyy-MM-dd）；结果页读不到就是空，由调用方用今天兜底。 */
         val date: String = "",
+        /**
+         * 详情页上读到的支付时刻（HH:mm:ss，v0.29.0）。
+         *
+         * 以前只读到「哪一天」，于是「消费订单的时间」永远只能是日期。
+         * 微信/支付宝的详情页都写着「2026年12月10日 12:17:03」，把它读到秒，
+         * 才能和通知到达时间、导入账单逐秒对上。
+         */
+        val time: String = "",
         /** 是否来自详情页：决定要不要按「补录历史」处理。 */
         val fromDetail: Boolean = false
     )
@@ -152,6 +160,7 @@ object ScreenCaptureParser {
             marker = marker,
             orderNo = orderNo,
             date = pickDate(texts),
+            time = pickTime(texts),
             fromDetail = fromDetail
         )
     }
@@ -206,6 +215,30 @@ object ScreenCaptureParser {
     }
 
     private val DATE_YMD = Regex("""(\d{4})\s*[-年/]\s*(\d{1,2})\s*[-月/]\s*(\d{1,2})""")
+
+    /**
+     * 支付时刻：`19:25:44` / `12:17`（v0.29.0）。
+     *
+     * 只在「时间标签附近」或整段本身就是时间时才取，避免把页面上的倒计时、
+     * 「剩余 23:59」之类的数字当成支付时间。没秒就补 `00`，宁可少精度也不要编。
+     */
+    fun pickTime(texts: List<String>): String {
+        for ((i, t) in texts.withIndex()) {
+            val near = TIME_LABELS.any { t.contains(it) }
+            val probe = if (near) listOf(t) + texts.drop(i + 1).take(2) else listOf(t)
+            for (raw in probe) {
+                val m = TIME_HMS.find(raw) ?: continue
+                val h = m.groupValues[1].padStart(2, '0')
+                val mi = m.groupValues[2]
+                val s = m.groupValues[3].ifBlank { "00" }
+                return "$h:$mi:$s"
+            }
+        }
+        return ""
+    }
+
+    /** 前后不能再贴数字，避免从单号、金额里截出「12:34」。 */
+    private val TIME_HMS = Regex("""(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?!\d)""")
 
     /**
      * 单个文本节点是不是一个「金额」。

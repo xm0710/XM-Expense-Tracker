@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 25", db.contains("const val DB_VERSION = 25"))
+        assertTrue("版本号必须是 26", db.contains("const val DB_VERSION = 26"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -1372,18 +1372,19 @@ class GuardTest {
     // ---------------- v0.28.1：读详情页，不读通知 ----------------
 
     @Test
-    fun `无障碍读屏可用时，通知不许再抢着记一笔`() {
+    fun `无障碍读屏可用时，通知只许落占位，不许再抢着当一笔`() {
         // 用户原话：「读取支付详情页啊别老是读取通知」。
-        // 通知最多给「微信支付 ¥10.00 + 弹窗时间」，详情页有商户全称、单号、真实支付时间。
-        // 两条都进库，待核对里就是一堆「微信支付 ¥10.00」——这正是要停掉的东西。
+        // v0.28.1 的做法是通知直接 return，代价是无障碍没读到时这一笔彻底没了。
+        // v0.29.0 改成：通知先落一条 placeholder 占位，详情页到了就地升级——
+        // 既不重复，也不漏。
         val listener = src("service/PaymentNotificationListener.kt")
         assertTrue(
-            "通知监听必须在无障碍已授权时让位",
-            listener.contains("if (prefs.a11yEnabled && A11yAccess.isGranted(this)) return")
+            "通知必须标记成占位，否则详情页那条会和它并存成两条",
+            listener.contains("placeholder = true")
         )
-        assertTrue(
-            "让位必须先看授权，没授权就得靠通知兜底（否则一笔都收不到）",
-            listener.contains("A11yAccess.isGranted(this)")
+        assertFalse(
+            "通知不能再因为「无障碍已授权」整条跳过——那就是漏账",
+            listener.contains("A11yAccess.isGranted(this)) return")
         )
         // 两处标题前缀必须来自同一个常量，否则仓库认不出哪条是读屏来的
         assertTrue(
@@ -1398,21 +1399,21 @@ class GuardTest {
 
     @Test
     fun `详情页那条必须升级已有的通知记录，而不是被当成重复丢掉`() {
-        // 先到的通知已经占了「同金额 + 2 分钟」那个坑。如果详情页那条被直接丢弃，
+        // 先到的通知已经占了「同金额 + 时间窗」那个坑。如果详情页那条被直接丢弃，
         // 用户就永远只看到「微信支付」+ 弹窗时间。所以要就地升级。
         val repo = src("data/Repository.kt")
         assertTrue("必须有升级入口", repo.contains("private fun upgradeCapture(id: String, c: Capture)"))
         assertTrue(
             "近重复命中时，读屏那条要升级、通知那条要认输",
-            repo.contains("if (c.fromScreen && !existingFromScreen) upgradeCapture(id, c)")
+            repo.contains("if (c.fromScreen && !existingFromScreen && existingOrder.isBlank())")
         )
         assertTrue(
-            "升级要写回商户与真实支付日期",
-            repo.contains("put(\"merchant\", c.merchant)") && repo.contains("put(\"date\", c.date)")
+            "升级要写回商户全称与单号",
+            repo.contains("put(\"merchant\", c.merchant)") && repo.contains("put(\"order_no\", c.orderNo)")
         )
         assertTrue(
-            "查近重复时必须把标题一起查出来，否则不知道对方是通知还是读屏",
-            repo.contains("SELECT id, title FROM captures")
+            "查近重复时必须把标题和单号一起查出来，否则不知道对方是通知还是读屏、有没有硬键",
+            repo.contains("SELECT id, title, order_no FROM captures")
         )
     }
 
@@ -1474,4 +1475,42 @@ class GuardTest {
         assertTrue("必须有列表页的完成文案判据", parser.contains("LIST_MARKER_FLOOR"))
         assertTrue("优惠/余额旁的金额要跳过", parser.contains("NOISE_AMOUNT_WORDS"))
         assertTrue("带金额标签的裸数字也要认", parser.contains("LABEL_AMOUNT"))
-    }}
+    }
+
+    // ---------------- v0.29.0：单号硬键 + 占位升级 + 岛卡到期 ----------------
+
+    @Test
+    fun `单号必须是数据库层唯一，不能只靠应用层 if`() {
+        // 「查一下没有再插」在通知线程与无障碍线程并行时会双写。
+        // 真正的保险是 (package_name, order_no) 的局部唯一索引。
+        val db = src("data/Database.kt")
+        val 建索引 = Regex("CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx").findAll(db).count()
+        assertEquals(
+            "全新安装（createCaptures）与升级（addV26）各要建一次，少一处就有一条路径没有硬闸",
+            2, 建索引
+        )
+        assertTrue(
+            "仓库必须真的处理唯一索引冲突，而不是让它崩",
+            src("data/Repository.kt").contains("SQLiteConstraintException")
+        )
+    }
+
+    @Test
+    fun `一笔只能有一行，占位与详情页必须合并`() {
+        val repo = src("data/Repository.kt")
+        assertTrue("必须有占位查找", repo.contains("private fun findPlaceholder("))
+        assertTrue("占位只在 10 分钟内有效", repo.contains("PLACEHOLDER_WINDOW_MS = 10 * 60 * 1000L"))
+        assertTrue("占位命中后要就地升级，不许再插一行", repo.contains("findPlaceholder(db, c)?.let { id ->"))
+        assertTrue("两方都有单号时不许合并", repo.contains("val bothHaveOrder"))
+        assertTrue("已入账的账单也要参与去重", repo.contains("FROM bills WHERE source_order_no"))
+    }
+
+    @Test
+    fun `超级岛必须给系统侧到期时间，不能只靠我们 cancel`() {
+        // 岛卡是 ongoing + promoted，cancel 在部分 HyperOS 版本上被 SystemUI 拒掉，
+        // 结果就是「弹出来不退」。setTimeoutAfter 是系统侧到期，进程被杀也照样生效。
+        val island = src("util/island/PromotedIsland.kt")
+        assertTrue("必须给系统侧到期时间", island.contains("builder.setTimeoutAfter(HOLD_MS)"))
+        assertTrue("20 秒是用户认可的上限", island.contains("const val HOLD_MS = 20_000L"))
+    }
+}

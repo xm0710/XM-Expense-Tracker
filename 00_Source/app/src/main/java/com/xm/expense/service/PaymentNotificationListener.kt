@@ -9,7 +9,6 @@ import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.NotificationParser
-import com.xm.expense.util.A11yAccess
 import com.xm.expense.util.CaptureNotify
 import java.util.concurrent.Executors
 
@@ -31,14 +30,14 @@ class PaymentNotificationListener : NotificationListenerService() {
         val prefs = Prefs(this)
         if (!prefs.captureEnabled) return
 
-        // v0.28.1：无障碍能读账单详情页时，**通知这条就别再抢着记了**。
+        // v0.29.0：通知不再「让位」，改当**占位**。
         //
-        // 通知能给的最多是一句「微信支付 ¥10.00」+ 弹窗时间，商户是「微信支付」、
-        // 时间还常常是通知标题里的「晚上 6:52」；详情页有商户全称、交易单号、真实支付时间。
-        // 两条都进库就是用户在待核对里看到的「一堆微信支付 ¥10.00」——正是他要求停掉的东西。
-        //
-        // 只在**无障碍确实已授权**时让位：没授权就还得靠通知兜底，否则一笔都收不到。
-        if (prefs.a11yEnabled && A11yAccess.isGranted(this)) return
+        // v0.28.1 曾经让通知直接 return，结果是一旦无障碍没读到（没开、页面没停住、
+        // 支付宝不弹详情），这一笔就彻底没了。现在的分工是：
+        //  - 通知先到 → 只落一条 placeholder 占位（金额 / 来源 / 到达时间）；
+        //  - 用户点开账单详情 → 无障碍读到单号与真实支付时间 → **就地升级这一行**；
+        //  - 一直没补上 → 它只是「待补全」，不会被当成两条。
+        // 所以这里不再判断无障碍是否授权，也不重复推卡片（去重交给仓库）。
 
         val notification = target.notification ?: return
         // 分组摘要通知没有正文，且会跟着子通知重复到达
@@ -70,7 +69,9 @@ class PaymentNotificationListener : NotificationListenerService() {
             date = Dates.fromEpochMillis(capturedAt),
             capturedAt = capturedAt,
             kind = parsed.kind,
-            title = parsed.title
+            title = parsed.title,
+            // 关键：这是占位，不是这一笔的最终身份。等详情页来补单号与真实时间。
+            placeholder = true
         )
 
         // 写库不阻塞通知回调线程

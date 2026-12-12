@@ -485,7 +485,28 @@ data class Capture(
     val capturedAt: Long,
     val kind: CaptureKind = CaptureKind.EXPENSE,
     val title: String = "",
-    val status: CaptureStatus = CaptureStatus.PENDING
+    val status: CaptureStatus = CaptureStatus.PENDING,
+    /**
+     * 交易单号（v0.29.0）——**这一笔的身份，不再只是指纹里的一小段**。
+     *
+     * 详情页读到就写在这里，并受 `(package_name, order_no)` 唯一索引保护：
+     * 同一笔无论被通知、结果页、详情页读到几次，库里只可能有一行。
+     * 空串 = 没读到（通知占位就是这个状态）。
+     */
+    val orderNo: String = "",
+    /** 真实支付时刻（毫秒）。0 = 没读到，只有 [capturedAt] 这个「读到的时间」。 */
+    val paidAt: Long = 0L,
+    /** [paidAt] 的出处，见 [TIME_DETAIL] / [TIME_ASSUMED]。 */
+    val paidAtSource: String = "",
+    /** 商户全称（详情页「商户全称 / 收款方全称」）；[merchant] 仍然是展示用的那个。 */
+    val merchantFull: String = "",
+    /**
+     * 是不是「通知占位」：通知先到、只记了金额和到达时间，等详情页来补全。
+     *
+     * 占位行**不许直接入账**——它的时间、商户、单号都还不准。
+     * 详情页那条到了会就地把这一行升级掉，所以用户在待核对里看不到两份。
+     */
+    val placeholder: Boolean = false
 ) {
     /**
      * 是否来自**无障碍读屏**（账单详情页 / 支付结果页），而不是通知。
@@ -500,6 +521,12 @@ data class Capture(
     companion object {
         /** 无障碍捕获的标题前缀，服务端与仓库共用同一个字面量。 */
         const val TITLE_SCREEN_PREFIX = "无障碍捕获"
+
+        /** paidAt 来自详情页上的「支付时间 / 交易时间」——这是唯一准的那个。 */
+        const val TIME_DETAIL = "detail"
+
+        /** paidAt 只知道日期、时刻是按 00:00 兜的（结果页常见）。 */
+        const val TIME_ASSUMED = "assumed"
     }
 }
 
@@ -643,6 +670,25 @@ object Dates {
             .atZone(java.time.ZoneId.systemDefault())
             .toLocalDate()
             .format(FORMAT)
+
+    /**
+     * 详情页上的「日期 + 时刻」拼成毫秒时间戳（v0.29.0）。
+     *
+     * `2026-12-09` + `19:25:44` → 那一秒的真实时刻。任一不可解析就返回 0，
+     * 由调用方退回「只知道日期」的口径——**绝不拿 00:00 冒充真实时间**。
+     */
+    fun epochOfOrZero(date: String, time: String): Long {
+        val d = parseOrNull(date) ?: return 0L
+        val t = runCatching { java.time.LocalTime.parse(time.trim()) }.getOrNull() ?: return 0L
+        return d.atTime(t).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
+    /** 毫秒时间戳 → 本地时区的 HH:mm:ss（展示用）。 */
+    fun timeOf(ms: Long): String =
+        java.time.Instant.ofEpochMilli(ms)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toLocalTime()
+            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
 
     // ---------------- 年月维度 ----------------
 

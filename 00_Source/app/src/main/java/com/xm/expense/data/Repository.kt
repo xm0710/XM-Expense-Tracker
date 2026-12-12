@@ -469,39 +469,50 @@ class Repository(context: Context) {
     // ---------------- 通知捕获（待确认） ----------------
 
     /**
-     * 落一条捕获记录。同一指纹在去重时间窗内已存在则跳过。
+     * 落一条捕获记录。
      *
-     * @return true = 新增成功；false = 判定为重复通知
+     * v0.29.0 把去重从「一串 if」改成分层判定，顺序就是可靠度顺序：
+     *
+     *  ① **单号硬键**：`(package_name, order_no)` 唯一索引 + 入库前再查 bills。
+     *     同一笔在通知、结果页、详情页各被读到一次，最终只可能有一行。
+     *  ② **占位合并**：通知先落地的那条（`placeholder = 1`）被详情页读到后**就地升级**，
+     *     补上单号、真实支付时间、商户全称，而不是再插一行。
+     *  ③ **同指纹时间窗**：同一条通知重复推送（无单号时）。
+     *  ④ **跨来源近重复**：同一天同金额同方向 90 秒内。
+     *     只处理「至少一方没单号」的情况；两方单号不同 = 两笔真的同价消费，照常入库。
+     *
+     * 最后仍靠唯一索引兜底：两个线程同时通过检查时，数据库只会让一个成功。
+     *
+     * @return true = 新增成功；false = 判定为重复（或被合并进已有记录）
      */
     fun insertCaptureIfNew(c: Capture, dedupeWindowMs: Long = DEDUPE_WINDOW_MS): Boolean {
         val db = helper.writableDatabase
+        val order = c.orderNo.trim()
 
-        // ① 有单号的：同一笔永远只进一次，**不受时间窗限制**。
-        //    v0.28 起微信/支付宝的详情页能读到交易单号，用它当幂等键，
-        //    比「金额 + 商户 + 3 分钟」可靠得多：同一笔在通知、结果页、详情页
-        //    会被读到三次，三条路径的单号是同一串。
-        if (c.fingerprint.contains(ORDER_KEY)) {
+        if (order.isNotEmpty()) {
+            // ① 这一单已经在了（待核对里，或用户已经确认入账）→ 什么都不做
+            if (orderSeen(db, c.packageName, order)) return false
+            // ② 通知占位还空着，就等这一笔来补 → 就地升级
+            findPlaceholder(db, c)?.let { id ->
+                upgradeCapture(id, c)
+                return false
+            }
+        } else {
+            // ③ 同指纹重复推送
             db.rawQuery(
-                "SELECT id FROM captures WHERE fingerprint = ? LIMIT 1",
-                arrayOf(c.fingerprint)
+                "SELECT id FROM captures WHERE fingerprint = ? AND captured_at BETWEEN ? AND ? LIMIT 1",
+                arrayOf(
+                    c.fingerprint,
+                    (c.capturedAt - dedupeWindowMs).toString(),
+                    (c.capturedAt + dedupeWindowMs).toString()
+                )
             ).use { cur -> if (cur.moveToFirst()) return false }
         }
 
-        // ② 老规则：同指纹 3 分钟内视为重复推送
-        db.rawQuery(
-            "SELECT id FROM captures WHERE fingerprint = ? AND captured_at BETWEEN ? AND ? LIMIT 1",
-            arrayOf(c.fingerprint, (c.capturedAt - dedupeWindowMs).toString(), (c.capturedAt + dedupeWindowMs).toString())
-        ).use { cur -> if (cur.moveToFirst()) return false }
-
-        // ③ 跨来源近重复：同一天、同金额、同方向、2 分钟内 —— 通知和无障碍各记一遍就是这种。
-        //    两条路径的商户名往往写得不一样（一个「微信支付」一个「古茗」），
-        //    只靠指纹拦不住，所以这里不看商户。
-        //
-        //    v0.28.1：不再一律「后来的丢掉」。详情页读到的东西（商户全称、交易单号、
-        //    真实支付时间）比通知准得多，所以详情页这条到了就地**升级**已有的通知记录，
-        //    这样待核对列表上写的是「古茗」而不是「微信支付」+ 弹窗时间。
+        // ④ 跨来源近重复。查出来的 order_no 决定要不要吞：
+        //    两方都有单号且不同 → 是两笔同价消费，不能合并。
         val near = db.rawQuery(
-            "SELECT id, title FROM captures WHERE amount_cents = ? AND kind = ? AND date = ? " +
+            "SELECT id, title, order_no FROM captures WHERE amount_cents = ? AND kind = ? AND date = ? " +
                 "AND captured_at BETWEEN ? AND ? ORDER BY captured_at ASC LIMIT 1",
             arrayOf(
                 c.amountCents.toString(),
@@ -511,25 +522,85 @@ class Repository(context: Context) {
                 (c.capturedAt + NEAR_DUP_WINDOW_MS).toString()
             )
         ).use { cur ->
-            if (cur.moveToFirst()) cur.getString(0) to (cur.getString(1) ?: "") else null
+            if (cur.moveToFirst()) {
+                Triple(cur.getString(0), cur.getString(1) ?: "", cur.getString(2) ?: "")
+            } else {
+                null
+            }
         }
         if (near != null) {
-            val (id, existingTitle) = near
-            val existingFromScreen = existingTitle.startsWith(Capture.TITLE_SCREEN_PREFIX)
-            if (c.fromScreen && !existingFromScreen) upgradeCapture(id, c)
-            return false
+            val (id, existingTitle, existingOrder) = near
+            val bothHaveOrder = order.isNotEmpty() && existingOrder.isNotBlank()
+            if (!bothHaveOrder) {
+                val existingFromScreen = existingTitle.startsWith(Capture.TITLE_SCREEN_PREFIX)
+                // 详情页永远比通知准：只有「屏幕 → 通知」这个方向允许就地升级
+                if (c.fromScreen && !existingFromScreen && existingOrder.isBlank()) {
+                    upgradeCapture(id, c)
+                }
+                return false
+            }
         }
 
-        db.insertOrThrow("captures", null, captureValues(c.copy(id = newId("cap"))))
-        return true
+        return try {
+            db.insertOrThrow("captures", null, captureValues(c.copy(id = newId("cap"))))
+            true
+        } catch (e: android.database.sqlite.SQLiteConstraintException) {
+            // 并发下另一个线程刚插了同一单号：唯一索引赢了，把这条的信息并进去
+            if (order.isNotEmpty()) {
+                db.rawQuery(
+                    "SELECT id FROM captures WHERE package_name = ? AND order_no = ? LIMIT 1",
+                    arrayOf(c.packageName, order)
+                ).use { cur -> if (cur.moveToFirst()) upgradeCapture(cur.getString(0), c) }
+            }
+            false
+        }
+    }
+
+    /** 这一单是不是已经存在：待核对表与已入账账单表都要查。 */
+    private fun orderSeen(db: android.database.sqlite.SQLiteDatabase, pkg: String, orderNo: String): Boolean {
+        db.rawQuery(
+            "SELECT id FROM captures WHERE package_name = ? AND order_no = ? LIMIT 1",
+            arrayOf(pkg, orderNo)
+        ).use { if (it.moveToFirst()) return true }
+        db.rawQuery(
+            "SELECT id FROM bills WHERE source_order_no = ? LIMIT 1",
+            arrayOf(orderNo)
+        ).use { if (it.moveToFirst()) return true }
+        return false
     }
 
     /**
-     * 用详情页读到的那条**升级**已有的通知记录（v0.28.1）。
+     * 找「还空着的通知占位」：同包、同金额、同方向、10 分钟内、没有单号、还没处理。
+     *
+     * 窗口给 10 分钟，是因为用户可能付完先干别的、过一会儿才点开账单详情；
+     * 而「同金额 + 同方向」把误配概率压得足够低。命中后就地升级，不留第二行。
+     */
+    private fun findPlaceholder(
+        db: android.database.sqlite.SQLiteDatabase,
+        c: Capture
+    ): String? = db.rawQuery(
+        "SELECT id FROM captures WHERE placeholder = 1 AND status = 'PENDING' AND order_no = '' " +
+            "AND package_name = ? AND amount_cents = ? AND kind = ? " +
+            "AND captured_at BETWEEN ? AND ? " +
+            "ORDER BY ABS(captured_at - ?) ASC LIMIT 1",
+        arrayOf(
+            c.packageName,
+            c.amountCents.toString(),
+            c.kind.name,
+            (c.capturedAt - PLACEHOLDER_WINDOW_MS).toString(),
+            (c.capturedAt + PLACEHOLDER_WINDOW_MS).toString(),
+            c.capturedAt.toString()
+        )
+    ).use { cur -> if (cur.moveToFirst()) cur.getString(0) else null }
+
+    /**
+     * 用详情页读到的那条**升级**已有记录（v0.28.1 起，v0.29.0 扩到占位）。
      *
      * 只补齐信息，不改状态、不动用户已经填过的东西——这条还在 PENDING，
-     * 用户可能正看着它，所以这里刷的是「它到底是哪一笔」：商户、单号指纹、
-     * 真实支付日期和来源文案。金额与方向已经在近重复判定里确认相同。
+     * 用户可能正看着它，所以这里刷的是「它到底是哪一笔」：商户全称、单号、
+     * 真实支付时刻、来源文案。金额与方向已经在近重复判定里确认相同。
+     *
+     * 单号是空的时候**不许覆盖**已有单号：升级是补信息，不是拿模糊数据洗掉硬键。
      */
     private fun upgradeCapture(id: String, c: Capture) {
         helper.writableDatabase.update(
@@ -538,16 +609,24 @@ class Repository(context: Context) {
                 put("fingerprint", c.fingerprint)
                 put("source", c.source)
                 put("merchant", c.merchant)
+                if (c.merchantFull.isNotBlank()) put("merchant_full", c.merchantFull)
+                if (c.orderNo.isNotBlank()) put("order_no", c.orderNo)
                 put("date", c.date)
                 put("captured_at", c.capturedAt)
+                if (c.paidAt > 0L) {
+                    put("paid_at", c.paidAt)
+                    put("paid_at_source", c.paidAtSource)
+                }
                 put("title", c.title)
+                put("placeholder", 0)
             },
             "id = ?",
             arrayOf(id)
         )
     }
 
-    fun captures(status: CaptureStatus? = null): List<Capture> {        val out = mutableListOf<Capture>()
+    fun captures(status: CaptureStatus? = null): List<Capture> {
+        val out = mutableListOf<Capture>()
         val sql = if (status == null) {
             "SELECT * FROM captures ORDER BY captured_at DESC"
         } else {
@@ -559,6 +638,12 @@ class Repository(context: Context) {
         }
         return out
     }
+
+    /** 按 id 取一条捕获：确认入账时要把单号带给账单，好让「已入账」也参与去重。 */
+    fun capture(id: String): Capture? = helper.readableDatabase.rawQuery(
+        "SELECT * FROM captures WHERE id = ? LIMIT 1",
+        arrayOf(id)
+    ).use { c -> if (c.moveToFirst()) readCapture(c) else null }
 
     fun updateCaptureStatus(id: String, status: CaptureStatus) {
         helper.writableDatabase.update(
@@ -584,6 +669,11 @@ class Repository(context: Context) {
         put("kind", c.kind.name)
         put("title", c.title)
         put("status", c.status.name)
+        put("order_no", c.orderNo)
+        put("paid_at", c.paidAt)
+        put("paid_at_source", c.paidAtSource)
+        put("merchant_full", c.merchantFull)
+        put("placeholder", if (c.placeholder) 1 else 0)
     }
 
     private fun readCapture(c: android.database.Cursor) = Capture(
@@ -601,7 +691,12 @@ class Repository(context: Context) {
         title = c.getString(c.getColumnIndexOrThrow("title")) ?: "",
         status = runCatching {
             CaptureStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status")))
-        }.getOrDefault(CaptureStatus.PENDING)
+        }.getOrDefault(CaptureStatus.PENDING),
+        orderNo = c.getString(c.getColumnIndexOrThrow("order_no")) ?: "",
+        paidAt = c.getLong(c.getColumnIndexOrThrow("paid_at")),
+        paidAtSource = c.getString(c.getColumnIndexOrThrow("paid_at_source")) ?: "",
+        merchantFull = c.getString(c.getColumnIndexOrThrow("merchant_full")) ?: "",
+        placeholder = c.getInt(c.getColumnIndexOrThrow("placeholder")) != 0
     )
 
     // ---------------- 账户 ----------------
@@ -1111,11 +1206,23 @@ class Repository(context: Context) {
         const val DEDUPE_WINDOW_MS = 3 * 60 * 1000L
 
         /**
-         * 跨来源近重复窗口（v0.28）：通知与无障碍会在前后几秒各读同一笔，
-         * 两条路径给出的商户名经常不同，指纹对不上。同金额 + 同方向 + 同一天
-         * 且落在 2 分钟内，按同一笔处理。
+         * 跨来源近重复窗口（v0.28，v0.29.0 从 2 分钟收到 90 秒）。
+         *
+         * 通知与无障碍会在前后几秒各读同一笔，两条路径给出的商户名经常不同，指纹对不上。
+         * 同金额 + 同方向 + 同一天且落在这个窗口里，按同一笔处理。
+         *
+         * 为什么收到 90 秒：2 分钟的窗口会把「两杯同价奶茶先后买」错并成一笔；
+         * 而真正同一笔的两条路径间隔通常只有几秒。两方都有单号时这条根本不生效。
          */
-        const val NEAR_DUP_WINDOW_MS = 2 * 60 * 1000L
+        const val NEAR_DUP_WINDOW_MS = 90 * 1000L
+
+        /**
+         * 通知占位等详情页补全的窗口（v0.29.0）。
+         *
+         * 太短会把「付完先忙别的、五分钟后再看账单」的升级弄丢；
+         * 太长又容易把十分钟后另一笔同价消费配到旧占位上。
+         */
+        const val PLACEHOLDER_WINDOW_MS = 10 * 60 * 1000L
 
         /** 指纹里带这个标记 = 用的单号做幂等键（不受时间窗限制）。 */
         const val ORDER_KEY = "|order|"

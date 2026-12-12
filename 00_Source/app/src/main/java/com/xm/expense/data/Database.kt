@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 25
+        const val DB_VERSION = 26
     }
 
     /**
@@ -167,11 +167,22 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 captured_at integer NOT NULL,
                 kind text NOT NULL,
                 title text DEFAULT '' NOT NULL,
-                status text DEFAULT 'PENDING' NOT NULL
+                status text DEFAULT 'PENDING' NOT NULL,
+                order_no text DEFAULT '' NOT NULL,
+                paid_at integer DEFAULT 0 NOT NULL,
+                paid_at_source text DEFAULT '' NOT NULL,
+                merchant_full text DEFAULT '' NOT NULL,
+                placeholder integer DEFAULT 0 NOT NULL
             )"""
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS captures_status_idx ON captures(status)")
         db.execSQL("CREATE INDEX IF NOT EXISTS captures_fp_idx ON captures(fingerprint, captured_at)")
+        // v0.29.0：全新安装也要有这道硬闸，不能只在升级路径里建。
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx " +
+                "ON captures(package_name, order_no) WHERE order_no <> ''"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS captures_order_idx ON captures(order_no)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -200,6 +211,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 23) addV23(db)
         if (oldVersion < 24) addV24(db)
         if (oldVersion < 25) addV25(db)
+        if (oldVersion < 26) addV26(db)
     }
 
     /**
@@ -277,6 +289,52 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v25：纯公告版本（v0.28.2 无障碍事件类型修正 + 连发三枪），无结构变更。 */
     private fun addV25(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /**
+     * v26：让「一笔」在库里真的只有一行（v0.29.0）。
+     *
+     * 三件事：
+     *  1. captures 补五列：`order_no` / `paid_at` / `paid_at_source` / `merchant_full` / `placeholder`。
+     *     以前单号只被拼进 `fingerprint` 字符串、日期只到天，所以「准时间、准单号」
+     *     就算解析出来了也存不住。
+     *  2. 把老记录里 `pkg|order|单号` 的单号搬到 `order_no`，不然新唯一索引等于没数据。
+     *  3. 建 **(package_name, order_no) 局部唯一索引**——去重从「应用层 if 查一下」
+     *     变成数据库层拒绝。通知线程和无障碍线程同时写同一笔时，`if` 是会双写的，
+     *     唯一索引不会。
+     *
+     * 建索引前先清掉可能存在的重复：保 rowid 最小的那条（最早的记录）。
+     */
+    private fun addV26(db: SQLiteDatabase) {
+        val cols = listOf(
+            Triple("order_no", "text", "''"),
+            Triple("paid_at", "integer", "0"),
+            Triple("paid_at_source", "text", "''"),
+            Triple("merchant_full", "text", "''"),
+            Triple("placeholder", "integer", "0")
+        )
+        for ((name, type, def) in cols) {
+            if (!hasColumn(db, "captures", name)) {
+                db.execSQL("ALTER TABLE captures ADD COLUMN $name $type DEFAULT $def NOT NULL")
+            }
+        }
+        // 老单号从指纹里搬出来：fingerprint = "pkg|order|4500…"
+        db.execSQL(
+            "UPDATE captures SET order_no = substr(fingerprint, instr(fingerprint, '|order|') + 7) " +
+                "WHERE order_no = '' AND instr(fingerprint, '|order|') > 0"
+        )
+        val uniqueSql =
+            "CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx " +
+                "ON captures(package_name, order_no) WHERE order_no <> ''"
+        runCatching { db.execSQL(uniqueSql) }.onFailure {
+            db.execSQL(
+                "DELETE FROM captures WHERE order_no <> '' AND rowid NOT IN " +
+                    "(SELECT MIN(rowid) FROM captures WHERE order_no <> '' GROUP BY package_name, order_no)"
+            )
+            db.execSQL(uniqueSql)
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS captures_order_idx ON captures(order_no)")
         seedDocuments(db)
     }
 
@@ -773,6 +831,65 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.29', -25, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.29.0-announce",
+                "v0.29.0 更新公告",
+                """
+                # v0.29.0 更新公告
+                > 更新日期：2026-12-13
+
+                这一版动的是「一笔到底算几笔」这件事本身，不是再调两个阈值。
+
+                ## 一、以前存不下你要的那三样东西
+                captures 表只有 `date`（到天）和 `captured_at`（**读到的那一刻**，不是付钱那一刻）。
+                单号被拼在 `fingerprint` 字符串里，没有独立列。所以就算详情页把
+                「2026-12-09 19:25:44」和「4500000424…」都读对了，入库后也只剩一个日期。
+
+                现在补了五列：`order_no`、`paid_at`、`paid_at_source`、
+                `merchant_full`、`placeholder`。时间到秒，单号独立成列。
+
+                ## 二、去重从「代码 if」变成「数据库拒绝」
+                以前是「查一下，没有就插」——通知线程和无障碍线程同时进来，两个都能通过检查，
+                于是就双写。现在建了 **`(package_name, order_no)` 局部唯一索引**：
+                同一笔在数据库层只可能有一行。这是硬闸，不是约定。
+
+                跨表也查：入库前同时看 captures 和 bills。用户确认入账后再打开账单详情，
+                不会又冒出一条待核对。
+
+                ## 三、通知不再「让位」，改成占位
+                v0.28.1 让通知直接 return，代价是无障碍没读到时这一笔彻底没了。
+                现在通知先落一条**占位**（金额 / 来源 / 到达时间），用户点开账单详情后，
+                无障碍读到单号与真实支付时间，**就地升级这一行**：
+                补单号、补到秒的时间、补商户全称、清掉占位标记。全程只有一行。
+
+                占位 10 分钟内有效。一直没补上就还是待核对，只是它不会被当成第二条。
+
+                ## 四、顺手修掉一个误合并
+                跨来源近重复窗口从 2 分钟收到 90 秒，并且**两方都有单号时这条规则不生效**。
+                以前两杯同价奶茶前后两分钟买，会被合成一笔；现在单号不同就是两笔。
+
+                ## 五、超级岛 20 秒后自己退
+                岛卡是 ongoing + promoted，`cancel` 在部分 HyperOS 版本上会被 SystemUI 拒掉，
+                于是卡片一直占着岛位。现在给通知打了系统侧的 `setTimeoutAfter(20s)`——
+                进程被杀也照样到期消失；我们自己的 cancel 保留，双保险。
+
+                ## 六、还要你验的
+                1. 付完停在结果页 → 待核对里应出现一笔，几秒内；
+                2. 再点开账单详情 → **仍然是那一笔**，但商户变成全称、时间变成到秒；
+                3. 支付宝碰一碰那页如果有「交易单号」，现在会被认成详情页；没有就还是读不到。
+
+                ## 数据
+                DB_VERSION 26：captures 补五列 + 唯一索引 + 老单号从指纹搬迁。
+                覆盖安装即可，已有记录会就地升级。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

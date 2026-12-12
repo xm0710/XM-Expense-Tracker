@@ -119,6 +119,10 @@ class PaymentAccessibilityService : AccessibilityService() {
         val source = NotificationParser.WHITELIST
             .firstOrNull { it.packageName == pkg }?.label.orEmpty()
 
+        // v0.29.0：详情页上的「日期 + 时刻」拼成真实支付时刻。
+        // 读不到秒就返回 0，绝不拿 00:00 冒充——这个 0 在库里表示「只知道天」。
+        val paidAt = Dates.epochOfOrZero(hit.date, hit.time)
+
         val capture = Capture(
             id = "",
             fingerprint = NotificationParser.fingerprint(
@@ -132,6 +136,15 @@ class PaymentAccessibilityService : AccessibilityService() {
             date = hit.date.ifBlank { Dates.today() },
             capturedAt = now,
             kind = hit.kind,
+            orderNo = hit.orderNo,
+            paidAt = paidAt,
+            paidAtSource = when {
+                paidAt > 0L -> Capture.TIME_DETAIL
+                hit.date.isNotBlank() -> Capture.TIME_ASSUMED
+                else -> ""
+            },
+            // 只有详情页才有「商户全称」这行字；结果页那个商户名是标题级的
+            merchantFull = if (hit.fromDetail) hit.merchant else "",
             // 只记「从哪条路径来的」，不存屏幕正文。
             // 前缀用 Capture 里的常量：仓库靠它区分「详情页」与「通知」两条来源（v0.28.1）。
             title = "${Capture.TITLE_SCREEN_PREFIX} · " +

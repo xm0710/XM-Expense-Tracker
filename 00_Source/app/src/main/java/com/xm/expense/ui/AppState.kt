@@ -460,7 +460,16 @@ class AppState(context: Context) {
         /** 付款账户 id。指向负债账户（花呗）时这笔是**挂账**：占余额、现金没出去。 */
         accountId: String = "",
         /** 退款指向的原消费账单 id；仅用于溯源展示，退款一律冲减余额。 */
-        refundOfBillId: String = ""
+        refundOfBillId: String = "",
+        /**
+         * 微信/支付宝的交易单号（v0.29.0）。
+         *
+         * 从捕获确认进来的账要把它带进 bills.source_order_no，
+         * 否则「已入账」那一半不参与去重——用户确认后再打开详情页会又抓一条。
+         */
+        sourceOrderNo: String = "",
+        /** 真实支付时刻（毫秒），写进 bills.date_time 的秒级口径用。 */
+        paidAt: Long = 0L
     ): String? {
         if (amountCents <= 0L) return "金额必须大于 0"
         if (!Dates.isValid(date)) return "日期格式不对，应为 yyyy-MM-dd"
@@ -479,7 +488,9 @@ class AppState(context: Context) {
                 tags = tags,
                 type = BillType.INCOME,
                 excludedFromPeriod = excludedFromPeriod,
-                excludeReason = excludeReason
+                excludeReason = excludeReason,
+                sourceOrderNo = sourceOrderNo,
+                dateTime = if (paidAt > 0L) "$date ${Dates.timeOf(paidAt)}" else ""
             )
             refresh()
             notifyTransaction(TransactionNotify.Kind.INCOME, amountCents)
@@ -509,7 +520,9 @@ class AppState(context: Context) {
             excludedFromPeriod = excludedFromPeriod,
             excludeReason = excludeReason,
             accountId = accountId,
-            settleStatus = if (isLiability) SettleStatus.PENDING else SettleStatus.SETTLED
+            settleStatus = if (isLiability) SettleStatus.PENDING else SettleStatus.SETTLED,
+            sourceOrderNo = sourceOrderNo,
+            dateTime = if (paidAt > 0L) "$date ${Dates.timeOf(paidAt)}" else ""
         )
         refresh()
         notifyTransaction(
@@ -822,13 +835,18 @@ class AppState(context: Context) {
     ): String? {
         // 一条路走到底：捕获确认和手动记账**必须是同一套规则**，
         // 否则「捕获的挂账」和「手记的挂账」会算出两种余额。
+        // v0.29.0：把捕获读到的单号与真实支付时刻带进账单——
+        // 账单也参与去重，否则确认之后再打开详情页会又抓一条。
+        val c = repo.capture(captureId)
         val err = addBill(
             amountCents, categoryId, needType, date, note,
             type = type, tags = tags,
             excludedFromPeriod = excludedFromPeriod,
             excludeReason = excludeReason,
             accountId = accountId,
-            refundOfBillId = refundOfBillId
+            refundOfBillId = refundOfBillId,
+            sourceOrderNo = c?.orderNo.orEmpty(),
+            paidAt = c?.paidAt ?: 0L
         )
         if (err != null) return err
         repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)

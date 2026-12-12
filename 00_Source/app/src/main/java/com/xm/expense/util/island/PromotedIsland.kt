@@ -353,6 +353,13 @@ object PromotedIsland {
             builder.javaClass
                 .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
                 .invoke(builder, true)
+            // v0.29.0：让系统自己收卡，而不是只靠我们那条 postDelayed。
+            //
+            // 岛卡是 ongoing + promoted 的，`NotificationManager.cancel` 在某些
+            // HyperOS 版本上会被 SystemUI 当成「用户划掉」而拒绝，于是卡片一直挂在岛上。
+            // `setTimeoutAfter` 是**系统侧**的到期时间，进程被杀也照样生效——
+            // 这是「弹 15/20 秒就该退」唯一可靠的落点。我们的 cancel 保留，双保险。
+            if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(HOLD_MS)
             builder.build()
         }
         return rebuilt.fold(
