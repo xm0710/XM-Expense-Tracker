@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 26
+        const val DB_VERSION = 27
     }
 
     /**
@@ -172,11 +172,16 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 paid_at integer DEFAULT 0 NOT NULL,
                 paid_at_source text DEFAULT '' NOT NULL,
                 merchant_full text DEFAULT '' NOT NULL,
-                placeholder integer DEFAULT 0 NOT NULL
+                placeholder integer DEFAULT 0 NOT NULL,
+                page_mark text DEFAULT '' NOT NULL
             )"""
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS captures_status_idx ON captures(status)")
         db.execSQL("CREATE INDEX IF NOT EXISTS captures_fp_idx ON captures(fingerprint, captured_at)")
+        // v0.29.1：页面指纹闸的索引。全新安装与升级路径各建一次（守卫会数次数）。
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS captures_mark_idx ON captures(page_mark, captured_at)"
+        )
         // v0.29.0：全新安装也要有这道硬闸，不能只在升级路径里建。
         db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx " +
@@ -212,6 +217,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 24) addV24(db)
         if (oldVersion < 25) addV25(db)
         if (oldVersion < 26) addV26(db)
+        if (oldVersion < 27) addV27(db)
     }
 
     /**
@@ -335,6 +341,23 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
             db.execSQL(uniqueSql)
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS captures_order_idx ON captures(order_no)")
+        seedDocuments(db)
+    }
+
+    /**
+     * v27：加「页面指纹」列（v0.29.1，借自钱迹的 billMark 闸）。
+     *
+     * 只加列 + 索引，不动历史行：老记录的 page_mark 是空串，
+     * 于是它们**不参与**这道闸——历史数据本来就没有「当初是从哪一页读的」这个信息，
+     * 硬编一个出来只会误判。新读到的每一笔都带指纹，从这一版起生效。
+     */
+    private fun addV27(db: SQLiteDatabase) {
+        if (!hasColumn(db, "captures", "page_mark")) {
+            db.execSQL("ALTER TABLE captures ADD COLUMN page_mark text DEFAULT '' NOT NULL")
+        }
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS captures_mark_idx ON captures(page_mark, captured_at)"
+        )
         seedDocuments(db)
     }
 
@@ -831,6 +854,60 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.29.1', -26, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.29.1-announce",
+                "v0.29.1 更新公告",
+                """
+                # v0.29.1 更新公告
+                > 更新日期：2026-12-13
+
+                这一版的去重思路是从**钱迹 4.5.6** 的自动记账代码里借的，
+                但只借它的骨架，不吃它的短板——它没有交易单号，我们有。
+
+                ## 一、新加一道「页面指纹」闸，比所有内容比对都早
+                以前判重都在**入库时比内容**：比单号、比金额、比时间。
+                可「同一页被读了三枪」「退出去又切回来」这两种重复，
+                在内容上看着完全合理，只能靠 90 秒同金额硬吞。
+
+                钱迹的做法（`SelectToSpeakService#p` / `#r`）是给**页面本身**算一个指纹：
+                `来源包 + 收支方向 + 页面上的时间（没有就退回金额）`。
+                同一指纹在窗口期内再出现，就是同一页重读，连解析结果都不入库。
+
+                我们照抄骨架，窗口期也照抄它的两档：
+                · 页面读到了秒级时刻 → **120 秒**；
+                · 只读到金额（结果页常见） → **10 秒**。
+
+                ## 二、跟钱迹不一样的一处：单号永远赢
+                钱迹没有单号，撞了只能弹「发现重复账单」让你选继续 / 编辑 / 跳过。
+                我们有 `(package_name, order_no)` 唯一索引，所以规则改成：
+                **两个不同单号落在同一个指纹上，判定为两笔真消费**，指纹让位，照常入库。
+
+                反过来，同指纹、老行没单号、新行有单号时**就地补全**那一行
+                （详情页的单号常常比时刻晚一两枪才渲染出来）。
+
+                ## 三、多了一道进程内 2 秒闸
+                钱迹 `AutoBillFloatingService#q()` 在出卡时如果已有卡在走，就直接
+                `FLOAT_SERVICE busy, ignore`。我们对应的是：同一指纹 2 秒内再来一次，
+                连库都不查，直接丢。三枪的间隔是 150 / 500 / 1200ms，正好落在里面。
+
+                ## 四、要你验的
+                1. 付完停在结果页，**待核对里只该有一笔**（以前可能两三笔同样金额）；
+                2. 点开账单详情再退回，还是那一笔，单号与秒级时间补齐；
+                3. 同一家店 2 分钟内真的买两次同价 → 单号不同的话必须是两笔。
+
+                ## 数据
+                DB_VERSION 27：captures 加 `page_mark` 列 + `(page_mark, captured_at)` 索引。
+                历史记录的 `page_mark` 是空串，**不参与**这道新闸——老数据没有「当初读的哪一页」
+                这个信息，硬编一个只会误判。覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

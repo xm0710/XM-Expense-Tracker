@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 26", db.contains("const val DB_VERSION = 26"))
+        assertTrue("版本号必须是 27", db.contains("const val DB_VERSION = 27"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -1512,5 +1512,56 @@ class GuardTest {
         val island = src("util/island/PromotedIsland.kt")
         assertTrue("必须给系统侧到期时间", island.contains("builder.setTimeoutAfter(HOLD_MS)"))
         assertTrue("20 秒是用户认可的上限", island.contains("const val HOLD_MS = 20_000L"))
+    }
+
+    // ---------------- v0.29.1：借自钱迹的页面指纹闸 ----------------
+
+    @Test
+    fun `页面指纹必须先于所有内容比对判定`() {
+        // 钱迹的 billMark 闸之所以有效，是因为它在「这一页刚才读过没有」这一层，
+        // 而不是在「这笔钱是不是重复」那一层。顺序错了就退化成一个更弱的近重复。
+        val repo = src("data/Repository.kt")
+        val 指纹闸 = repo.indexOf("findSamePageMark(db, c.pageMark")
+        val 单号闸 = repo.indexOf("if (orderSeen(db, c.packageName, order)) return false")
+        val 近重复 = repo.indexOf("val near = db.rawQuery(")
+        assertTrue("指纹闸必须存在", 指纹闸 > 0)
+        assertTrue("指纹闸必须在单号闸之前", 指纹闸 < 单号闸)
+        assertTrue("指纹闸必须在近重复之前", 指纹闸 < 近重复)
+    }
+
+    @Test
+    fun `页面指纹既有建库路径也有升级路径`() {
+        val db = src("data/Database.kt")
+        val 建索引 = Regex("CREATE INDEX IF NOT EXISTS captures_mark_idx").findAll(db).count()
+        assertEquals(
+            "全新安装（createCaptures）与升级（addV27）各要建一次，少一处就有一条路径用不上",
+            2, 建索引
+        )
+        assertTrue("addV27 必须真的加列", db.contains("ALTER TABLE captures ADD COLUMN page_mark"))
+        assertTrue("老行不参与这道闸，默认值必须是空串", db.contains("page_mark text DEFAULT '' NOT NULL"))
+    }
+
+    @Test
+    fun `页面指纹的两档窗口必须是钱迹最强的那个口径`() {
+        val mark = src("domain/PageMark.kt")
+        assertTrue("有时刻的窗口是 120 秒", mark.contains("WINDOW_TIMED_MS = 120_000L"))
+        assertTrue("只有金额的窗口是 10 秒", mark.contains("WINDOW_AMOUNT_ONLY_MS = 10_000L"))
+        assertTrue("指纹里必须带来源包，否则跨 App 同价会撞", mark.contains("|\$pkg|"))
+        assertTrue("窗口期必须能由指纹自己推出来，不额外存列", mark.contains("fun windowMsOf(mark: String)"))
+    }
+
+    @Test
+    fun `不同单号撞同一指纹时必须让位给单号`() {
+        // 钱迹没有单号概念，所以它只能一路软判；我们有硬凭据，就不能被软判吞掉真消费。
+        val repo = src("data/Repository.kt")
+        assertTrue("必须显式处理两个不同单号的冲突", repo.contains("val conflict = order.isNotEmpty() && oldOrder.isNotBlank() && order != oldOrder"))
+    }
+
+    @Test
+    fun `进程内快速闸只挡同一轮的三枪`() {
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertTrue("必须有进程内指纹闸", svc.contains("if (mark == lastMark && nowMark - lastMarkAt < MARK_FRESH_MS)"))
+        assertTrue("窗口 2 秒：三枪最远 1.85 秒", svc.contains("const val MARK_FRESH_MS = 2_000L"))
+        assertTrue("指纹要写进 Capture", svc.contains("pageMark = mark"))
     }
 }

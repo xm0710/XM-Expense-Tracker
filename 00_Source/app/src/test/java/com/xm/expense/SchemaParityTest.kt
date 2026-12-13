@@ -351,6 +351,19 @@ class SchemaParityTest {
                 created_at integer NOT NULL, updated_at integer NOT NULL)"""
         )
         if (version >= 2) {
+            // v26 补五列（单号/支付时刻/全称/占位）；v27 再补页面指纹。
+            val extra = mutableListOf<String>()
+            if (version >= 26) {
+                extra += listOf(
+                    "order_no text DEFAULT '' NOT NULL",
+                    "paid_at integer DEFAULT 0 NOT NULL",
+                    "paid_at_source text DEFAULT '' NOT NULL",
+                    "merchant_full text DEFAULT '' NOT NULL",
+                    "placeholder integer DEFAULT 0 NOT NULL"
+                )
+            }
+            if (version >= 27) extra += "page_mark text DEFAULT '' NOT NULL"
+            val extraSql = if (extra.isEmpty()) "" else ",\n" + extra.joinToString(",\n")
             db.execSQL(
                 """CREATE TABLE captures (
                     id text PRIMARY KEY NOT NULL, fingerprint text NOT NULL,
@@ -358,10 +371,20 @@ class SchemaParityTest {
                     amount_cents integer NOT NULL, merchant text DEFAULT '' NOT NULL,
                     date text NOT NULL, captured_at integer NOT NULL,
                     kind text NOT NULL, title text DEFAULT '' NOT NULL,
-                    status text DEFAULT 'PENDING' NOT NULL)"""
+                    status text DEFAULT 'PENDING' NOT NULL$extraSql)"""
             )
             db.execSQL("CREATE INDEX captures_status_idx ON captures(status)")
             db.execSQL("CREATE INDEX captures_fp_idx ON captures(fingerprint, captured_at)")
+            if (version >= 26) {
+                db.execSQL(
+                    "CREATE UNIQUE INDEX captures_order_uidx " +
+                        "ON captures(package_name, order_no) WHERE order_no <> ''"
+                )
+                db.execSQL("CREATE INDEX captures_order_idx ON captures(order_no)")
+            }
+            if (version >= 27) {
+                db.execSQL("CREATE INDEX captures_mark_idx ON captures(page_mark, captured_at)")
+            }
         }
         if (version >= 4) {
             db.execSQL(

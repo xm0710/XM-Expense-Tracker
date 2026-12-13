@@ -10,6 +10,7 @@ import com.xm.expense.data.Repo
 import com.xm.expense.domain.Capture
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.NotificationParser
+import com.xm.expense.domain.PageMark
 import com.xm.expense.domain.ScreenCaptureParser
 import java.util.concurrent.Executors
 
@@ -94,6 +95,10 @@ class PaymentAccessibilityService : AccessibilityService() {
     /** 是否已有一枪在排队。内容变化事件来得再多也只排一枪。 */
     private var scheduled = false
 
+    /** 上一次落库的页面指纹，以及那个时刻（v0.29.1 的进程内快速闸）。 */
+    private var lastMark = ""
+    private var lastMarkAt = 0L
+
     /**
      * 开一枪：读一次当前窗口，读到就落库，读不到就按 [SHOT_DELAYS] 补下一枪。
      *
@@ -122,6 +127,22 @@ class PaymentAccessibilityService : AccessibilityService() {
         // v0.29.0：详情页上的「日期 + 时刻」拼成真实支付时刻。
         // 读不到秒就返回 0，绝不拿 00:00 冒充——这个 0 在库里表示「只知道天」。
         val paidAt = Dates.epochOfOrZero(hit.date, hit.time)
+        val date = hit.date.ifBlank { Dates.today() }
+
+        // v0.29.1：页面指纹（借自钱迹 billMark）。同一页再被读一次时，这个串会一模一样，
+        // 仓库那边直接判重，不再产生第二条待核对。见 [PageMark]。
+        val mark = PageMark.of(pkg, hit.kind, hit.amountCents, date, hit.time)
+
+        // 进程内的快速闸：同一指纹 2 秒内又来一次，连库都不用查。
+        // 钱迹也是这么干的（`q()` 里 busy 就 `FLOAT_SERVICE busy, ignore`），
+        // 只不过它是为了不叠两张悬浮卡，我们是为了不重复写库。
+        val nowMark = System.currentTimeMillis()
+        if (mark == lastMark && nowMark - lastMarkAt < MARK_FRESH_MS) {
+            attempt = 0
+            return
+        }
+        lastMark = mark
+        lastMarkAt = nowMark
 
         val capture = Capture(
             id = "",
@@ -133,7 +154,7 @@ class PaymentAccessibilityService : AccessibilityService() {
             amountCents = hit.amountCents,
             merchant = hit.merchant,
             // 详情页能读到支付日期：读历史账单不该记成今天
-            date = hit.date.ifBlank { Dates.today() },
+            date = date,
             capturedAt = now,
             kind = hit.kind,
             orderNo = hit.orderNo,
@@ -149,7 +170,8 @@ class PaymentAccessibilityService : AccessibilityService() {
             // 前缀用 Capture 里的常量：仓库靠它区分「详情页」与「通知」两条来源（v0.28.1）。
             title = "${Capture.TITLE_SCREEN_PREFIX} · " +
                 (if (hit.fromDetail) "账单详情" else hit.marker) +
-                if (hit.orderNo.isNotBlank()) " · 单号尾 ${hit.orderNo.takeLast(4)}" else ""
+                if (hit.orderNo.isNotBlank()) " · 单号尾 ${hit.orderNo.takeLast(4)}" else "",
+            pageMark = mark
         )
 
         prefs.a11yLastAt = now
@@ -221,5 +243,14 @@ class PaymentAccessibilityService : AccessibilityService() {
          * 合计 1.85 秒还没读到，就是这页没有可记账的东西，继续读也只是白耗电。
          */
         val SHOT_DELAYS = longArrayOf(150L, 500L, 1200L)
+
+        /**
+         * 进程内快速闸的窗口（v0.29.1）：同一页面指纹 2 秒内再来一次直接丢掉。
+         *
+         * 三枪的间隔是 150 / 500 / 1200ms，所以「同一轮的三枪」一定落在 2 秒里；
+         * 而用户真正退出去又切回来重读，通常不止 2 秒——那种情况交给仓库的
+         * [PageMark.WINDOW_TIMED_MS] / [PageMark.WINDOW_AMOUNT_ONLY_MS] 判。
+         */
+        const val MARK_FRESH_MS = 2_000L
     }
 }

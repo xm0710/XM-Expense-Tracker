@@ -20,6 +20,7 @@ import com.xm.expense.domain.ImportBatch
 import com.xm.expense.domain.IntentItem
 import com.xm.expense.domain.IntentStatus
 import com.xm.expense.domain.NeedType
+import com.xm.expense.domain.PageMark
 import com.xm.expense.domain.Period
 import com.xm.expense.domain.Pool
 import com.xm.expense.domain.Repayment
@@ -489,6 +490,25 @@ class Repository(context: Context) {
         val db = helper.writableDatabase
         val order = c.orderNo.trim()
 
+        // ⓪ 页面指纹闸（v0.29.1，借自钱迹 billMark）——**最便宜也最早的一道**。
+        //
+        // 它回答的不是「这笔钱重复了吗」，而是「这页刚才是不是已经读过」：
+        // 同一次付款的页面被连发三枪读三遍、或者用户退出去又切回来，指纹完全一样。
+        // 命中的处置分三种，顺序就是优先级：
+        //   · 两个**不同**单号撞同一指纹 → 是两笔真消费（例如连刷两次同价），
+        //     单号是硬凭据，指纹让位，继续往下走；
+        //   · 新来的有单号、老行没有 → 同一笔的更准版本，就地补全，不留第二行；
+        //   · 其余（有时刻的指纹命中 / 双方都没单号） → 就是同一页重读，丢弃。
+        if (c.pageMark.isNotBlank()) {
+            findSamePageMark(db, c.pageMark, c.capturedAt, PageMark.windowMsOf(c.pageMark))?.let { (id, oldOrder) ->
+                val conflict = order.isNotEmpty() && oldOrder.isNotBlank() && order != oldOrder
+                if (!conflict) {
+                    if (order.isNotEmpty() && oldOrder.isBlank()) upgradeCapture(id, c)
+                    return false
+                }
+            }
+        }
+
         if (order.isNotEmpty()) {
             // ① 这一单已经在了（待核对里，或用户已经确认入账）→ 什么都不做
             if (orderSeen(db, c.packageName, order)) return false
@@ -556,6 +576,30 @@ class Repository(context: Context) {
         }
     }
 
+    /**
+     * 同一页刚才是不是读过了（v0.29.1）：按页面指纹 + 窗口期查，返回 (行 id, 那行的单号)。
+     *
+     * 用 `ABS(captured_at - ?)` 排序取最近的一条，是因为窗口期内理论上可能残留多行
+     * （比如 v0.29.0 遗留的旧行、或者用户手动改过时间），取最近的那条才是「刚才那次读」。
+     */
+    private fun findSamePageMark(
+        db: android.database.sqlite.SQLiteDatabase,
+        mark: String,
+        at: Long,
+        windowMs: Long
+    ): Pair<String, String>? = db.rawQuery(
+        "SELECT id, order_no FROM captures WHERE page_mark = ? AND captured_at BETWEEN ? AND ? " +
+            "ORDER BY ABS(captured_at - ?) ASC LIMIT 1",
+        arrayOf(
+            mark,
+            (at - windowMs).toString(),
+            (at + windowMs).toString(),
+            at.toString()
+        )
+    ).use { cur ->
+        if (cur.moveToFirst()) cur.getString(0) to (cur.getString(1) ?: "") else null
+    }
+
     /** 这一单是不是已经存在：待核对表与已入账账单表都要查。 */
     private fun orderSeen(db: android.database.sqlite.SQLiteDatabase, pkg: String, orderNo: String): Boolean {
         db.rawQuery(
@@ -619,6 +663,7 @@ class Repository(context: Context) {
                 }
                 put("title", c.title)
                 put("placeholder", 0)
+                if (c.pageMark.isNotBlank()) put("page_mark", c.pageMark)
             },
             "id = ?",
             arrayOf(id)
@@ -674,6 +719,7 @@ class Repository(context: Context) {
         put("paid_at_source", c.paidAtSource)
         put("merchant_full", c.merchantFull)
         put("placeholder", if (c.placeholder) 1 else 0)
+        put("page_mark", c.pageMark)
     }
 
     private fun readCapture(c: android.database.Cursor) = Capture(
@@ -696,7 +742,8 @@ class Repository(context: Context) {
         paidAt = c.getLong(c.getColumnIndexOrThrow("paid_at")),
         paidAtSource = c.getString(c.getColumnIndexOrThrow("paid_at_source")) ?: "",
         merchantFull = c.getString(c.getColumnIndexOrThrow("merchant_full")) ?: "",
-        placeholder = c.getInt(c.getColumnIndexOrThrow("placeholder")) != 0
+        placeholder = c.getInt(c.getColumnIndexOrThrow("placeholder")) != 0,
+        pageMark = c.getString(c.getColumnIndexOrThrow("page_mark")) ?: ""
     )
 
     // ---------------- 账户 ----------------
