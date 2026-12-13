@@ -55,28 +55,40 @@ class PaymentAccessibilityService : AccessibilityService() {
         if (NotificationParser.WHITELIST.none { it.packageName == pkg }) return
         if (!Prefs(this).a11yEnabled) return
 
+        // v0.29.2：照钱迹（`SelectToSpeakService#onAccessibilityEvent`）的口径——
+        // 它**不按事件类型挑**，只要包名在白名单里，任何事件都当成「页面可能变了」，
+        // 直接排一次读（微信 150ms、其它 300ms、支付宝 160ms + 450ms 双通道）。
+        // 它只跳过两类明确不是支付页的高频动作，我们同样跳过：
+        //   · 滚动（聊天列表每滑一下就重读一遍屏幕，纯耗电）；
+        //   · 输入（打字时每次 text changed 都读，同样没意义）。
         when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                // 换页 = 新一轮：把之前的重试计数清零，并立刻读一次（结果页通常在换页后马上出现）
-                lastPackage = pkg
-                attempt = 0
-                fire(0L)
-            }
-
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                // 内容变化：**不重置**已经排好的那次读取（v0.28.2）。
-                //
-                // v0.28 的写法是「每来一个事件就 removeCallbacks + 重排 650ms」，
-                // 看起来像去抖，实际是「永远也等不到静默」——支付结果页有金额滚动、
-                // 倒计时、banner 这些小动画，事件一路续命，用户端表现就是
-                // **付完要等十多秒才冒出来**。现在改成固定次数的连发：
-                // 第一次 150ms 就读，读不到再 500ms、1200ms 补两枪，最多三枪。
-                lastPackage = pkg
-                if (!scheduled) fire(SHOT_DELAYS[attempt.coerceAtMost(SHOT_DELAYS.lastIndex)])
-            }
-
-            else -> return
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> return
+            else -> Unit
         }
+
+        lastPackage = pkg
+        // 用**事件源节点**往上爬到窗口根，而不是只信 rootInActiveWindow（钱迹 `E()`）：
+        // 结果页常挂在 WebView 或弹层上，此时 rootInActiveWindow 可能是聊天窗口甚至 null，
+        // 于是「明明在结果页却读不到」——v0.28 的「读不到就补枪」有一半是在补这个洞。
+        lastRoot = runCatching { climbToWindowRoot(e.source) }.getOrNull()
+
+        // 关键：**每来一次事件就重新给一次机会**（v0.29.2 修的就是这里）。
+        // 以前 attempt 只在换页时清零，三枪（150/500/1200，共 1.85 秒）打空之后，
+        // 页面再渲染出金额也不会再读，用户端就是「付完十几秒才冒出来」甚至「一直不识别」。
+        attempt = 0
+        if (!scheduled) fire(SHOT_DELAYS[0])
+    }
+
+    /** 从任意节点往上爬到窗口根：钱迹 `E()` 就是这么做的，只信 `rootInActiveWindow` 会漏页面。 */
+    private fun climbToWindowRoot(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        var n = node ?: return null
+        var guard = 0
+        while (guard++ < 64) {
+            val parent = runCatching { n.parent }.getOrNull() ?: return n
+            n = parent
+        }
+        return n
     }
 
     /** 排一次读取。已有排队的就让它跑，不覆盖（覆盖就是 v0.28 那个「无限续命」的 bug）。 */
@@ -88,6 +100,9 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastPackage: String = ""
+
+    /** 最近一次事件源所在的窗口根（v0.29.2）：读屏时优先用它，退回 rootInActiveWindow。 */
+    private var lastRoot: AccessibilityNodeInfo? = null
 
     /** 当前窗口这一轮已经读了几枪（0 表示还没读过）。 */
     private var attempt = 0
@@ -103,8 +118,9 @@ class PaymentAccessibilityService : AccessibilityService() {
      * 开一枪：读一次当前窗口，读到就落库，读不到就按 [SHOT_DELAYS] 补下一枪。
      *
      * 为什么是「连发几枪」而不是「等静默」：等待静默在会动的页面上永远等不到
-     * （金额滚动、倒计时、banner 都会续命），用户感知就是慢到十几秒；
-     * 而连发三枪最多 1.85 秒就把这一页读完，读不到就认了，也不至于一直占着主线程。
+     * （金额滚动、倒计时、banner 都会续命），用户感知就是慢；
+     * 而连发几枪最多不到一秒就把这一页读完，读不到就等下一次事件——
+     * v0.29.2 起不再「三枪打空就彻底不读」，任何新事件都会重新开一轮。
      */
     private fun shot() {
         scheduled = false
@@ -179,6 +195,15 @@ class PaymentAccessibilityService : AccessibilityService() {
             runCatching {
                 if (Repo.get(applicationContext).insertCaptureIfNew(capture)) {
                     prefs.captureLastAt = now
+                    // v0.29.2：**读屏这条路以前落库就完事，一声不响**。
+                    // 支付宝常常压根不推支付通知，于是用户付完什么都不弹，
+                    // 只有下次打开 App 才看到待核对——这就是「响应慢」最要命的一半。
+                    // 通知那条路早就推卡了（见 PaymentNotificationListener），这里补齐同一条口径。
+                    val repo = Repo.get(applicationContext)
+                    val pending = runCatching {
+                        repo.captures(com.xm.expense.domain.CaptureStatus.PENDING).size
+                    }.getOrDefault(1)
+                    com.xm.expense.util.CaptureNotify.notifyCaptured(applicationContext, capture, pending)
                 }
             }
         }
@@ -186,7 +211,10 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     /** 读当前窗口并解析；读不出东西时返回 null（交给下一枪）。 */
     private fun readWindow(pkg: String): ScreenCaptureParser.Hit? {
-        val root = rootInActiveWindow ?: return null
+        // v0.29.2：优先用**事件源所在的那个窗口根**（钱迹同样从 event.source 爬根）。
+        // 只用 rootInActiveWindow 时，结果页挂在 WebView / 弹层、或者输入法抢了焦点，
+        // 拿到的就是错窗口甚至 null——表现就是「读不到，补枪，还是读不到」。
+        val root = lastRoot ?: rootInActiveWindow ?: return null
         val texts = collect(root)
         if (texts.isEmpty()) return null
         return ScreenCaptureParser.parse(pkg, texts)
@@ -231,23 +259,26 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     private companion object {
-        /** 内容变化后的去抖：够异步渲染落地，又不至于让人等。 */
-        const val CONTENT_DEBOUNCE_MS = 650L
-
         /** 深度与节点数上限：详情页是浅树，超过这个数说明在看别的页面。 */
         const val MAX_DEPTH = 32
         const val MAX_NODES = 600
 
         /**
-         * 连发三枪的时间点（毫秒，相对当前）：第一枪够快，第二三枪兜住异步渲染。
-         * 合计 1.85 秒还没读到，就是这页没有可记账的东西，继续读也只是白耗电。
+         * 连发几枪的时间点（毫秒，相对当前）：第一枪够快，后面几枪兜住异步渲染。
+         *
+         * v0.29.2 从 150/500/1200 收到 120/400/900，对齐钱迹的节奏——
+         * 它对微信是 150ms 一枪，对支付宝是 **160ms 快通道 + 450ms 兜底通道**两路并行，
+         * 也就是「页面一出现就先读一次，再给一次晚到的机会」，而不是拉长到秒级再去读。
+         *
+         * 注意：这里只是**一轮**里的补枪。一轮打空不代表放弃——任何新事件都会重新开一轮
+         * （见 [onAccessibilityEvent]），这是 v0.28.2「三枪打完就聋」的根治。
          */
-        val SHOT_DELAYS = longArrayOf(150L, 500L, 1200L)
+        val SHOT_DELAYS = longArrayOf(120L, 400L, 900L)
 
         /**
          * 进程内快速闸的窗口（v0.29.1）：同一页面指纹 2 秒内再来一次直接丢掉。
          *
-         * 三枪的间隔是 150 / 500 / 1200ms，所以「同一轮的三枪」一定落在 2 秒里；
+         * 一轮几枪的间隔都在 1.5 秒内，所以「同一轮的几枪」一定落在 2 秒里；
          * 而用户真正退出去又切回来重读，通常不止 2 秒——那种情况交给仓库的
          * [PageMark.WINDOW_TIMED_MS] / [PageMark.WINDOW_AMOUNT_ONLY_MS] 判。
          */

@@ -54,7 +54,7 @@ class GuardTest {
         assertTrue("投递口必须有 post()", entry.contains("fun post("))
         assertTrue("必须挂 superx 模板参数", entry.contains("KEY_TEMPLATE"))
         assertTrue("必须挂 island_data", entry.contains("KEY_ISLAND_DATA"))
-        assertTrue("岛卡片必须限时收回", entry.contains("HOLD_MS"))
+        assertTrue("岛卡片必须限时收回", entry.contains("fun holdMs("))
 
         listOf(
             "util/TransactionNotify.kt",
@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 27", db.contains("const val DB_VERSION = 27"))
+        assertTrue("版本号必须是 28", db.contains("const val DB_VERSION = 28"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -848,8 +848,8 @@ class GuardTest {
         assertTrue("代发服务必须 startForeground", service.contains("startForeground(id, n"))
         assertTrue("摘服务时必须保留通知", service.contains("STOP_FOREGROUND_DETACH"))
         assertTrue(
-            "前台服务必须挂满整张卡的寿命，1 秒就摘会掉回普通通知",
-            service.contains("DETACH_DELAY_MS = PromotedIsland.HOLD_MS")
+            "前台服务必须挂满整张卡的寿命，且时长得跟设置项同源（1 秒就摘会掉回普通通知）",
+            service.contains("PromotedIsland.holdMs(context)")
         )
         val manifest = File(moduleRoot, "src/main/AndroidManifest.xml").readText()
         assertTrue(
@@ -1344,10 +1344,11 @@ class GuardTest {
         )
         val svc = src("service/PaymentAccessibilityService.kt")
         assertTrue(
-            "必须同时听内容变化：详情页是同 Activity 换内容，没有窗口切换事件",
-            svc.contains("AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED")
+            "必须覆盖内容变化：详情页是同 Activity 换内容，没有窗口切换事件（v0.29.2 改成不挑类型）",
+            !svc.contains("TYPE_WINDOW_CONTENT_CHANGED -> return") &&
+                svc.contains("if (NotificationParser.WHITELIST.none { it.packageName == pkg }) return")
         )
-        assertTrue("必须有去抖，否则一屏内容变化要解析几十次", svc.contains("CONTENT_DEBOUNCE_MS"))
+        assertTrue("必须有分批补枪，否则一屏内容变化只读一次", svc.contains("SHOT_DELAYS"))
         assertTrue(
             "单号必须进指纹，重复问题才不靠时间窗猜",
             svc.contains("fingerprint = NotificationParser.fingerprint(")
@@ -1510,8 +1511,62 @@ class GuardTest {
         // 岛卡是 ongoing + promoted，cancel 在部分 HyperOS 版本上被 SystemUI 拒掉，
         // 结果就是「弹出来不退」。setTimeoutAfter 是系统侧到期，进程被杀也照样生效。
         val island = src("util/island/PromotedIsland.kt")
-        assertTrue("必须给系统侧到期时间", island.contains("builder.setTimeoutAfter(HOLD_MS)"))
-        assertTrue("20 秒是用户认可的上限", island.contains("const val HOLD_MS = 20_000L"))
+        assertTrue("必须给系统侧到期时间", island.contains("builder.setTimeoutAfter(holdMs(context))"))
+        assertTrue("时长必须来自设置项，不许写死", island.contains("islandHoldSec"))
+        assertTrue("默认 20 秒是用户认可过的值", src("data/Prefs.kt").contains("DEFAULT_ISLAND_HOLD_SEC = 20"))
+    }
+
+    // ---------------- v0.29.2：岛时长可调 + 钱迹式事件口径 ----------------
+
+    @Test
+    fun `岛停留时长必须是设置项，三处共用同一个数`() {
+        val prefs = src("data/Prefs.kt")
+        assertTrue("偏好项要有", prefs.contains("var islandHoldSec: Int"))
+        assertTrue("要落在 5..60 的合理区间", prefs.contains("coerceIn(5, 60)"))
+        val island = src("util/island/PromotedIsland.kt")
+        assertTrue("系统侧到期读偏好", island.contains("builder.setTimeoutAfter(holdMs(context))"))
+        assertTrue("本地兜底也读偏好", island.contains("holdMs(app)"))
+        assertTrue(
+            "前台服务摘除延时读偏好",
+            src("util/island/IslandPostService.kt").contains("PromotedIsland.holdMs(context)")
+        )
+        assertTrue("设置页必须有四档可选", island.contains("HOLD_SEC_OPTIONS = intArrayOf(10, 15, 20, 30)"))
+        assertTrue(
+            "通知那一栏要真的把它画出来",
+            src("ui/NotifyPanel.kt").contains("超级岛停留")
+        )
+    }
+
+    @Test
+    fun `读屏必须是事件驱动，不许三枪打空就聋`() {
+        // 钱迹（SelectToSpeakService#onAccessibilityEvent）对白名单包的任何事件都排一次读，
+        // 它没有「读 N 次就放弃」这种计数器。v0.28.2 的 attempt 只在换页清零，
+        // 结果 1.85 秒后页面再渲染也不再读——用户端就是「付完十几秒才冒出来」。
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertTrue("每次事件都要重新计数", svc.contains("attempt = 0") && svc.contains("if (!scheduled) fire(SHOT_DELAYS[0])"))
+        assertTrue("要按钱迹的口径放开事件类型，只跳滚动与输入", svc.contains("TYPE_VIEW_SCROLLED,"))
+        assertTrue("要跳输入事件", svc.contains("TYPE_VIEW_TEXT_CHANGED -> return"))
+        assertTrue("不许再按两种事件类型硬挑", !svc.contains("AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {"))
+    }
+
+    @Test
+    fun `读屏必须用事件源窗口，不许只信 rootInActiveWindow`() {
+        // 结果页常挂 WebView/弹层，rootInActiveWindow 可能是聊天窗口或 null（钱迹 `E()` 的做法）。
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertTrue("必须有爬根函数", svc.contains("private fun climbToWindowRoot"))
+        assertTrue("必须优先用事件源根", svc.contains("lastRoot = runCatching { climbToWindowRoot(e.source) }"))
+        assertTrue("读窗口要退回 rootInActiveWindow", svc.contains("val root = lastRoot ?: rootInActiveWindow"))
+        assertTrue("爬根要有深度护栏", svc.contains("while (guard++ < 64)"))
+    }
+
+    @Test
+    fun `读屏落库后必须立刻推待确认卡`() {
+        // 支付宝经常不推支付通知；读屏这条路以前只落库不推卡，
+        // 于是「付完什么都没弹」被当成「识别慢」。
+        val svc = src("service/PaymentAccessibilityService.kt")
+        assertTrue("落库成功才推", svc.contains("if (Repo.get(applicationContext).insertCaptureIfNew(capture))"))
+        assertTrue("必须调同一个推卡入口", svc.contains("CaptureNotify.notifyCaptured(applicationContext, capture, pending)"))
+        assertTrue("推卡要在同一把 IO 线程里，别阻塞读屏主线", svc.contains("io.execute"))
     }
 
     // ---------------- v0.29.1：借自钱迹的页面指纹闸 ----------------
@@ -1561,7 +1616,7 @@ class GuardTest {
     fun `进程内快速闸只挡同一轮的三枪`() {
         val svc = src("service/PaymentAccessibilityService.kt")
         assertTrue("必须有进程内指纹闸", svc.contains("if (mark == lastMark && nowMark - lastMarkAt < MARK_FRESH_MS)"))
-        assertTrue("窗口 2 秒：三枪最远 1.85 秒", svc.contains("const val MARK_FRESH_MS = 2_000L"))
+        assertTrue("窗口 2 秒：一轮几枪最远 1.42 秒", svc.contains("const val MARK_FRESH_MS = 2_000L"))
         assertTrue("指纹要写进 Capture", svc.contains("pageMark = mark"))
     }
 }

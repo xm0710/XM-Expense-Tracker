@@ -89,6 +89,20 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_NOTIFY_CHECK, true)
         set(value) = sp.edit().putBoolean(KEY_NOTIFY_CHECK, value).apply()
 
+    /**
+     * 超级岛卡片停留几秒（v0.29.2）。
+     *
+     * 以前写死 20 秒（`PromotedIsland.HOLD_MS`），想改只能重新出包——
+     * 用户要的是「我自己调」，所以做成偏好：10 / 15 / 20 / 30 秒四档，
+     * 由设置页「通知提醒」那一栏选。这里只收 5..60，越界一律落回默认 20。
+     *
+     * 岛卡是 ongoing，必须我们收；这个值同时作用在系统侧 `setTimeoutAfter`
+     * 与本地 `postDelayed`、以及前台服务的摘除延时上——三处必须同一个数，
+     * 否则会出现「系统收了我们还在等」或者「服务先摘了卡掉回普通通知」。
+     */
+    var islandHoldSec: Int
+        get() = sp.getInt("island_hold_sec", DEFAULT_ISLAND_HOLD_SEC).coerceIn(5, 60)
+        set(value) = sp.edit().putInt("island_hold_sec", value.coerceIn(5, 60)).apply()
     /** 当前账期 id；空 = 还没有账期。 */
     var currentPeriodId: String
         get() = sp.getString("current_period_id", "") ?: ""
@@ -251,12 +265,16 @@ class Prefs(context: Context) {
         updateNotes = notes
     }
 
-    private companion object {
-        const val KEY_NOTIFY = "notify_enabled"
-        const val KEY_NOTIFY_TRANSACTION = "notify_transaction"
-        const val KEY_NOTIFY_CAPTURE = "notify_capture"
-        const val KEY_NOTIFY_CHECK = "notify_check"
+    companion object {
+        /** 岛卡默认停留：20 秒（用户认可过的上限）。投递层与设置页共用这一个默认。 */
+        const val DEFAULT_ISLAND_HOLD_SEC = 20
+
+        private const val KEY_NOTIFY = "notify_enabled"
+        private const val KEY_NOTIFY_TRANSACTION = "notify_transaction"
+        private const val KEY_NOTIFY_CAPTURE = "notify_capture"
+        private const val KEY_NOTIFY_CHECK = "notify_check"
+
         /** v0.14 及以前的键名，只在迁移时读一次。 */
-        const val KEY_LEGACY_NOTIFY = "budget_island_enabled"
+        private const val KEY_LEGACY_NOTIFY = "budget_island_enabled"
     }
 }

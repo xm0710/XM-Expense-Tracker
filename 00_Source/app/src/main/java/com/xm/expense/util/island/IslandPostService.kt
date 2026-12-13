@@ -53,7 +53,10 @@ class IslandPostService : Service() {
             }
             // 关键：不能 1 秒就摘。参考 App 的岛卡一直挂在一个「常驻」前台服务上，
             // 一旦 stopForeground，系统就不再把它当「正在进行的任务」，又会掉回普通通知。
-            // 所以整张卡的生命周期（20 秒）都保持前台，收卡时再一起摘。
+            // 所以整张卡的生命周期都保持前台，收卡时再一起摘。
+            //
+            // v0.29.2：这个时长跟着设置页的「超级岛停留」走，与投递层同一个数——
+            // 服务先摘、卡还没到点，卡就会从岛掉回普通通知；反过来则是进程白占着。
             Handler(Looper.getMainLooper()).postDelayed({
                 runCatching {
                     if (Build.VERSION.SDK_INT >= 33) {
@@ -64,7 +67,7 @@ class IslandPostService : Service() {
                     }
                 }
                 stopSelf()
-            }, DETACH_DELAY_MS)
+            }, detachDelayMs(this))
             START_NOT_STICKY
         }.getOrElse {
             runCatching {
@@ -77,10 +80,11 @@ class IslandPostService : Service() {
 
     companion object {
         /**
-         * 前台服务的驻留时长：与投递层 [PromotedIsland.HOLD_MS] 对齐。
+         * 前台服务驻留多久：与投递层 [PromotedIsland.holdMs] 同源（都读设置页那个档位）。
          * 短了会掉回普通通知，长了会跟收卡时间打架。
          */
-        private const val DETACH_DELAY_MS = PromotedIsland.HOLD_MS
+        private fun detachDelayMs(context: Context): Long =
+            PromotedIsland.holdMs(context)
 
         private const val EXTRA_ID = "island_id"
         private const val EXTRA_NOTIFICATION = "island_notification"

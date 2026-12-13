@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 27
+        const val DB_VERSION = 28
     }
 
     /**
@@ -218,6 +218,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 25) addV25(db)
         if (oldVersion < 26) addV26(db)
         if (oldVersion < 27) addV27(db)
+        if (oldVersion < 28) addV28(db)
     }
 
     /**
@@ -358,6 +359,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS captures_mark_idx ON captures(page_mark, captured_at)"
         )
+        seedDocuments(db)
+    }
+
+    /** v28：纯公告版本（v0.29.2 的岛停留设置 + 读屏响应链路），无结构变更。 */
+    private fun addV28(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -854,6 +860,66 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.29.2', -27, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.29.2-announce",
+                "v0.29.2 更新公告",
+                """
+                # v0.29.2 更新公告
+                > 更新日期：2026-12-13
+
+                两件事：岛停留时长交给你自己调；读屏那一路按钱迹的口径重写了事件处理。
+
+                ## 一、超级岛停留做成设置项
+                以前写死 20 秒，想换 15 或 30 只能改代码出包。现在「设置 → 通知提醒」里多了
+                一行 **超级岛停留**：10 / 15 / 20 / 30 秒四档，默认 20。
+
+                这个数同时喂三处，必须同一个值：系统侧 `setTimeoutAfter`（进程被杀也照样到期）、
+                本机 `postDelayed` 兜底收卡、前台服务的摘除延时（早了会从岛掉回普通通知）。
+                改完只影响**下一张**卡；已经在岛上的那张按它投递时的时长走。
+
+                ## 二、读屏为什么慢——读完钱迹才看清是我方两个坑
+                钱迹的事件处理（`SelectToSpeakService#onAccessibilityEvent`）有两条硬规矩：
+
+                **1. 不按事件类型挑。** 只要包名在白名单里，任何事件都当成「页面可能变了」，
+                立刻排一次读：微信 150ms 一枪，其它 300ms，支付宝更是 **160ms 快通道 + 450ms 兜底**
+                两路并行。而我们只认 `WINDOW_STATE_CHANGED` 和 `WINDOW_CONTENT_CHANGED`，
+                页面用别的方式更新就等不到。
+
+                **2. 没有「读几次就放弃」。** 它的待处理槽按 `窗口 + 通道` 存，新事件到就替换节点、
+                处理完若期间又来事件就**立刻再跑一遍**。而我们在 v0.28.2 埋了个计数器：
+                三枪（150/500/1200，共 1.85 秒）打空之后，`attempt` 不再清零，
+                页面后来才渲染出金额也**永远不会再读**——这就是「付完十几秒才冒出来」，
+                支付宝更常见（它的页面本来就更慢）。
+
+                现在照它改：任何事件（跳过滚动与输入这两类高频无效动作）都重新给一次机会，
+                一轮几枪收到 120 / 400 / 900ms；读屏改用**事件源节点往上爬到的窗口根**，
+                不再只信 `rootInActiveWindow`（结果页挂 WebView 或弹层时那个值可能是聊天窗口甚至 null）。
+
+                ## 三、最要命的一半：读屏落库后以前一声不响
+                `PaymentAccessibilityService` 以前只写库、只记 `captureLastAt`，**从不推卡**。
+                推卡只有通知那条路（`PaymentNotificationListener`）有。
+                偏偏支付宝经常不推支付通知，于是：读屏识别成功了，但用户屏幕上什么都不弹，
+                只能下次打开 App 才看到待核对——体感就是「不识别 / 极慢」。
+
+                现在读屏落库成功后，走与通知完全同一条 `CaptureNotify.notifyCaptured`：
+                金额、商户、「待确认」岛卡，当场弹。
+
+                ## 四、要你验的
+                1. 微信付完，结果页出现后**一秒内**该弹岛卡（以前要等十几秒甚至不弹）；
+                2. 支付宝付完（哪怕它没推通知），同样一秒内弹卡；
+                3. 设置里把停留改成 10 秒，下一张卡 10 秒就退；改 30 秒就停 30 秒。
+
+                ## 数据
+                DB_VERSION 28：**无结构变更**，只补这一版公告。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

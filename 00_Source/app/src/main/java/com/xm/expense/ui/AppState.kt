@@ -112,6 +112,9 @@ class AppState(context: Context) {
         private set
     var notifyCheck by mutableStateOf(true)
         private set
+    /** 超级岛停留秒数（v0.29.2）：设置页可调，投递层按它给系统侧到期时间。 */
+    var islandHoldSec by mutableStateOf(Prefs.DEFAULT_ISLAND_HOLD_SEC)
+        private set
     /** 本地 Markdown 长文：公告与帮助。离线存、离线渲染。 */
     var documents by mutableStateOf<List<DocPage>>(emptyList())
         private set
@@ -230,6 +233,7 @@ class AppState(context: Context) {
         notifyTransaction = prefs.notifyTransaction
         notifyCapture = prefs.notifyCapture
         notifyCheck = prefs.notifyCheck
+        islandHoldSec = prefs.islandHoldSec
         val all = runCatching { repo.periods() }.getOrDefault(emptyList())
         periods = all.filter { it.hasUsableDates() }
         brokenPeriods = all.filter { !it.hasUsableDates() }
@@ -778,6 +782,17 @@ class AppState(context: Context) {
         } else {
             CheckReminder.cancel(appContext)
         }
+    }
+
+    /**
+     * 超级岛停留秒数（v0.29.2）：写偏好 + 刷新状态。
+     *
+     * 只影响**下一张**卡——已经在岛上的那张按它自己投递时那个时长走，
+     * 这里不去重排已经在跑的 postDelayed 与系统侧 setTimeoutAfter。
+     */
+    fun applyIslandHold(sec: Int) {
+        prefs.islandHoldSec = sec
+        islandHoldSec = prefs.islandHoldSec
     }
 
     fun setReminderTime(hour: Int, minute: Int) {

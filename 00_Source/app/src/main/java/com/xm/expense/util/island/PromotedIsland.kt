@@ -110,12 +110,23 @@ object PromotedIsland {
     const val FLAG_SUPERX = 0x00040000
 
     /**
-     * 岛卡片在头顶停多久。
+     * 岛卡片在头顶停多久——**v0.29.2 起不再写死**。
+     *
+     * 以前是常量 20 秒，想调只能改代码重新出包；现在读设置页那个「超级岛停留」，
+     * 取值见 [com.xm.expense.data.Prefs.islandHoldSec]（默认 [DEFAULT_HOLD_SEC]）。
      *
      * 卡片是 ongoing（划不掉、点一下也不会自己消失），所以必须由我们收：
-     * 记账只是提醒不是实时活动，20 秒后腾出岛位，别把状态栏当自家横幅用。
+     * 记账只是提醒不是实时活动，到时候就腾出岛位，别把状态栏当自家横幅用。
      */
-    const val HOLD_MS = 20_000L
+    fun holdMs(context: Context): Long =
+        runCatching { com.xm.expense.data.Prefs(context).islandHoldSec }
+            .getOrDefault(DEFAULT_HOLD_SEC) * 1000L
+
+    /** 默认停留秒数，与 [com.xm.expense.data.Prefs.DEFAULT_ISLAND_HOLD_SEC] 同值。 */
+    const val DEFAULT_HOLD_SEC = 20
+
+    /** 设置页给的四个档位；越界值由 [Prefs.islandHoldSec] 兜住。 */
+    val HOLD_SEC_OPTIONS = intArrayOf(10, 15, 20, 30)
 
     /** 自检用的通知 id：与三类业务 id（4301/4302/4202）都不冲突，不会顶掉真实记录。 */
     const val SELFTEST_ID = 4397
@@ -288,7 +299,7 @@ object PromotedIsland {
         } finally {
             if (blocked) main.postDelayed({ runCatching { XmsfGate.restore() } }, XmsfGate.RESTORE_DELAY_MS)
         }
-        main.postDelayed({ runCatching { dismiss(app, id) } }, HOLD_MS)
+        main.postDelayed({ runCatching { dismiss(app, id) } }, holdMs(app))
         true
     }.getOrDefault(false)
 
@@ -358,8 +369,10 @@ object PromotedIsland {
             // 岛卡是 ongoing + promoted 的，`NotificationManager.cancel` 在某些
             // HyperOS 版本上会被 SystemUI 当成「用户划掉」而拒绝，于是卡片一直挂在岛上。
             // `setTimeoutAfter` 是**系统侧**的到期时间，进程被杀也照样生效——
-            // 这是「弹 15/20 秒就该退」唯一可靠的落点。我们的 cancel 保留，双保险。
-            if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(HOLD_MS)
+            // 这是「弹一会儿就退」唯一可靠的落点。我们的 cancel 保留，双保险。
+            //
+            // v0.29.2：时长改读设置项，和本地 cancel、前台服务摘除延时用同一个数。
+            if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(holdMs(context))
             builder.build()
         }
         return rebuilt.fold(

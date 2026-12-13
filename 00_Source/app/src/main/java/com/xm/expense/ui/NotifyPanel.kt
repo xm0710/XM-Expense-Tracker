@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.xm.expense.data.Prefs
 import com.xm.expense.domain.ReminderPlan
 import com.xm.expense.util.island.PromotedIsland
 
@@ -207,7 +208,7 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                         when {
                             keys < 0 -> "通知权限没开，先允许通知再自检"
                             keys == 0 -> "样本卡没发出去（无渠道或投递被拦），先点「现在试一次」确认通知通"
-                            else -> "已发样本卡（$keys 个岛键，正常 8）：岛应显示 20 秒。" +
+                            else -> "已发样本卡（$keys 个岛键，正常 8）：岛应显示 ${state.islandHoldSec} 秒。" +
                                 "提升申请——" + state.islandPromoteNote() +
                                 "；掐网闸门——" + state.islandGateNote()
                         }
@@ -233,6 +234,44 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
         // v0.19.0：撤掉「模板对照」三连按钮。
         // 反汇编参考 App 后已确认 leftTemplate 本来就是 1，v0.18 三个候选值真机上毫无变化，
         // 这不是旋钮；左区不显示图标的真因是图标类型（资源 Icon → 位图 Icon），已在投递层修掉。
+
+        // v0.29.2：岛卡停留时长做成设置项。
+        // 以前写死 20 秒，想换 15 或 30 就得改代码重新出包——这个档位本来就不该由开发者定。
+        // 四档是「够看清」到「够读完」的常用区间；再长就会把状态栏当横幅用。
+        DividerLine()
+        Text("超级岛停留", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+            color = if (state.notifyEnabled) Palette.Ink else Palette.Muted)
+        Text(
+            if (state.notifyEnabled) {
+                "岛卡到点自动收：系统侧到期 + 本机兜底，两处用同一个数"
+            } else {
+                "通知提醒关着，这里只记选择"
+            },
+            style = LabelStyle,
+            color = Palette.Muted
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            PromotedIsland.HOLD_SEC_OPTIONS.forEach { sec ->
+                ChoiceChip(
+                    label = "${sec}s",
+                    selected = state.islandHoldSec == sec,
+                    color = Palette.Ink,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        state.applyIslandHold(sec)
+                        onMessage(
+                            "超级岛以后停留 ${sec} 秒；已经弹出的那张按原时长走，下一张生效"
+                        )
+                    }
+                )
+            }
+        }
+        Text(
+            "当前：${state.islandHoldSec} 秒 · 默认 ${Prefs.DEFAULT_ISLAND_HOLD_SEC} 秒",
+            style = LabelStyle,
+            color = Palette.Muted
+        )
     }
 
     if (showTimePicker) {
