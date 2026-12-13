@@ -95,7 +95,15 @@ object Reports {
         var income = 0L
         var expense = 0L
         for (b in countable(bills)) {
-            if (b.type == BillType.INCOME) income += b.amountCents else expense += b.amountCents
+            when (b.type) {
+                BillType.INCOME -> income += b.amountCents
+                // 退款不是支出，也不是收入：钱退回来了，必须**冲减**支出。
+                // v0.29.3 修：这里以前是 `else expense +=`，把退款也加进支出，
+                // 一笔 100 的消费 + 100 的退款会显示成 200 的支出，比不记还糟。
+                // 与 FloorBudget / 小组件同一口径（那两处早就是 -amount）。
+                BillType.REFUND -> expense -= b.amountCents
+                BillType.EXPENSE -> expense += b.amountCents
+            }
         }
         return Totals(income, expense)
     }

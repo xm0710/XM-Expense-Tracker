@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 28
+        const val DB_VERSION = 29
     }
 
     /**
@@ -219,6 +219,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 26) addV26(db)
         if (oldVersion < 27) addV27(db)
         if (oldVersion < 28) addV28(db)
+        if (oldVersion < 29) addV29(db)
     }
 
     /**
@@ -364,6 +365,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v28：纯公告版本（v0.29.2 的岛停留设置 + 读屏响应链路），无结构变更。 */
     private fun addV28(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /** v29：纯公告版本（v0.29.3 的退款口径修复），无结构变更。 */
+    private fun addV29(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -860,6 +866,48 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.29.3', -28, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.29.3-announce",
+                "v0.29.3 更新公告",
+                """
+                # v0.29.3 更新公告
+                > 更新日期：2026-12-13
+
+                修一个会**算错钱**的老 bug：退款以前按支出加，不是冲减。
+
+                ## 病根
+                首页大字、报表、日历的「支出」全部走 `Reports.totals`，那里写的是
+                「不是收入就加进支出」。于是 `REFUND` 也进了支出那一侧——
+                花 100 又退 100，账上显示**支出 200**；退款越多，支出越虚高、结余越虚低。
+                更糟的是「待核对」确认退款时，退款被落成了**支出**类型，等于同一笔钱记两次。
+
+                预算模块 `FloorBudget` 和桌面小组件早就是 `-amount` 的正确口径，
+                所以以前会出现「首页支出」和「余额卡已计入支出」两个数打架。
+
+                ## 改了什么
+                - `Reports.totals`：支出/收入/退款三分支，退款**冲减**支出；
+                  只退款没消费时净支出可以是负数（代表这一期净退回，不夹成 0）。
+                - 待核对确认：`REFUND → BillType.REFUND`（以前只有「收入 / 支出」二选一）。
+                - 首页「本账期收入」在**收入 ≠ 到账**时补一行「其中到账 ¥X」。
+                  结余 = 收入 − 支出，余额 = 到账 − 支出，这两个数本来就会差一笔
+                  退款或到账外进账；差额写出来，才不会被当成算错。
+
+                ## 你这边要动一下
+                以前手工把退款记成「收入」的那几笔，需要改成**退款**：
+                流水 → 找到那笔 → 改 → 类型选「退款」。改完首页支出会减回去、
+                结余和余额会对上。（新记的退款不用管，类型已经是退款了。）
+
+                ## 数据
+                DB_VERSION 29：**无结构变更**，只补这一版公告。覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

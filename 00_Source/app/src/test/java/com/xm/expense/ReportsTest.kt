@@ -87,6 +87,28 @@ class ReportsTest {
         assertEquals(-5000L, t.balance)
     }
 
+    @Test
+    fun `退款冲减支出，不能把同一笔钱记两次`() {
+        // 花 100 又退 100：净支出必须是 0，收入也不能被退款抬高（退款不是收入）。
+        val t = Reports.totals(
+            listOf(
+                bill("2026-12-01", 10000L),
+                bill("2026-12-02", 10000L, type = BillType.REFUND)
+            )
+        )
+        assertEquals(0L, t.expense)
+        assertEquals(0L, t.income)
+        assertEquals(0L, t.balance)
+    }
+
+    @Test
+    fun `退款退的是上一期的钱，支出可以为负`() {
+        // 只退款没消费：净支出是负数，代表这一期净退回。不许夹成 0，否则余额会多算。
+        val t = Reports.totals(listOf(bill("2026-12-02", 8000L, type = BillType.REFUND)))
+        assertEquals(-8000L, t.expense)
+        assertEquals(8000L, t.balance)
+    }
+
     // ---------------- 序列 ----------------
 
     @Test

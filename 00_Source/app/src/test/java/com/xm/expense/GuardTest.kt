@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 28", db.contains("const val DB_VERSION = 28"))
+        assertTrue("版本号必须是 29", db.contains("const val DB_VERSION = 29"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -572,6 +572,22 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 25 分支，老用户升上来收不到 v0.28.2 的「无障碍事件类型」公告",
             db.contains("if (oldVersion < 25) addV25(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 26 分支，老用户升上来 captures 补不齐五列与唯一索引",
+            db.contains("if (oldVersion < 26) addV26(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 27 分支，老用户升上来没有页面指纹列",
+            db.contains("if (oldVersion < 27) addV27(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 28 分支，老用户升上来收不到 v0.29.2 的岛时长公告",
+            db.contains("if (oldVersion < 28) addV28(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 29 分支，老用户升上来收不到 v0.29.3 的退款口径公告",
+            db.contains("if (oldVersion < 29) addV29(db)")
         )
     }
 
@@ -1618,5 +1634,43 @@ class GuardTest {
         assertTrue("必须有进程内指纹闸", svc.contains("if (mark == lastMark && nowMark - lastMarkAt < MARK_FRESH_MS)"))
         assertTrue("窗口 2 秒：一轮几枪最远 1.42 秒", svc.contains("const val MARK_FRESH_MS = 2_000L"))
         assertTrue("指纹要写进 Capture", svc.contains("pageMark = mark"))
+    }
+
+    // ---------------- v0.29.3：退款口径 ----------------
+
+    @Test
+    fun `退款必须冲减支出，不许当支出相加`() {
+        // 首页大字、报表、日历全部走 Reports.totals；这里一旦退回成 else 分支，
+        // 一笔 100 的消费 + 100 的退款就会显示成 200 的支出。
+        val reports = src("domain/Reports.kt")
+        assertTrue("退款要减支出", reports.contains("BillType.REFUND -> expense -= b.amountCents"))
+        assertTrue("支出要显式分支", reports.contains("BillType.EXPENSE -> expense += b.amountCents"))
+        assertTrue("收入只认 INCOME", reports.contains("BillType.INCOME -> income += b.amountCents"))
+        // 不允许再出现「不是收入就加进支出」这种一刀切
+        assertTrue(
+            "退款不能被 else 分支吞掉",
+            !reports.contains("if (b.type == BillType.INCOME) income += b.amountCents else expense += b.amountCents")
+        )
+    }
+
+    @Test
+    fun `待核对确认退款时必须落成退款类型`() {
+        // 落成收入：收入虚高、支出没冲减；落成支出：同一笔钱记账两次。
+        val main = src("ui/MainActivity.kt")
+        assertTrue("退款要单独映射", main.contains("CaptureKind.REFUND -> BillType.REFUND"))
+        assertTrue("收入照旧", main.contains("CaptureKind.INCOME -> BillType.INCOME"))
+        assertTrue(
+            "不许再用 if/else 二选一",
+            !main.contains("if (c.kind == CaptureKind.INCOME) BillType.INCOME")
+        )
+    }
+
+    @Test
+    fun `收入与到账不一致时必须在首页写明差额`() {
+        // 结余 = 收入 − 支出；余额 = 到账 − 支出。两个数摆在同屏，
+        // 差额不写出来就是「同一屏两个还剩多少」，用户只会认为算错了。
+        val home = src("ui/Screens.kt")
+        assertTrue("必须算差额", home.contains("val outsideIncome = periodTotals.income - period.incomeCents"))
+        assertTrue("差额要落到收入的提示行", home.contains("其中到账"))
     }
 }

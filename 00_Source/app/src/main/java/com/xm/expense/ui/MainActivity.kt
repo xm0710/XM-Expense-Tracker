@@ -516,8 +516,13 @@ fun AppRoot(
                                             .joinToString(" · "),
                                         date = c.date,
                                         captureId = c.id,
-                                        type = if (c.kind == CaptureKind.INCOME) BillType.INCOME
-                                        else BillType.EXPENSE,
+                                        // 退款必须落成 REFUND：落成 INCOME 会让「收入」虚高，
+                                        // 落成 EXPENSE 更糟——同一笔钱先记支出、再记一次支出。
+                                        type = when (c.kind) {
+                                            CaptureKind.INCOME -> BillType.INCOME
+                                            CaptureKind.REFUND -> BillType.REFUND
+                                            else -> BillType.EXPENSE
+                                        },
                                         // 来源先当默认标签：入账后还能改，
                                         // 但用户搜「微信支付」时能立刻对上
                                         tags = c.source

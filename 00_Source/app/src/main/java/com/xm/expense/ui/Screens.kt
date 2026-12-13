@@ -265,7 +265,18 @@ fun HomeScreen(
                     Spacer(Modifier.height(10.dp))
                     if (period != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Metric("本账期收入", Money.formatYuan(periodTotals.income), emphasize = Palette.Income)
+                            // 收入与「到账」不是一回事：退款、卖掉的东西、红包都会让收入大于到账。
+                            // 差额必须写出来，否则下面余额卡的「到账 − 支出」和这里的结余
+                            // 会摆出两个不一样的「还剩多少」，看起来就是算错了。
+                            val outsideIncome = periodTotals.income - period.incomeCents
+                            Metric(
+                                "本账期收入",
+                                Money.formatYuan(periodTotals.income),
+                                emphasize = Palette.Income,
+                                hint = if (outsideIncome != 0L) {
+                                    "其中到账 ${Money.formatYuan(period.incomeCents)}"
+                                } else ""
+                            )
                             Metric("本账期结余", Money.formatYuan(periodTotals.balance))
                             if (elapsedDays > 0) {
                                 Metric(
