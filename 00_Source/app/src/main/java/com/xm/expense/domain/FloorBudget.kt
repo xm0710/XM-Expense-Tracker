@@ -48,6 +48,13 @@ object FloorBudget {
          * 今天晚于结束日为 0——账期过完，底线归零，余额全部可自由支配。
          */
         val daysRemaining: Int,
+        /**
+         * 实际用于算底线的天数（v0.29.4）：默认 = [daysRemaining]，
+         * 用户可以在「本期还要吃几天」里改小（放假回家、在学校只吃 10 天）。
+         */
+        val floorDays: Int,
+        /** 这个天数是用户手动定的，不是日历推算的。 */
+        val floorDaysManual: Boolean,
         /** 每日吃饭保底（分/天） */
         val mealFloorDailyCents: Long,
         /**
@@ -55,7 +62,7 @@ object FloorBudget {
          * 退款冲减支出、收入只是事实不进余额（生活费已经在到账里算过一次）。
          */
         val balanceCents: Long,
-        /** 吃饭安全底线 = 剩余天数 × 每日吃饭保底 */
+        /** 吃饭安全底线 = [floorDays] × 每日吃饭保底 */
         val safeFloorCents: Long,
         /** 可自由支配 = 余额 − 安全底线。可为负：负数就是已经动用了吃饭的钱。 */
         val freeCents: Long,
@@ -71,16 +78,17 @@ object FloorBudget {
             get() = mealFloorDailyCents * totalDays
 
         /**
-         * 每日可花（v0.28）：可自由支配 ÷ **剩余天数**。
+         * 每日可花（v0.28）：可自由支配 ÷ **还要吃饭的天数**（[floorDays]，v0.29.4）。
          *
          * 这是用户要的「按本账期剩余天数算」的那个数——它不是保底，而是
          * 「在不动饭钱的前提下，接下来每天还能自由花多少」。要跟保底分开看：
          * 保底管「每天饭钱留多少」，每日可花管「每天零花还能有多少」。
+         * 用户手动把天数改小时，这个数跟着变大：天数少，每天能花的自然更多。
          */
         val dailyFreeCents: Long
             get() = when {
-                daysRemaining <= 0 -> freeCents
-                else -> freeCents / daysRemaining
+                floorDays <= 0 -> freeCents
+                else -> freeCents / floorDays
             }
     }
 
@@ -139,13 +147,20 @@ object FloorBudget {
 
         val balance = (period.incomeCents - spent).coerceAtLeast(Long.MIN_VALUE / 2)
         val rate = if (autoFloorDaily) autoFloorRate(period, totalDays) else period.floorDailyCents
-        val floor = if (daysRemaining <= 0) 0L else rate * daysRemaining
+        // v0.29.4：预算用的是「还要吃几天饭」，不是「日历上还剩几天」。
+        // 手动值只在 1..剩余天数 之间有效；填大了没有意义（天数不会变多），
+        // 越界一律退回自动，宁可估保守，也不要让用户以为改成功却没生效。
+        val manualDays = period.floorDaysOverride.takeIf { it in 1..daysRemaining }
+        val floorDays = manualDays ?: daysRemaining
+        val floor = if (floorDays <= 0) 0L else rate * floorDays
         return Snapshot(
             period = period,
             protectEnabled = protectEnabled,
             totalDays = totalDays,
             daysElapsed = daysElapsed,
             daysRemaining = daysRemaining,
+            floorDays = floorDays,
+            floorDaysManual = manualDays != null,
             mealFloorDailyCents = rate,
             balanceCents = balance,
             safeFloorCents = floor,
@@ -180,6 +195,8 @@ object FloorBudget {
         totalDays = 0,
         daysElapsed = 0,
         daysRemaining = 0,
+        floorDays = 0,
+        floorDaysManual = false,
         mealFloorDailyCents = period.floorDailyCents,
         balanceCents = period.incomeCents,
         safeFloorCents = 0L,

@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 29
+        const val DB_VERSION = 30
     }
 
     /**
@@ -65,6 +65,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 daily_cents integer DEFAULT 0 NOT NULL,
                 pleasure_cents integer DEFAULT 0 NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                floor_days_override integer DEFAULT 0 NOT NULL,
                 meal_target_daily_cents integer DEFAULT 0 NOT NULL,
                 warn_flex_ratio integer DEFAULT 70 NOT NULL,
                 orange_streak_days integer DEFAULT 2 NOT NULL,
@@ -220,6 +221,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 27) addV27(db)
         if (oldVersion < 28) addV28(db)
         if (oldVersion < 29) addV29(db)
+        if (oldVersion < 30) addV30(db)
     }
 
     /**
@@ -370,6 +372,19 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
 
     /** v29：纯公告版本（v0.29.3 的退款口径修复），无结构变更。 */
     private fun addV29(db: SQLiteDatabase) {
+        seedDocuments(db)
+    }
+
+    /**
+     * v30：账期加「本期还要吃几天」。
+     *
+     * 老账期一律 0 = 自动（等于日历剩余天数），行为与升级前完全一致，
+     * 不会因为升个版本把别人已经调好的预算改了。
+     */
+    private fun addV30(db: SQLiteDatabase) {
+        if (!hasColumn(db, "periods", "floor_days_override")) {
+            db.execSQL("ALTER TABLE periods ADD COLUMN floor_days_override integer DEFAULT 0 NOT NULL")
+        }
         seedDocuments(db)
     }
 
@@ -866,6 +881,44 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
 
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.29.4', -29, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.29.4-announce",
+                "v0.29.4 更新公告",
+                """
+                # v0.29.4 更新公告
+                > 更新日期：2026-12-13
+
+                吃饭底线以前只认日历：还剩 20 天就按 20 天留饭钱。可放假回家、在学校只吃 10 天的时候，
+                这样会把饭钱留多一倍，可自由支配被压成负数——你只能反过来把每日保底调低，
+                连「每顿该留多少」这个基准也一起改坏了。
+
+                ## 现在怎么算
+                **安全底线 = 还要吃几天 × 每日保底。**
+
+                「还要吃几天」默认 = 剩余天数（含今天），也就是老行为，什么都不用动。
+                想按实际在校天数算，就把它改小：
+                - 首页余额卡上的「剩 20 天」标签，**点一下**就能改（改成手动后显示「吃 10/20 天」）；
+                - 「改保底」弹窗里同一个字段，和每日保底一起保存。
+
+                改完立刻重算：底线降下来，可自由支配和每日可花同步变大。
+                点「自动」两个字就回到剩余天数，不留痕的临时调整可以随便试。
+
+                ## 它不动什么
+                余额、到账、已计入支出、已经记过的账单，**一个都不动**。
+                它只是「这期有几天要在学校吃饭」，不是改预算总额。
+
+                ## 数据
+                DB_VERSION 30：`periods` 加 `floor_days_override`（0 = 自动）。老账期一律 0，
+                升级不改任何人的预算。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
         db.execSQL(
             """INSERT OR IGNORE INTO documents
                (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)

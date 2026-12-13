@@ -292,6 +292,7 @@ class SchemaParityTest {
                 income_cents integer NOT NULL, fixed_cents integer NOT NULL,
                 base_cents integer NOT NULL, flex_cents integer NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
+                ${if (version >= 30) "floor_days_override integer DEFAULT 0 NOT NULL," else ""}
                 ${if (version >= 7) "meal_target_daily_cents integer DEFAULT 0 NOT NULL," else ""}
                 ${if (version >= 8) """
                     daily_cents integer DEFAULT 0 NOT NULL,

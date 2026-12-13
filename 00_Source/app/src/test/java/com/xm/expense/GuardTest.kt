@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 29", db.contains("const val DB_VERSION = 29"))
+        assertTrue("版本号必须是 30", db.contains("const val DB_VERSION = 30"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -588,6 +588,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 29 分支，老用户升上来收不到 v0.29.3 的退款口径公告",
             db.contains("if (oldVersion < 29) addV29(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 30 分支，老用户升上来没有「本期吃饭天数」这一列",
+            db.contains("if (oldVersion < 30) addV30(db)")
         )
     }
 
@@ -1672,5 +1676,64 @@ class GuardTest {
         val home = src("ui/Screens.kt")
         assertTrue("必须算差额", home.contains("val outsideIncome = periodTotals.income - period.incomeCents"))
         assertTrue("差额要落到收入的提示行", home.contains("其中到账"))
+    }
+
+    // ---------------- v0.29.4：本期吃饭天数可手动改 ----------------
+
+    @Test
+    fun `安全底线必须按还要吃几天算，不许写死剩余天数`() {
+        val floor = src("domain/FloorBudget.kt")
+        val models = src("domain/Models.kt")
+        assertTrue("必须有手动天数字段", models.contains("val floorDaysOverride: Int = 0"))
+        assertTrue(
+            "手动值只在 1..剩余天数 之间有效，越界退回自动",
+            floor.contains("val manualDays = period.floorDaysOverride.takeIf { it in 1..daysRemaining }")
+        )
+        assertTrue("底线乘的是 floorDays", floor.contains("val floor = if (floorDays <= 0) 0L else rate * floorDays"))
+        assertTrue(
+            "不许再按日历剩余天数直接乘",
+            !floor.contains("val floor = if (daysRemaining <= 0) 0L else rate * daysRemaining")
+        )
+        assertTrue("每日可花也要用同一个天数", floor.contains("floorDays <= 0 -> freeCents"))
+    }
+
+    @Test
+    fun `天数必须能存进库，也要能读回来`() {
+        val db = src("data/Database.kt")
+        assertTrue("全新安装要建这一列", db.contains("floor_days_override integer DEFAULT 0 NOT NULL"))
+        assertTrue("升级要补这一列", db.contains("ALTER TABLE periods ADD COLUMN floor_days_override"))
+        assertTrue("要有 v30 分支", db.contains("if (oldVersion < 30) addV30(db)"))
+        val repo = src("data/Repository.kt")
+        assertTrue("写入要带上", repo.contains("put(\"floor_days_override\", p.floorDaysOverride)"))
+        assertTrue("读取要有兜底", repo.contains("c.int(\"floor_days_override\", 0)"))
+    }
+
+    @Test
+    fun `单价和天数要一起保存，不许分两步`() {
+        val state = src("ui/AppState.kt")
+        assertTrue("必须有一个同时改两个数的入口", state.contains("fun updateMealPlan(dailyCents: Long, floorDays: Int)"))
+        assertTrue("老入口要转调它，不能自己写一套", state.contains("return updateMealPlan(dailyCents, p.floorDaysOverride)"))
+        assertTrue(
+            "保存时两个字段要在同一次 updatePeriod 里写",
+            state.contains("floorDailyCents = dailyCents,") && state.contains("floorDaysOverride = floorDays")
+        )
+        val dialogs = src("ui/Dialogs.kt")
+        assertTrue("弹窗要调这个入口", dialogs.contains("state.updateMealPlan(f, d)"))
+        assertTrue("弹窗要有天数输入", dialogs.contains("label = { Text(\"本期还要吃几天\") }"))
+        assertTrue("清空 = 恢复自动", dialogs.contains("daysText.isBlank() -> 0"))
+    }
+
+    @Test
+    fun `首页的剩 N 天必须能点开改天数`() {
+        val home = src("ui/Screens.kt")
+        assertTrue(
+            "手动时显示吃 N/M 天",
+            home.contains("if (snap.floorDaysManual) \"吃 \${snap.floorDays}/\${snap.daysRemaining} 天\"")
+        )
+        assertTrue("这个标签要可点", home.contains(".clickable { onEditMealFloor() }"))
+        assertTrue(
+            "底线提示要写出乘的天数",
+            home.contains("\"保底 \${Money.formatYuan(snap.mealFloorDailyCents)}/天 × \${snap.floorDays} 天\"")
+        )
     }
 }

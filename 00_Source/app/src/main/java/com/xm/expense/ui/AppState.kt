@@ -327,9 +327,36 @@ class AppState(context: Context) {
      */
     fun updateMealFloor(dailyCents: Long): String? {
         val p = period ?: return "先创建一个账期"
+        return updateMealPlan(dailyCents, p.floorDaysOverride)
+    }
+
+    /**
+     * 一次改「保底单价 + 本期吃饭天数」（v0.29.4）。
+     *
+     * 两个数必须一起保存：分开存会出现「单价改了、天数没改」这种半截状态，
+     * 底线会在中途闪一下再变，用户不知道该信哪个数。
+     *
+     * @param floorDays 0 = 自动（等于剩余天数）
+     */
+    fun updateMealPlan(dailyCents: Long, floorDays: Int): String? {
+        val p = period ?: return "先创建一个账期"
+        val snap = snapshot ?: return "账期还没算出来，稍后再试"
         if (dailyCents <= 0L) return "每日吃饭保底必须大于 0，否则算不出安全底线"
-        repo.updatePeriod(p.copy(floorDailyCents = dailyCents))
+        if (floorDays < 0) return "天数不能是负数"
+        if (floorDays > snap.daysRemaining) {
+            return "最多 ${snap.daysRemaining} 天（= 本账期剩余天数），不能更多"
+        }
+        val oldDays = snap.floorDays
+        repo.updatePeriod(
+            p.copy(
+                floorDailyCents = dailyCents,
+                floorDaysOverride = floorDays
+            )
+        )
         prefs.floorDailyCents = dailyCents
+        if (floorDays != oldDays) {
+            repo.logPeriodConfig(p.id, "本期吃饭天数", "$oldDays 天", "$floorDays 天")
+        }
         refresh()
         return null
     }
@@ -418,6 +445,28 @@ class AppState(context: Context) {
         prefs.floorDailyCents = cents
         period?.let { repo.updatePeriod(it.copy(floorDailyCents = cents)) }
         refresh()
+    }
+
+    /**
+     * 改「本期还要吃几天」（v0.29.4）。
+     *
+     * 0 = 恢复自动（等于日历剩余天数）。只影响安全底线与每日可花，
+     * 余额、已计入支出、到账一个都不动——它不是「改了预算总额」，
+     * 而是「这期只有这么几天要在学校吃饭」。
+     *
+     * @return 失败原因；null = 成功
+     */
+    fun updateFloorDays(days: Int): String? {
+        val p = period ?: return "先创建一个账期"
+        val snap = snapshot ?: return "账期还没算出来，稍后再试"
+        if (days < 0) return "天数不能是负数"
+        if (days > snap.daysRemaining) {
+            return "最多 ${snap.daysRemaining} 天（= 本账期剩余天数），不能更多"
+        }
+        repo.updatePeriod(p.copy(floorDaysOverride = days))
+        if (days > 0) repo.logPeriodConfig(p.id, "本期吃饭天数", "${snap.floorDays} 天", "$days 天")
+        refresh()
+        return null
     }
 
     // ---------------- 记账 ----------------

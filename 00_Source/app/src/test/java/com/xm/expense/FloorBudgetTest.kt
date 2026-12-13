@@ -322,4 +322,53 @@ class FloorBudgetTest {
         val p = period(income = 0L, floorDaily = 2_500L)
         assertEquals("到账为 0 时不能把保底算成 0，否则底线形同不存在", 1L, FloorBudget.autoFloorRate(p, 10))
         assertEquals("天数不可用时退回手填值", 2_500L, FloorBudget.autoFloorRate(p, 0))
-    }}
+    }
+
+    // ---------------- v0.29.4：本期吃饭天数可手动改 ----------------
+
+    @Test
+    fun `没设天数时底线按剩余天数算，和以前完全一样`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        assertEquals(7, snap.daysRemaining)
+        assertEquals("0 = 自动", 7, snap.floorDays)
+        assertFalse(snap.floorDaysManual)
+        assertEquals(17_500L, snap.safeFloorCents)
+    }
+
+    @Test
+    fun `放假回家只在学校吃 3 天，底线按 3 天算`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 3)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        assertEquals(7, snap.daysRemaining)
+        assertEquals(3, snap.floorDays)
+        assertTrue(snap.floorDaysManual)
+        assertEquals("底线 = 3 × 25.00", 7_500L, snap.safeFloorCents)
+        // 余额 1000.00 − 底线 75.00 = 925.00，除以 3 天
+        assertEquals(92_500L, snap.freeCents)
+        assertEquals(30_833L, snap.dailyFreeCents)
+    }
+
+    @Test
+    fun `手动天数大于剩余天数时退回自动，不许把预算凭空做大`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 99)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        assertEquals("越界一律当没设", 7, snap.floorDays)
+        assertFalse(snap.floorDaysManual)
+        assertEquals(17_500L, snap.safeFloorCents)
+    }
+
+    @Test
+    fun `账期过完后手动天数也不生效，底线归零`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 3)
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-20", protectEnabled = true)
+        assertEquals(0, snap.daysRemaining)
+        assertEquals(0, snap.floorDays)
+        assertFalse(snap.floorDaysManual)
+        assertEquals(0L, snap.safeFloorCents)
+        assertEquals(snap.freeCents, snap.dailyFreeCents)
+    }
+}

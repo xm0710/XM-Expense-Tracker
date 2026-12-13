@@ -467,7 +467,18 @@ private fun BudgetModule(
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
             Spacer(Modifier.width(6.dp))
-            Tag("剩 ${snap.daysRemaining} 天")
+            // 天数也是可点的：以前它只读，用户想把「剩 20 天」改成「在学校吃 10 天」
+            // 只能去编辑账期，藏得太深。点这里直接改，改完底线立刻跟着降。
+            Text(
+                if (snap.floorDaysManual) "吃 ${snap.floorDays}/${snap.daysRemaining} 天"
+                else "剩 ${snap.daysRemaining} 天",
+                style = LabelStyle,
+                color = if (snap.floorDaysManual) Palette.Base else Palette.Ink,
+                modifier = Modifier
+                    .background(Palette.Sunken, Radius.chipShape)
+                    .clickable { onEditMealFloor() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
         Spacer(Modifier.height(6.dp))
         Text(Money.formatYuan(snap.balanceCents), style = MoneyStyle)
@@ -484,11 +495,8 @@ private fun BudgetModule(
                 "安全底线",
                 Money.formatYuan(snap.safeFloorCents),
                 emphasize = if (snap.isBelowFloor) Palette.Red else Palette.Base,
-                hint = if (snap.protectEnabled) {
-                    "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天 · 已开保护"
-                } else {
-                    "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天 · 未保护"
-                }
+                hint = "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天 × ${snap.floorDays} 天" +
+                    (if (snap.protectEnabled) " · 已开保护" else " · 未保护")
             )
             Metric(
                 "可自由支配",

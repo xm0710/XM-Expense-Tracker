@@ -198,12 +198,13 @@ fun SettingsPage(
                     }
                 }
 
-                // 每日可花 = 可自由支配 ÷ 剩余天数：按剩余天数算的那个数就在这里
+                // 每日可花 = 可自由支配 ÷ 还要吃饭的天数（v0.29.4：天数可手动改小）
                 state.snapshot?.let { snap ->
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "每日可花 ${Money.formatYuan(snap.dailyFreeCents)}" +
-                            "（自由支配 ${Money.formatYuan(snap.freeCents)} ÷ 剩余 ${snap.daysRemaining} 天）",
+                            "（自由支配 ${Money.formatYuan(snap.freeCents)} ÷ " +
+                            "${if (snap.floorDaysManual) "手动" else "剩余"} ${snap.floorDays} 天）",
                         style = LabelStyle,
                         color = Palette.Muted
                     )

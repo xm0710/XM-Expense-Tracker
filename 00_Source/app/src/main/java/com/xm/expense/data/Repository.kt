@@ -116,6 +116,7 @@ class Repository(context: Context) {
         put("daily_cents", p.dailyCents)
         put("pleasure_cents", p.pleasureCents)
         put("floor_daily_cents", p.floorDailyCents)
+        put("floor_days_override", p.floorDaysOverride)
         put("meal_target_daily_cents", p.mealTargetDailyCents)
         put("warn_flex_ratio", p.warnFlexRatio)
         put("orange_streak_days", p.orangeStreakDays)
@@ -145,6 +146,8 @@ class Repository(context: Context) {
         dailyCents = c.long("daily_cents", c.long("flex_cents")),
         pleasureCents = c.long("pleasure_cents", 0L),
         floorDailyCents = c.long("floor_daily_cents", 2500L).coerceAtLeast(1L),
+        // 0 = 自动算（等于剩余天数）。缺失列/脏值一律退回自动，宁可保守也不要凭空缩预算。
+        floorDaysOverride = c.int("floor_days_override", 0).coerceIn(0, 400),
         // 0 = 未启用；不 coerceAtLeast(1)，否则「没设」会变成「1 分/天」
         mealTargetDailyCents = c.long("meal_target_daily_cents", 0L).coerceAtLeast(0L),
         warnFlexRatio = c.int("warn_flex_ratio", 70).coerceIn(1, 100),
