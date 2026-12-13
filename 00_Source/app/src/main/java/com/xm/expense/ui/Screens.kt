@@ -490,20 +490,31 @@ private fun BudgetModule(
             color = Palette.Muted
         )
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // 三格平分宽度：以前按内容自然测宽，轮到最后一格只剩几像素，
+            // 「14/33 天」被拆成「14/3 / 3 天」两行——不是数据错，是排版没分宽度。
             Metric(
                 "安全底线",
                 Money.formatYuan(snap.safeFloorCents),
                 emphasize = if (snap.isBelowFloor) Palette.Red else Palette.Base,
-                hint = "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天 × ${snap.floorDays} 天" +
-                    (if (snap.protectEnabled) " · 已开保护" else " · 未保护")
+                hint = "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天" +
+                    (if (state.floorAuto) "（自动）" else "") +
+                    " × ${snap.floorDays} 天" +
+                    (if (snap.protectEnabled) " · 已开保护" else " · 未保护"),
+                modifier = Modifier.weight(1f)
             )
             Metric(
                 "可自由支配",
                 Money.formatYuan(snap.freeCents),
-                emphasize = if (snap.freeCents < 0) Palette.Red else Palette.Ink
+                emphasize = if (snap.freeCents < 0) Palette.Red else Palette.Ink,
+                modifier = Modifier.weight(1f)
             )
-            Metric("已过", "${snap.daysElapsed}/${snap.totalDays} 天")
+            Metric(
+                "已过",
+                "${snap.daysElapsed}/${snap.totalDays}",
+                hint = "天 · 剩 ${snap.daysRemaining}",
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

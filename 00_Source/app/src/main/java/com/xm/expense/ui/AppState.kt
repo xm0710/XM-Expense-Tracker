@@ -327,7 +327,7 @@ class AppState(context: Context) {
      */
     fun updateMealFloor(dailyCents: Long): String? {
         val p = period ?: return "先创建一个账期"
-        return updateMealPlan(dailyCents, p.floorDaysOverride)
+        return updateMealPlan(dailyCents, p.floorDaysOverride, prefs.floorAuto)
     }
 
     /**
@@ -336,9 +336,14 @@ class AppState(context: Context) {
      * 两个数必须一起保存：分开存会出现「单价改了、天数没改」这种半截状态，
      * 底线会在中途闪一下再变，用户不知道该信哪个数。
      *
+     * v0.29.5：**手填的单价必须同时把手填模式打开**。以前这里只写单价，
+     * 如果「按账期自动算」是开着的，界面显示 26 元、实际却按 57.57 元算，
+     * 用户填了等于没填——同一个窗口里显示的数与生效的数必须是一个数。
+     *
      * @param floorDays 0 = 自动（等于剩余天数）
+     * @param autoDaily true = 单价继续按「到账 ÷ 账期天数」自动算；false = 用手填的单价
      */
-    fun updateMealPlan(dailyCents: Long, floorDays: Int): String? {
+    fun updateMealPlan(dailyCents: Long, floorDays: Int, autoDaily: Boolean): String? {
         val p = period ?: return "先创建一个账期"
         val snap = snapshot ?: return "账期还没算出来，稍后再试"
         if (dailyCents <= 0L) return "每日吃饭保底必须大于 0，否则算不出安全底线"
@@ -354,6 +359,11 @@ class AppState(context: Context) {
             )
         )
         prefs.floorDailyCents = dailyCents
+        // 手填就把自动模式关掉，否则手填值永远不生效（v0.29.5 修的就是这个）
+        if (prefs.floorAuto != autoDaily) {
+            prefs.floorAuto = autoDaily
+            floorAuto = autoDaily
+        }
         if (floorDays != oldDays) {
             repo.logPeriodConfig(p.id, "本期吃饭天数", "$oldDays 天", "$floorDays 天")
         }

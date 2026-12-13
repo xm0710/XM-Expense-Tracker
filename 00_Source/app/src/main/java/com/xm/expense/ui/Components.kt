@@ -106,11 +106,17 @@ fun Bar(ratio: Double, color: Color, modifier: Modifier = Modifier) {
 
 /** 关键指标格：等宽数字，一眼能比。 */
 @Composable
-fun Metric(label: String, value: String, emphasize: Color = Palette.Ink, hint: String = "") {
-    Column {
+fun Metric(
+    label: String,
+    value: String,
+    emphasize: Color = Palette.Ink,
+    hint: String = "",
+    modifier: Modifier = Modifier
+) {
+    Column(modifier) {
         Text(label, style = LabelStyle, color = Palette.Muted)
         Spacer(Modifier.height(4.dp))
-        Text(value, style = MoneySmall, color = emphasize)
+        Text(value, style = MoneySmall, color = emphasize, maxLines = 1)
         if (hint.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
             Text(hint, style = LabelStyle, color = Palette.Muted)

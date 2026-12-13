@@ -1100,72 +1100,89 @@ fun MealFloorDialog(state: AppState, onDismiss: () -> Unit) {
     val p = state.period ?: return
     val snap = state.snapshot
     val remaining = snap?.daysRemaining ?: 0
-    var floor by remember { mutableStateOf(Money.toPlain(p.floorDailyCents)) }
+    // v0.29.5：单价有两种来源，必须把「现在用的是哪一种」摆在台面上。
+    // 以前这里只显示手填值，而自动模式开着时真正生效的是「到账 ÷ 账期天数」，
+    // 于是同一个窗口里 26 元和 57.57 元各说各话（用户截图里的 805.98 就是这么来的）。
+    var autoMode by remember { mutableStateOf(state.floorAuto) }
+    val autoRate = snap?.let {
+        if (it.totalDays > 0) FloorBudget.autoFloorRate(it.period, it.totalDays) else it.mealFloorDailyCents
+    } ?: 0L
+    var floor by remember { mutableStateOf(Money.toPlain(if (state.floorAuto) autoRate else p.floorDailyCents)) }
     // 空 = 自动（等于剩余天数）。默认就把剩余天数填进去，用户想少几天直接改这个数。
     var daysText by remember {
         mutableStateOf(if (p.floorDaysOverride > 0) p.floorDaysOverride.toString() else "")
     }
     var error by remember { mutableStateOf("") }
 
-    val floorCents = Money.parseYuan(floor) ?: 0L
+    val floorCents = if (autoMode) autoRate else (Money.parseYuan(floor) ?: 0L)
     // 空串按「自动」算；填了但解析不出来则按 0 处理并在保存时报错
     val typedDays = daysText.trim().toIntOrNull()
     val planDays = if (daysText.isBlank()) remaining else (typedDays ?: 0)
 
     DialogShell("吃饭保底", onDismiss) {
-        Column(
-            modifier = Modifier
-                .heightIn(max = 460.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                "安全底线 = 还要吃几天 × 每天保底。天数默认是日历剩余天数；" +
-                    "放假回家、在学校只吃几天，就把天数改小，底线跟着降，零花立刻松出来。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
-            )
-            OutlinedTextField(
-                value = floor,
-                onValueChange = { floor = it; error = "" },
-                label = { Text("保底（元/天）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 单价来源先选，再谈数字——顺序反了就是「填了不算」
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip("按账期自动", autoMode, Palette.Accent) {
+                    autoMode = true
+                    floor = Money.toPlain(autoRate)
+                    error = ""
+                }
+                ChoiceChip("手填单价", !autoMode, Palette.Accent) {
+                    autoMode = false
+                    floor = Money.toPlain(p.floorDailyCents)
+                    error = ""
+                }
+            }
+            if (autoMode) {
+                Text(
+                    "自动：到账 ${Money.formatYuan(p.incomeCents)} ÷ 账期 ${snap?.totalDays ?: 0} 天 = " +
+                        "${Money.formatYuan(autoRate)}/天。想自己定就点「手填单价」。",
+                    style = LabelStyle,
+                    color = Palette.Muted
+                )
+            } else {
+                OutlinedTextField(
+                    value = floor,
+                    onValueChange = { floor = it; error = "" },
+                    label = { Text("保底（元/天）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = daysText,
                     onValueChange = { daysText = it.filter { ch -> ch.isDigit() }.take(4); error = "" },
                     label = { Text("本期还要吃几天") },
-                    placeholder = { Text(if (remaining > 0) "自动：$remaining 天" else "自动") },
+                    placeholder = { Text(if (remaining > 0) "默认 $remaining 天" else "默认") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                GhostButton(
-                    if (p.floorDaysOverride > 0) "恢复自动" else "自动",
-                    {
-                        daysText = ""
-                        error = ""
-                    }
-                )
+                GhostButton("默认", {
+                    daysText = ""
+                    error = ""
+                })
             }
             if (remaining > 0) {
-                // 常见档位点一下就好，不用在手机键盘上敲「10」再删错
+                // 常见档位点一下就好，不用在手机键盘上敲「10」再删错。
+                // 分两行摆（每行最多 3 个）：一行塞 5 个 chip 会溢出到边框外，
+                // 最后一个 chip 被压成一条竖线。
                 val quick = listOf(3, 5, 10, 15).filter { it < remaining }
                 if (quick.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChoiceChip("自动 $remaining 天", daysText.isBlank(), Palette.Accent) {
-                            daysText = ""
-                            error = ""
-                        }
-                        quick.forEach { d ->
-                            ChoiceChip(
-                                "$d 天",
-                                daysText.isNotBlank() && typedDays == d,
-                                Palette.Accent
-                            ) {
-                                daysText = d.toString()
-                                error = ""
+                    val all = listOf<Pair<String, Int?>>("默认 $remaining 天" to null) +
+                        quick.map { "$it 天" to it }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        all.chunked(3).forEach { rowChips ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowChips.forEach { (label, d) ->
+                                    val selected = if (d == null) daysText.isBlank()
+                                    else daysText.isNotBlank() && typedDays == d
+                                    ChoiceChip(label, selected, Palette.Accent) {
+                                        daysText = d?.toString() ?: ""
+                                        error = ""
+                                    }
+                                }
                             }
                         }
                     }
@@ -1178,24 +1195,18 @@ fun MealFloorDialog(state: AppState, onDismiss: () -> Unit) {
             if (floorCents > 0L && planDays > 0) {
                 Text(
                     "当前底线：${Money.formatYuan(floorCents)}/天 × $planDays 天 = " +
-                        Money.formatYuan(floorCents * planDays) +
-                        if (daysText.isBlank()) "（自动）" else "（手动）",
+                        Money.formatYuan(floorCents * planDays),
                     style = MoneySmall,
                     color = Palette.Base
                 )
             }
-            Text(
-                "改完立刻按新底线重算；已经记过的账单、余额和到账都不受影响。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Palette.Muted
-            )
             if (error.isNotBlank()) {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
             }
             PrimaryButton(
                 "保存",
                 onClick = {
-                    val f = Money.parseYuan(floor)
+                    val f = if (autoMode) autoRate else Money.parseYuan(floor)
                     if (f == null || f <= 0L) {
                         error = "保底要填一个大于 0 的数"
                         return@PrimaryButton
@@ -1208,7 +1219,7 @@ fun MealFloorDialog(state: AppState, onDismiss: () -> Unit) {
                         }
                         else -> typedDays
                     }
-                    val err = state.updateMealPlan(f, d)
+                    val err = state.updateMealPlan(f, d, autoMode)
                     if (err != null) error = err else onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth()

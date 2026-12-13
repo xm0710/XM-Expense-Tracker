@@ -37,7 +37,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
          */
-        const val DB_VERSION = 30
+        const val DB_VERSION = 31
     }
 
     /**
@@ -222,6 +222,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 28) addV28(db)
         if (oldVersion < 29) addV29(db)
         if (oldVersion < 30) addV30(db)
+        if (oldVersion < 31) addV31(db)
     }
 
     /**
@@ -385,6 +386,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (!hasColumn(db, "periods", "floor_days_override")) {
             db.execSQL("ALTER TABLE periods ADD COLUMN floor_days_override integer DEFAULT 0 NOT NULL")
         }
+        seedDocuments(db)
+    }
+
+    /** v31：纯公告版本，无结构变更（只修「手填单价不生效」与两处排版）。 */
+    private fun addV31(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -880,6 +886,44 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.29.5', -30, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.29.5-announce",
+                "v0.29.5 更新公告",
+                """
+                # v0.29.5 更新公告
+                > 更新日期：2026-12-13
+
+                这一版修的是「**我填了 26，它却按 57.57 算**」，以及两处把内容挤出格子的排版。
+
+                ## 手填的保底现在真的生效
+                上一版「吃饭保底」窗口里只有一个单价框，但它背后有两种口径：
+                手填，和「按账期自动算」（到账 ÷ 账期天数）。
+                如果你在设置里开着自动，窗口里填 26 也照样按 57.57 算——显示的数与生效的数不是同一个。
+
+                现在窗口开头就要你选：
+                - **按账期自动**：只显示一行算式（到账 ÷ 账期天数 = 每天多少），单价不让改；
+                - **手填单价**：出现输入框，保存时自动关掉「按账期自动算」，26 × 14 天 = 364 才是你看到的数。
+
+                首页底线提示也会写「（自动）」，一眼能看出 57.57 是系统摊出来的，还是你自己填的。
+
+                ## 两处排版
+                1. 吃饭保底窗口的天数档位改成每行 3 个（以前一行塞 5 个，最后一个被压成一条竖线）；
+                   窗口不再固定高度滚动，开头那段说明不会再被顶出可视区。
+                2. 首页「安全底线 / 可自由支配 / 已过」三格改成平分宽度，
+                   天数写成 `14/33`，不再折成 `14/3` + `3 天` 两行。
+
+                ## 数据
+                只多一条公告，没有结构变更，覆盖安装即可。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

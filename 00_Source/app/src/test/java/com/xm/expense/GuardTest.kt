@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 30", db.contains("const val DB_VERSION = 30"))
+        assertTrue("版本号必须是 31", db.contains("const val DB_VERSION = 31"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -592,6 +592,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 30 分支，老用户升上来没有「本期吃饭天数」这一列",
             db.contains("if (oldVersion < 30) addV30(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 31 分支，老用户升上来收不到 v0.29.5 的「手填单价已生效」公告",
+            db.contains("if (oldVersion < 31) addV31(db)")
         )
     }
 
@@ -1711,16 +1715,48 @@ class GuardTest {
     @Test
     fun `单价和天数要一起保存，不许分两步`() {
         val state = src("ui/AppState.kt")
-        assertTrue("必须有一个同时改两个数的入口", state.contains("fun updateMealPlan(dailyCents: Long, floorDays: Int)"))
-        assertTrue("老入口要转调它，不能自己写一套", state.contains("return updateMealPlan(dailyCents, p.floorDaysOverride)"))
+        assertTrue(
+            "必须有一个同时改「单价 + 天数 + 单价来源」的入口",
+            state.contains("fun updateMealPlan(dailyCents: Long, floorDays: Int, autoDaily: Boolean)")
+        )
+        assertTrue(
+            "老入口要转调它，不能自己写一套",
+            state.contains("return updateMealPlan(dailyCents, p.floorDaysOverride, prefs.floorAuto)")
+        )
         assertTrue(
             "保存时两个字段要在同一次 updatePeriod 里写",
             state.contains("floorDailyCents = dailyCents,") && state.contains("floorDaysOverride = floorDays")
         )
         val dialogs = src("ui/Dialogs.kt")
-        assertTrue("弹窗要调这个入口", dialogs.contains("state.updateMealPlan(f, d)"))
+        assertTrue("弹窗要调这个入口", dialogs.contains("state.updateMealPlan(f, d, autoMode)"))
         assertTrue("弹窗要有天数输入", dialogs.contains("label = { Text(\"本期还要吃几天\") }"))
         assertTrue("清空 = 恢复自动", dialogs.contains("daysText.isBlank() -> 0"))
+    }
+
+    // ---------------- v0.29.5：手填的单价必须真的生效 ----------------
+
+    @Test
+    fun `手填单价必须同时关掉自动，否则显示 26 实际按 57_57 算`() {
+        // 用户截图：窗口里填 26，首页写 57.57/天 × 14 天 = 805.98。
+        // 病根是保存只写了单价，没管「按账期自动算」这个全局开关。
+        val state = src("ui/AppState.kt")
+        assertTrue(
+            "保存时必须同步单价来源开关",
+            state.contains("if (prefs.floorAuto != autoDaily) {") &&
+                state.contains("prefs.floorAuto = autoDaily") &&
+                state.contains("floorAuto = autoDaily")
+        )
+        val dialogs = src("ui/Dialogs.kt")
+        assertTrue("弹窗必须先表明单价来源", dialogs.contains("ChoiceChip(\"按账期自动\""))
+        assertTrue("也要能手填", dialogs.contains("ChoiceChip(\"手填单价\""))
+        assertTrue(
+            "自动模式要把算式摊开（到账 ÷ 账期天数）",
+            dialogs.contains("自动：到账 \${Money.formatYuan(p.incomeCents)} ÷ 账期")
+        )
+        assertTrue(
+            "自动模式下单价框必须收起，只留只读算式",
+            dialogs.contains("if (autoMode) {")
+        )
     }
 
     @Test
@@ -1733,7 +1769,33 @@ class GuardTest {
         assertTrue("这个标签要可点", home.contains(".clickable { onEditMealFloor() }"))
         assertTrue(
             "底线提示要写出乘的天数",
-            home.contains("\"保底 \${Money.formatYuan(snap.mealFloorDailyCents)}/天 × \${snap.floorDays} 天\"")
+            home.contains("\" × \${snap.floorDays} 天\"")
         )
+        assertTrue(
+            "自动模式要在提示里标出来，否则 57.57 会被当成用户填的",
+            home.contains("if (state.floorAuto) \"（自动）\"")
+        )
+    }
+
+    @Test
+    fun `保底窗口的天数档位必须换行，不许一行塞五个`() {
+        // 截图里最后一个 chip 被挤成一条竖线，因为 Row 超宽后把余下的宽度压没了
+        val dialogs = src("ui/Dialogs.kt")
+        val body = dialogs.substring(dialogs.indexOf("fun MealFloorDialog"))
+            .substringBefore("/** 通用二次确认")
+        assertTrue("档位要按 3 个一行分块", body.contains("all.chunked(3)"))
+        assertTrue("窗口不再用固定高度滚动，避免聚焦时把开头文字顶出可视区", !body.contains("heightIn(max = 460.dp"))
+    }
+
+    @Test
+    fun `首页三格指标必须平分宽度，天数不许折行`() {
+        val home = src("ui/Screens.kt")
+        assertTrue(
+            "已过天数不能带「天」字（窄列会折成 14/3 / 3 天）",
+            home.contains("\"\${snap.daysElapsed}/\${snap.totalDays}\"")
+        )
+        assertFalse("不许再写 14/33 天", home.contains("\${snap.daysElapsed}/\${snap.totalDays} 天"))
+        val components = src("ui/Components.kt")
+        assertTrue("指标值单行显示", components.contains("Text(value, style = MoneySmall, color = emphasize, maxLines = 1)"))
     }
 }
