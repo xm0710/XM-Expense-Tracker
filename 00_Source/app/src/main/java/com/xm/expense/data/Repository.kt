@@ -489,9 +489,13 @@ class Repository(context: Context) {
      *
      * @return true = 新增成功；false = 判定为重复（或被合并进已有记录）
      */
-    fun insertCaptureIfNew(c: Capture, dedupeWindowMs: Long = DEDUPE_WINDOW_MS): Boolean {
+    fun insertCaptureIfNew(input: Capture, dedupeWindowMs: Long = DEDUPE_WINDOW_MS): Boolean {
         val db = helper.writableDatabase
-        val order = c.orderNo.trim()
+        // v0.30：单号在比较与入库前统一成「去掉所有空白」。
+        // 详情页读出来的单号偶尔带空格（无障碍把一行字拆成两个节点），
+        // 同一个单号因此对不上唯一索引，是「同一笔又冒一条」的来源之一。
+        val c = input.copy(orderNo = input.orderNo.replace(WHITESPACE, ""))
+        val order = c.orderNo
 
         // ⓪ 页面指纹闸（v0.29.1，借自钱迹 billMark）——**最便宜也最早的一道**。
         //
@@ -514,7 +518,7 @@ class Repository(context: Context) {
 
         if (order.isNotEmpty()) {
             // ① 这一单已经在了（待核对里，或用户已经确认入账）→ 什么都不做
-            if (orderSeen(db, c.packageName, order)) return false
+            if (orderSeen(db, order)) return false
             // ② 通知占位还空着，就等这一笔来补 → 就地升级
             findPlaceholder(db, c)?.let { id ->
                 upgradeCapture(id, c)
@@ -532,37 +536,13 @@ class Repository(context: Context) {
             ).use { cur -> if (cur.moveToFirst()) return false }
         }
 
-        // ④ 跨来源近重复。查出来的 order_no 决定要不要吞：
-        //    两方都有单号且不同 → 是两笔同价消费，不能合并。
-        val near = db.rawQuery(
-            "SELECT id, title, order_no FROM captures WHERE amount_cents = ? AND kind = ? AND date = ? " +
-                "AND captured_at BETWEEN ? AND ? ORDER BY captured_at ASC LIMIT 1",
-            arrayOf(
-                c.amountCents.toString(),
-                c.kind.name,
-                c.date,
-                (c.capturedAt - NEAR_DUP_WINDOW_MS).toString(),
-                (c.capturedAt + NEAR_DUP_WINDOW_MS).toString()
-            )
-        ).use { cur ->
-            if (cur.moveToFirst()) {
-                Triple(cur.getString(0), cur.getString(1) ?: "", cur.getString(2) ?: "")
-            } else {
-                null
-            }
-        }
-        if (near != null) {
-            val (id, existingTitle, existingOrder) = near
-            val bothHaveOrder = order.isNotEmpty() && existingOrder.isNotBlank()
-            if (!bothHaveOrder) {
-                val existingFromScreen = existingTitle.startsWith(Capture.TITLE_SCREEN_PREFIX)
-                // 详情页永远比通知准：只有「屏幕 → 通知」这个方向允许就地升级
-                if (c.fromScreen && !existingFromScreen && existingOrder.isBlank()) {
-                    upgradeCapture(id, c)
-                }
-                return false
-            }
-        }
+        // ④ 同日同金额同方向：找一条能和这一笔合成同一单的旧记录。
+        //    v0.30 重写，因为它就是「反复识别」的主要出口：
+        //     · 窗口 90 秒 → 30 分钟：用户付完先忙别的、几分钟后才点开账单详情；
+        //     · 「已核对 / 已忽略」的旧记录**不设时间上限**：用户对那一笔的结论已经下了，
+        //       再读一遍同一页不该又变成一条新待办（这正是「核对完还重复」）；
+        //     · 秒级时刻不同的两张详情页 = 两笔真消费，明确放行。
+        if (mergeNearby(db, c)) return false
 
         return try {
             db.insertOrThrow("captures", null, captureValues(c.copy(id = newId("cap"))))
@@ -578,6 +558,101 @@ class Repository(context: Context) {
             false
         }
     }
+
+    /**
+     * 「同一单的又一次读数」判定（v0.30）。
+     *
+     * 这是整套判重里最后、也最宽的一道。放到这里而不是塞进 [insertCaptureIfNew]，
+     * 是因为它要做的事比「查一条然后 return」复杂一点：候选可能有几条，
+     * 每条都要判断「这是同一笔的重复」还是「当天另一笔同价消费」。
+     *
+     * 判定顺序（任何一条命中就合并，不新增）：
+     *  1. **两张详情页、秒级时刻不同** → 明确是两笔（详情页的指纹带 `HH:mm:ss`），放行；
+     *  2. 两边都有单号且不同 → 两笔，放行；
+     *  3. 新有单号、旧没有 → 旧行就地补全（旧行可能是通知占位，也可能是用户已核对的那一笔）；
+     *  4. 新没单号 / 单号相同 → 同一笔的又一次读数，吞掉。
+     *
+     * 查询里 `status IN ('ACCEPTED','IGNORED')` 那一支**不带时间条件**：
+     * 用户已经核对过的单，不管过多久再读同一页，都不该重新变成待办。
+     * 这正是 v0.29 最刺眼的那条重复。
+     *
+     * 代价（刻意接受的）：当天同价两笔，如果第一笔是从通知确认的（没有单号），
+     * 第二笔也没读到单号，会被并进第一笔。**重复要靠用户手动删、漏记只要手动补一笔**，
+     * 两害相权，选后者。
+     *
+     * @return true = 已合并进旧行（调用方不要再插入）
+     */
+    private fun mergeNearby(db: android.database.sqlite.SQLiteDatabase, c: Capture): Boolean {
+        val order = c.orderNo
+        val rows = db.rawQuery(
+            "SELECT id, title, order_no, status, page_mark, captured_at FROM captures " +
+                "WHERE date = ? AND amount_cents = ? AND kind = ? " +
+                "AND (captured_at BETWEEN ? AND ? OR status IN ('ACCEPTED', 'IGNORED')) " +
+                "ORDER BY CASE WHEN status IN ('ACCEPTED','IGNORED') THEN 0 ELSE 1 END, " +
+                "ABS(captured_at - ?) ASC LIMIT 10",
+            arrayOf(
+                c.date,
+                c.amountCents.toString(),
+                c.kind.name,
+                (c.capturedAt - NEAR_DUP_WINDOW_MS).toString(),
+                (c.capturedAt + NEAR_DUP_WINDOW_MS).toString(),
+                c.capturedAt.toString()
+            )
+        ).use { cur ->
+            buildList {
+                while (cur.moveToNext()) {
+                    add(
+                        NearRow(
+                            id = cur.getString(0),
+                            title = cur.getString(1) ?: "",
+                            orderNo = cur.getString(2) ?: "",
+                            status = cur.getString(3) ?: "",
+                            pageMark = cur.getString(4) ?: "",
+                            capturedAt = cur.getLong(5)
+                        )
+                    )
+                }
+            }
+        }
+
+        for (row in rows) {
+            // 1) 两张**秒级时刻不同**的详情页：连刷两次同价，指纹的 HH:mm:ss 会不同。
+            if (c.pageMark.isNotEmpty() && row.pageMark.isNotEmpty() &&
+                PageMark.isTimed(c.pageMark) && PageMark.isTimed(row.pageMark) &&
+                c.pageMark != row.pageMark
+            ) {
+                continue
+            }
+            // 2) 两边都有单号且不同：硬凭据说这是两笔。
+            if (order.isNotEmpty() && row.orderNo.isNotBlank() && order != row.orderNo) continue
+
+            // 3) 新读到单号、旧行没有：就地补全，不新增一行。
+            //    旧行可能是通知占位，也可能是**用户已经从通知确认入账的那一笔**——
+            //    后者正是「核对完再点开账单详情又冒一条」的来源，这里一起收拾掉。
+            if (order.isNotEmpty() && row.orderNo.isBlank()) {
+                upgradeCapture(row.id, c)
+                return true
+            }
+            // 4) 其余：没单号（只可能是同一页的又一次读数），或单号相同。
+            //    旧行是通知、新行来自详情页时，顺手把更准的商户与时刻补进去。
+            if (order.isEmpty() && c.fromScreen && row.orderNo.isBlank() &&
+                !row.title.startsWith(Capture.TITLE_SCREEN_PREFIX)
+            ) {
+                upgradeCapture(row.id, c)
+            }
+            return true
+        }
+        return false
+    }
+
+    private data class NearRow(
+        val id: String,
+        val title: String,
+        val orderNo: String,
+        val status: String,
+        val pageMark: String,
+        val capturedAt: Long
+    )
 
     /**
      * 同一页刚才是不是读过了（v0.29.1）：按页面指纹 + 窗口期查，返回 (行 id, 那行的单号)。
@@ -603,11 +678,17 @@ class Repository(context: Context) {
         if (cur.moveToFirst()) cur.getString(0) to (cur.getString(1) ?: "") else null
     }
 
-    /** 这一单是不是已经存在：待核对表与已入账账单表都要查。 */
-    private fun orderSeen(db: android.database.sqlite.SQLiteDatabase, pkg: String, orderNo: String): Boolean {
+    /**
+     * 这一单是不是已经存在：待核对表与已入账账单表都要查。
+     *
+     * v0.30：captures 这边**不再按包名过滤**——唯一索引同时收紧成 `order_no` 全局唯一。
+     * 同一笔在两个来源里可能落到不同包名上（通知来自微信、详情页来自银行 App），
+     * 按「包名 + 单号」查会漏掉，于是同一单又进一条。
+     */
+    private fun orderSeen(db: android.database.sqlite.SQLiteDatabase, orderNo: String): Boolean {
         db.rawQuery(
-            "SELECT id FROM captures WHERE package_name = ? AND order_no = ? LIMIT 1",
-            arrayOf(pkg, orderNo)
+            "SELECT id FROM captures WHERE order_no = ? LIMIT 1",
+            arrayOf(orderNo)
         ).use { if (it.moveToFirst()) return true }
         db.rawQuery(
             "SELECT id FROM bills WHERE source_order_no = ? LIMIT 1",
@@ -1256,23 +1337,27 @@ class Repository(context: Context) {
         const val DEDUPE_WINDOW_MS = 3 * 60 * 1000L
 
         /**
-         * 跨来源近重复窗口（v0.28，v0.29.0 从 2 分钟收到 90 秒）。
+         * 「同一单的又一次读数」窗口（v0.30：90 秒 → 30 分钟）。
          *
-         * 通知与无障碍会在前后几秒各读同一笔，两条路径给出的商户名经常不同，指纹对不上。
-         * 同金额 + 同方向 + 同一天且落在这个窗口里，按同一笔处理。
+         * v0.29 收到 90 秒是为了不把「两杯同价奶茶」并成一笔，代价是**同一笔的重复
+         * 只要隔过一分半就变成第二条待核对**——用户付完先锁屏、几分钟后再点开账单详情，
+         * 那正是重复最多的一条路。真正的两笔由「秒级时刻不同的详情页」与「不同单号」
+         * 放行（见 [mergeNearby]），所以窗口可以放宽到半小时。
          *
-         * 为什么收到 90 秒：2 分钟的窗口会把「两杯同价奶茶先后买」错并成一笔；
-         * 而真正同一笔的两条路径间隔通常只有几秒。两方都有单号时这条根本不生效。
+         * 已核对 / 已忽略的旧记录不受这个窗口限制（SQL 里是另一支条件）。
          */
-        const val NEAR_DUP_WINDOW_MS = 90 * 1000L
+        const val NEAR_DUP_WINDOW_MS = 30 * 60 * 1000L
 
         /**
-         * 通知占位等详情页补全的窗口（v0.29.0）。
+         * 通知占位等详情页补全的窗口（v0.29.0；v0.30 与近重复窗口对齐到 30 分钟）。
          *
-         * 太短会把「付完先忙别的、五分钟后再看账单」的升级弄丢；
-         * 太长又容易把十分钟后另一笔同价消费配到旧占位上。
+         * 太短会把「付完先忙别的、过一会儿再看账单」的升级弄丢，
+         * 于是同一笔先留下一条占位、又插一条带单号的——两条都在待核对里。
          */
-        const val PLACEHOLDER_WINDOW_MS = 10 * 60 * 1000L
+        const val PLACEHOLDER_WINDOW_MS = 30 * 60 * 1000L
+
+        /** 单号比较前的归一化：无障碍读到的一行字偶尔被拆成两段，中间会带空格。 */
+        private val WHITESPACE = Regex("""\s+""")
 
         /** 指纹里带这个标记 = 用的单号做幂等键（不受时间窗限制）。 */
         const val ORDER_KEY = "|order|"

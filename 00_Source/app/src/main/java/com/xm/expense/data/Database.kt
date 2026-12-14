@@ -36,8 +36,14 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     （v0.9 发版时漏了公告，这次一起补上）
          *  11 无结构变更。多池预算废弃，改为「单一余额 + 吃饭安全底线」：
          *     重写内置帮助文档（老文档教的拆池用法已不存在）
+         *  26 captures 补单号/支付时刻/商户全称/占位四列（v0.29.0 识别链路重做）
+         *  27 captures.page_mark（v0.29.1 页面指纹闸）
+         *  28~31 纯公告（v0.29.2 读屏链路、v0.29.3 退款口径、v0.29.4 吃饭天数、
+         *     v0.29.5 手填保底生效），无结构变更
+         *  32 去重收紧（v0.30）：单号唯一索引从「包名 + 单号」改成「单号」全局唯一，
+         *     并把历史遗留的同页/同价重复待核对合并成一条
          */
-        const val DB_VERSION = 31
+        const val DB_VERSION = 32
     }
 
     /**
@@ -184,9 +190,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
             "CREATE INDEX IF NOT EXISTS captures_mark_idx ON captures(page_mark, captured_at)"
         )
         // v0.29.0：全新安装也要有这道硬闸，不能只在升级路径里建。
+        // v0.30：唯一键从「包名 + 单号」收紧成「单号」——同一笔从两个来源进来时
+        // 包名可能不同（通知来自微信、详情页来自银行 App），按包名分组会各放一条。
         db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx " +
-                "ON captures(package_name, order_no) WHERE order_no <> ''"
+                "ON captures(order_no) WHERE order_no <> ''"
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS captures_order_idx ON captures(order_no)")
     }
@@ -223,6 +231,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 29) addV29(db)
         if (oldVersion < 30) addV30(db)
         if (oldVersion < 31) addV31(db)
+        if (oldVersion < 32) addV32(db)
     }
 
     /**
@@ -392,6 +401,119 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
     /** v31：纯公告版本，无结构变更（只修「手填单价不生效」与两处排版）。 */
     private fun addV31(db: SQLiteDatabase) {
         seedDocuments(db)
+    }
+
+    /**
+     * v32：把「同一订单反复识别」的存量重复清掉（v0.30）。
+     *
+     * 先收紧唯一索引，再合并历史行。**不删表、不动账单**，只处理 captures 里
+     * 明显是同一单的重复条目——这些行本来是待用户核对的，重复只会让他核对两遍。
+     *
+     * 合并规则见 [mergeDuplicateCaptures]：时间链式（相邻间隔 ≤ 30 分钟）成簇，
+     * 两方都带**不同**单号的断开（那是两笔真消费）。
+     */
+    private fun addV32(db: SQLiteDatabase) {
+        // 唯一键从 (package_name, order_no) 收紧到 order_no：同一笔可能从不同包名进来。
+        runCatching { db.execSQL("DROP INDEX IF EXISTS captures_order_uidx") }
+        db.execSQL(
+            "DELETE FROM captures WHERE order_no <> '' AND rowid NOT IN " +
+                "(SELECT MIN(rowid) FROM captures WHERE order_no <> '' GROUP BY order_no)"
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx " +
+                "ON captures(order_no) WHERE order_no <> ''"
+        )
+        mergeDuplicateCaptures(db)
+        seedDocuments(db)
+    }
+
+    /**
+     * 合并 captures 里的历史重复行（v0.30，一次性）。
+     *
+     * 为什么按「时间链」而不是按「一根 SQL 分组」：同一笔支付会在 20 分钟内被读好几次
+     * （通知占位 → 结果页 → 详情页），每次 captured_at 不同；按整段分组会把
+     * 同一天上午与下午各一笔同价消费也并进来。相邻间隔 30 分钟的链式分组正好卡住
+     * 「同一次支付行为」的范围。
+     *
+     * 保留谁：已核对 > 已忽略 > 待核对，同级取最早；保留行缺单号时从簇内补上。
+     */
+    private fun mergeDuplicateCaptures(db: SQLiteDatabase) {
+        data class Row(
+            val id: String,
+            val pkg: String,
+            val amount: Long,
+            val kind: String,
+            val date: String,
+            val order: String,
+            val status: String,
+            val at: Long
+        )
+
+        val rows = mutableListOf<Row>()
+        db.rawQuery(
+            "SELECT id, package_name, amount_cents, kind, date, order_no, status, captured_at " +
+                "FROM captures ORDER BY package_name, amount_cents, kind, date, captured_at ASC",
+            null
+        ).use { cur ->
+            while (cur.moveToNext()) {
+                rows += Row(
+                    id = cur.getString(0),
+                    pkg = cur.getString(1) ?: "",
+                    amount = cur.getLong(2),
+                    kind = cur.getString(3) ?: "",
+                    date = cur.getString(4) ?: "",
+                    order = cur.getString(5) ?: "",
+                    status = cur.getString(6) ?: "PENDING",
+                    at = cur.getLong(7)
+                )
+            }
+        }
+
+        fun rank(status: String): Int = when (status) {
+            "ACCEPTED" -> 0
+            "IGNORED" -> 1
+            else -> 2
+        }
+
+        rows.groupBy { "${it.pkg}|${it.amount}|${it.kind}|${it.date}" }.forEach { (_, group) ->
+            var cluster = mutableListOf<Row>()
+
+            fun flush() {
+                if (cluster.isEmpty()) return
+                if (cluster.size > 1) {
+                    val keep = cluster.sortedWith(compareBy({ rank(it.status) }, { it.at })).first()
+                    val order = cluster.firstOrNull { it.order.isNotBlank() }?.order.orEmpty()
+                    // 先删多余行、再补单号：顺序反了的话 UPDATE 会撞上「还挂着同一个单号」
+                    // 的那一行（唯一索引），补全被 runCatching 静默吞掉，单号就丢了。
+                    cluster.filter { it.id != keep.id }.forEach {
+                        runCatching { db.execSQL("DELETE FROM captures WHERE id = ?", arrayOf(it.id)) }
+                    }
+                    if (order.isNotEmpty() && keep.order.isBlank()) {
+                        runCatching {
+                            db.execSQL(
+                                "UPDATE captures SET order_no = ? WHERE id = ?",
+                                arrayOf(order, keep.id)
+                            )
+                        }
+                    }
+                }
+                cluster = mutableListOf()
+            }
+
+            for (row in group) {
+                if (cluster.isEmpty()) {
+                    cluster += row
+                    continue
+                }
+                val prev = cluster.last()
+                val within30Min = row.at - prev.at <= 30 * 60 * 1000L
+                // 两个不同单号 = 两笔真消费，断开成新簇，谁也不合并谁。
+                val bothOrders = prev.order.isNotBlank() && row.order.isNotBlank()
+                val conflict = bothOrders && prev.order != row.order
+                if (within30Min && !conflict) cluster += row else { flush(); cluster += row }
+            }
+            flush()
+        }
     }
 
     /**
@@ -886,6 +1008,43 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.30', -31, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.30.0-announce",
+                "v0.30.0 更新公告",
+                """
+                # v0.30.0 更新公告
+                > 更新日期：2026-12-14
+
+                这一版只做一件事：**同一笔消费不再反复出现在「待核对」**，已经核对过的也不会再冒出来。
+
+                ## 以前为什么会重复
+                一笔支付会被读到好几次：通知、结果页、账单详情各一次；同一页停留、切回来还会再读。
+                旧版只用「90 秒内同金额」猜它们是不是同一笔，所以付完过几分钟再看账单、
+                或者核对入账之后再点开详情页，就会多出第二条。
+
+                ## 现在的判据
+                1. 交易单号相同 → 一笔（单号全局唯一，微信通知与银行页面两条路也认）；
+                2. 同一天、同金额、同方向，半小时内 → 同一笔的重复读数；
+                3. 已经核对 / 已经忽略的那一笔，**不再看时间**，过多久再读都不会重新进待办；
+                4. 两张详情页的支付时刻不同、或单号不同 → 是两笔真消费，都留下。
+
+                ## 升级时会顺手清理
+                第一次打开新版本，会把「待核对」里已有的重复并成一条；
+                已核对的那条保留，后来才读到的单号也会补进去。流水与余额不动。
+
+                ## 一个取舍
+                同一天、同价、半小时内、并且都没读到单号的两次支付，会被并成一笔。
+                重复要你手动删、漏记只要补一笔，这一版选后者；第二笔只要打开过账单详情，就会单独留下。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

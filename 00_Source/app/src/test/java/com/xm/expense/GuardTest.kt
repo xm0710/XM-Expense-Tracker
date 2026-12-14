@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 31", db.contains("const val DB_VERSION = 31"))
+        assertTrue("版本号必须是 32", db.contains("const val DB_VERSION = 32"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -596,6 +596,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 31 分支，老用户升上来收不到 v0.29.5 的「手填单价已生效」公告",
             db.contains("if (oldVersion < 31) addV31(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 32 分支，老用户升上来单号索引没收紧、存量重复也不会合并",
+            db.contains("if (oldVersion < 32) addV32(db)")
         )
     }
 
@@ -1429,16 +1433,16 @@ class GuardTest {
         val repo = src("data/Repository.kt")
         assertTrue("必须有升级入口", repo.contains("private fun upgradeCapture(id: String, c: Capture)"))
         assertTrue(
-            "近重复命中时，读屏那条要升级、通知那条要认输",
-            repo.contains("if (c.fromScreen && !existingFromScreen && existingOrder.isBlank())")
+            "近重复命中时，读屏那条要把更准的信息补进旧行",
+            repo.contains("if (order.isEmpty() && c.fromScreen && row.orderNo.isBlank() &&")
         )
         assertTrue(
             "升级要写回商户全称与单号",
             repo.contains("put(\"merchant\", c.merchant)") && repo.contains("put(\"order_no\", c.orderNo)")
         )
         assertTrue(
-            "查近重复时必须把标题和单号一起查出来，否则不知道对方是通知还是读屏、有没有硬键",
-            repo.contains("SELECT id, title, order_no FROM captures")
+            "查询要带出标题/单号/状态/指纹，否则分不清通知还是读屏、有没有硬键、是否已经核对过",
+            repo.contains("SELECT id, title, order_no, status, page_mark, captured_at FROM captures")
         )
     }
 
@@ -1507,12 +1511,22 @@ class GuardTest {
     @Test
     fun `单号必须是数据库层唯一，不能只靠应用层 if`() {
         // 「查一下没有再插」在通知线程与无障碍线程并行时会双写。
-        // 真正的保险是 (package_name, order_no) 的局部唯一索引。
+        // v0.30 起唯一键从「包名 + 单号」收紧成「单号」：同一笔在通知与详情页里
+        // 可能落到不同包名上（微信 / 银行），按包名分组会各放一条进来。
         val db = src("data/Database.kt")
         val 建索引 = Regex("CREATE UNIQUE INDEX IF NOT EXISTS captures_order_uidx").findAll(db).count()
         assertEquals(
-            "全新安装（createCaptures）与升级（addV26）各要建一次，少一处就有一条路径没有硬闸",
-            2, 建索引
+            "建库一次、v26 一次、v32 收紧一次；少一处就有一条安装/升级路径没有硬闸",
+            3, 建索引
+        )
+        assertTrue(
+            "全新安装的索引必须是全局单号唯一",
+            db.contains("ON captures(order_no) WHERE order_no <> ''")
+        )
+        assertEquals(
+            "「包名 + 单号」的旧索引只允许留在 addV26 那段历史迁移里，随后必须被 v32 换掉",
+            1,
+            Regex("ON captures\\(package_name, order_no\\)").findAll(db).count()
         )
         assertTrue(
             "仓库必须真的处理唯一索引冲突，而不是让它崩",
@@ -1524,10 +1538,45 @@ class GuardTest {
     fun `一笔只能有一行，占位与详情页必须合并`() {
         val repo = src("data/Repository.kt")
         assertTrue("必须有占位查找", repo.contains("private fun findPlaceholder("))
-        assertTrue("占位只在 10 分钟内有效", repo.contains("PLACEHOLDER_WINDOW_MS = 10 * 60 * 1000L"))
+        assertTrue(
+            "占位窗口要够用户「付完先忙别的、过一会儿再看账单」",
+            repo.contains("PLACEHOLDER_WINDOW_MS = 30 * 60 * 1000L")
+        )
         assertTrue("占位命中后要就地升级，不许再插一行", repo.contains("findPlaceholder(db, c)?.let { id ->"))
-        assertTrue("两方都有单号时不许合并", repo.contains("val bothHaveOrder"))
+        assertTrue("必须有统一的同日同价合并判定", repo.contains("private fun mergeNearby("))
         assertTrue("已入账的账单也要参与去重", repo.contains("FROM bills WHERE source_order_no"))
+    }
+
+    @Test
+    fun `已核对与已忽略的记录必须参与无单号判重`() {
+        // 用户核对完再点开账单详情，是「核对完还重复」的主要场景。
+        // 判重查询里必须有一支不看时间、只看「用户已经对这笔下过结论」的行。
+        val repo = src("data/Repository.kt")
+        assertTrue(
+            "要查已核对/已忽略的旧行",
+            repo.contains("status IN ('ACCEPTED', 'IGNORED')")
+        )
+        assertTrue(
+            "无单号的重复读数至少要覆盖半小时；90 秒只够两条路径前后脚",
+            repo.contains("NEAR_DUP_WINDOW_MS = 30 * 60 * 1000L")
+        )
+        assertTrue(
+            "秒级时刻不同的两张详情页要放行（那是真两笔）",
+            repo.contains("PageMark.isTimed(c.pageMark) && PageMark.isTimed(row.pageMark)")
+        )
+    }
+
+    @Test
+    fun `升级必须清理存量重复待核对`() {
+        // 只修判重逻辑，用户现有的那一堆重复还在列表里，他会以为没修。
+        val db = src("data/Database.kt")
+        assertTrue("v32 必须真的跑合并", db.contains("mergeDuplicateCaptures(db)"))
+        assertTrue("合并要按时间链成簇，不能把上午下午两笔并一起", db.contains("row.at - prev.at <= 30 * 60 * 1000L"))
+        assertTrue(
+            "两个不同单号必须断开，那是两笔真消费",
+            db.contains("val conflict = bothOrders && prev.order != row.order")
+        )
+        assertTrue("保留顺序：已核对 > 已忽略 > 待核对", db.contains("\"ACCEPTED\" -> 0"))
     }
 
     @Test
@@ -1601,8 +1650,8 @@ class GuardTest {
         // 而不是在「这笔钱是不是重复」那一层。顺序错了就退化成一个更弱的近重复。
         val repo = src("data/Repository.kt")
         val 指纹闸 = repo.indexOf("findSamePageMark(db, c.pageMark")
-        val 单号闸 = repo.indexOf("if (orderSeen(db, c.packageName, order)) return false")
-        val 近重复 = repo.indexOf("val near = db.rawQuery(")
+        val 单号闸 = repo.indexOf("if (orderSeen(db, order)) return false")
+        val 近重复 = repo.indexOf("if (mergeNearby(db, c)) return false")
         assertTrue("指纹闸必须存在", 指纹闸 > 0)
         assertTrue("指纹闸必须在单号闸之前", 指纹闸 < 单号闸)
         assertTrue("指纹闸必须在近重复之前", 指纹闸 < 近重复)

@@ -297,17 +297,35 @@ class CaptureOrderTest {
     }
 
     @Test
-    fun `超过指纹窗口后同一页也不再算同一笔`() {
+    fun `指纹窗口过期后，同日同价半小时内仍只算一笔`() {
         val repo = Repo.get(ctx)
         val t0 = 1_766_000_000_000L
         assertTrue(repo.insertCaptureIfNew(screen(1_200L, t0, date = "2026-12-09", time = "19:25:44")))
-        // 125 秒后：指纹窗口（120 秒）与近重复窗口（90 秒）都过期，这才允许第二笔。
-        assertTrue(
-            "两道窗口都过期就不该再吞",
+        // 125 秒后：120 秒的指纹窗口过期了，但 v0.30 把「同日同金额同方向」的窗口放到 30 分钟。
+        // 用户付完先锁屏、过一会儿再切回来，看到的还是同一页——这一段恰恰是重复最多的地方。
+        assertFalse(
+            "同一笔在半小时内只算一条",
             repo.insertCaptureIfNew(
                 screen(1_200L, t0 + 125_000L, date = "2026-12-09", time = "19:25:44", merchant = "古茗二店")
             )
         )
+        assertEquals(1, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    @Test
+    fun `两笔同价但秒级时刻不同，半小时内也各留一条`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(repo.insertCaptureIfNew(screen(1_200L, t0, date = "2026-12-09", time = "19:25:44")))
+        // 第二笔真的同价：详情页的支付时刻是 19:41:02，跟上一笔的指纹不同。
+        // 这是「两笔真消费」最可靠的凭据，不能被半小时窗口吞掉。
+        assertTrue(
+            "秒级时刻不同的两张详情页 = 两笔",
+            repo.insertCaptureIfNew(
+                screen(1_200L, t0 + 15 * 60_000L, date = "2026-12-09", time = "19:41:02")
+            )
+        )
+        assertEquals(2, repo.captures(CaptureStatus.PENDING).size)
     }
 
     @Test
@@ -326,14 +344,99 @@ class CaptureOrderTest {
                     fingerprint = "com.tencent.mm|50|EXPENSE|另一家店")
             )
         )
-        // 95 秒：两层窗口都过期，两笔同价才允许并存
+        // 31 分钟：指纹闸与半小时近重复窗口都过期，这才允许第二笔
         assertTrue(
             "两层窗口都过期才是两笔",
             repo.insertCaptureIfNew(
-                结果页.copy(capturedAt = t0 + 95_000L, merchant = "另一家店",
+                结果页.copy(capturedAt = t0 + 31 * 60_000L, merchant = "另一家店",
                     fingerprint = "com.tencent.mm|50|EXPENSE|另一家店")
             )
         )
+    }
+
+    @Test
+    fun `已核对之后再看同一页，不再变成新的待核对`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(
+            repo.insertCaptureIfNew(screen(880L, t0, date = "2026-12-09", time = "12:00:01"))
+        )
+        val id = repo.captures(CaptureStatus.PENDING).first().id
+        repo.updateCaptureStatus(id, CaptureStatus.ACCEPTED)
+
+        // 两小时后（远超半小时窗口），用户回到支付 App 又点开同一笔账单。
+        // 结果页读不到时刻、也没有单号——v0.29 会把它当成一条新待核对，
+        // 于是「已经核对过的单」又冒出来一条，这就是用户说的「核对完还重复」。
+        assertFalse(
+            "已核对过的同一笔不许重新变成待办",
+            repo.insertCaptureIfNew(screen(880L, t0 + 2 * 60 * 60_000L, date = "2026-12-09"))
+        )
+        assertEquals(0, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    @Test
+    fun `已忽略之后再看同一页，也不再冒出待核对`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(repo.insertCaptureIfNew(screen(260L, t0, date = "2026-12-09", time = "08:15:20")))
+        val id = repo.captures(CaptureStatus.PENDING).first().id
+        repo.updateCaptureStatus(id, CaptureStatus.IGNORED)
+
+        assertFalse(
+            "忽略就是用户下的结论，同一笔不该再问一遍",
+            repo.insertCaptureIfNew(screen(260L, t0 + 3 * 60 * 60_000L, date = "2026-12-09"))
+        )
+        assertEquals(0, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    @Test
+    fun `已核对的占位后来读到单号，补进那一行而不是新开待办`() {
+        // 通知占位 → 用户直接确认入账（这时还没有单号）→ 过一阵点开账单详情读到单号。
+        // v0.29 会认为「这一单没见过」，于是塞一条新的待核对进去；
+        // 用户看到的就是「核对完的那笔又冒出来了」。
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(repo.insertCaptureIfNew(placeholder(2_400L, t0, merchant = "星巴克")))
+        val id = repo.captures(CaptureStatus.PENDING).first().id
+        repo.updateCaptureStatus(id, CaptureStatus.ACCEPTED)
+
+        assertFalse(
+            "同一笔的详情页只配补进已核对那行",
+            repo.insertCaptureIfNew(
+                screen(2_400L, t0 + 3 * 60 * 60_000L, date = "2026-12-10", time = "12:40:18",
+                    orderNo = "4500000000000000000071", merchant = "星巴克")
+            )
+        )
+        assertEquals("待核对里不能再多一条", 0, repo.captures(CaptureStatus.PENDING).size)
+        assertEquals(
+            "单号要补进已核对那条，下次才认得出来",
+            "4500000000000000000071",
+            repo.captures(CaptureStatus.ACCEPTED).first().orderNo
+        )
+    }
+
+    @Test
+    fun `已核对之后带另一个单号来，说明当天真的又花了一笔`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(
+            repo.insertCaptureIfNew(
+                screen(1_500L, t0, date = "2026-12-09", time = "12:00:01", orderNo = "4500000000000000000051")
+            )
+        )
+        repo.updateCaptureStatus(
+            repo.captures(CaptureStatus.PENDING).first().id,
+            CaptureStatus.ACCEPTED
+        )
+
+        assertTrue(
+            "不同单号是硬凭据，不能被已核对记录吞掉",
+            repo.insertCaptureIfNew(
+                screen(1_500L, t0 + 4 * 60 * 60_000L, date = "2026-12-09", time = "16:20:33",
+                    orderNo = "4500000000000000000052")
+            )
+        )
+        assertEquals(1, repo.captures(CaptureStatus.PENDING).size)
     }
 
     @Test

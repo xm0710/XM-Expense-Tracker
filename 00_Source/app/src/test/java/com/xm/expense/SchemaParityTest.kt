@@ -238,6 +238,64 @@ class SchemaParityTest {
         return (h.get(repo) as DbHelper).writableDatabase
     }
 
+    /**
+     * v32 的存量清理：升级时把「同一笔支付被读了好几遍」的重复待核对合并成一条。
+     *
+     * 这里刻意混入三种容易搞混的行：
+     *  1. 同一笔的三条读数（通知占位两条 + 详情页一条，20 秒内）→ 必须并成一条；
+     *  2. 同一天、同金额、但**单号不同且隔了 3 小时**的两笔真消费 → 一条都不许并；
+     *  3. 一笔已核对 + 一条后来重复冒出来的待核对 → 保留已核对那条。
+     */
+    @Test
+    fun `从 v31 升级会把同一笔的重复待核对合并成一条`() {
+        resetDb()
+        createLegacyDb(31)
+
+        val t0 = 1_766_000_000_000L
+        val file = ctx.getDatabasePath(DbHelper.DB_NAME)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            fun cap(
+                id: String, amount: Long, at: Long, order: String,
+                status: String = "PENDING", placeholder: Int = 0, title: String = "微信支付"
+            ) = db.execSQL(
+                "INSERT INTO captures (id,fingerprint,source,package_name,amount_cents,merchant," +
+                    "date,captured_at,kind,title,status,order_no,paid_at,paid_at_source," +
+                    "merchant_full,placeholder,page_mark) " +
+                    "VALUES ('$id','fp-$id','微信支付','com.tencent.mm',$amount,'古茗','2026-12-09'," +
+                    "$at,'EXPENSE','$title','$status','$order',0,'','', $placeholder,'')"
+            )
+
+            // 1) 同一笔读了三遍
+            cap("a1", 1_200L, t0, "", placeholder = 1)
+            cap("a2", 1_200L, t0 + 20_000L, "", placeholder = 1)
+            cap("a3", 1_200L, t0 + 40_000L, "4500000000000000000091", title = "无障碍捕获 · 账单详情")
+
+            // 2) 三小时后真的又花了一笔同价，单号不同
+            cap("b1", 1_200L, t0 + 3 * 60 * 60_000L, "4500000000000000000092", title = "无障碍捕获 · 账单详情")
+
+            // 3) 已核对的一笔 + 后来重复冒出来的待核对
+            cap("c1", 800L, t0, "", status = "ACCEPTED", placeholder = 1)
+            cap("c2", 800L, t0 + 30_000L, "", placeholder = 1)
+        }
+
+        val db = helperDb()
+        assertEquals("升级后版本号应为 $DbHelper.DB_VERSION", DbHelper.DB_VERSION, db.version)
+
+        fun count(sql: String): Int =
+            db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else -1 }
+
+        assertEquals("同一笔的三条读数只能剩一条", 1, count("SELECT COUNT(*) FROM captures WHERE amount_cents = 1200 AND captured_at < ${t0 + 60 * 60_000L}"))
+        assertEquals("三小时后那笔真消费必须留着", 1, count("SELECT COUNT(*) FROM captures WHERE order_no = '4500000000000000000092'"))
+        assertEquals("已核对的那笔不许被降级成待核对", 1, count("SELECT COUNT(*) FROM captures WHERE amount_cents = 800"))
+        assertEquals("保留的必须是已核对那条", 1, count("SELECT COUNT(*) FROM captures WHERE amount_cents = 800 AND status = 'ACCEPTED'"))
+
+        // 合并时能拿到的单号要补进保留行，否则下一次读同一页又认不出来
+        db.rawQuery("SELECT order_no FROM captures WHERE amount_cents = 1200 AND captured_at < ${t0 + 60 * 60_000L}", null).use {
+            assertTrue(it.moveToFirst())
+            assertEquals("4500000000000000000091", it.getString(0))
+        }
+    }
+
     /** 以当前 DbHelper 打开库（必要时触发 onUpgrade）后读结构。 */
     private fun currentSchema(): Map<String, Set<String>> {
         val db = helperDb()
