@@ -3,7 +3,9 @@ package com.xm.expense.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.xm.expense.domain.Dates
 import com.xm.expense.domain.DefaultCategories
+import com.xm.expense.domain.PageMark
 
 /**
  * 本地 SQLite：纯离线账本的唯一数据源。
@@ -42,8 +44,10 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     v0.29.5 手填保底生效），无结构变更
          *  32 去重收紧（v0.30）：单号唯一索引从「包名 + 单号」改成「单号」全局唯一，
          *     并把历史遗留的同页/同价重复待核对合并成一条
+         *  33 吃饭天数改倒数（v0.31）：periods 加 `floor_days_set_on`（手动天数的设定日）；
+         *     顺手把「同一页隔天再读又冒出来」的存量重复待核对按内容键并掉
          */
-        const val DB_VERSION = 32
+        const val DB_VERSION = 33
     }
 
     /**
@@ -72,6 +76,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 pleasure_cents integer DEFAULT 0 NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
                 floor_days_override integer DEFAULT 0 NOT NULL,
+                floor_days_set_on text DEFAULT '' NOT NULL,
                 meal_target_daily_cents integer DEFAULT 0 NOT NULL,
                 warn_flex_ratio integer DEFAULT 70 NOT NULL,
                 orange_streak_days integer DEFAULT 2 NOT NULL,
@@ -232,6 +237,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 30) addV30(db)
         if (oldVersion < 31) addV31(db)
         if (oldVersion < 32) addV32(db)
+        if (oldVersion < 33) addV33(db)
     }
 
     /**
@@ -425,6 +431,109 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         )
         mergeDuplicateCaptures(db)
         seedDocuments(db)
+    }
+
+    /**
+     * v33（v0.31）：
+     *
+     *  ① 账期加 `floor_days_set_on`：手动「还要吃几天」的设定日，
+     *     天数从那天起每天减 1（`FloorBudget.snapshot` 读它）。
+     *     老账期手填过天数的（override > 0）要按**当时设定那天**回填，
+     *     不然升级当天会看见天数又满血了。
+     *  ② 「同一页隔天再读一次又冒出来」的存量重复待核对按内容键并回一条。
+     */
+    private fun addV33(db: SQLiteDatabase) {
+        if (!hasColumn(db, "periods", "floor_days_set_on")) {
+            db.execSQL("ALTER TABLE periods ADD COLUMN floor_days_set_on text DEFAULT '' NOT NULL")
+        }
+        backfillFloorDaysSetOn(db)
+        mergeSameReadingCaptures(db)
+        seedDocuments(db)
+    }
+
+    /**
+     * 给老账期回填「手填天数」的设定日（v0.31，一次性）。
+     *
+     * 来源按可靠度排：账期配置留痕里最近一次「本期吃饭天数」改成非 0 的时间 →
+     * 账期自己的 updated_at → 今天。一个都读不到就写今天，至少别让列空着。
+     */
+    private fun backfillFloorDaysSetOn(db: SQLiteDatabase) {
+        val pending = mutableListOf<Pair<String, String>>()
+
+        db.rawQuery(
+            "SELECT id, updated_at FROM periods " +
+                "WHERE floor_days_override > 0 AND IFNULL(floor_days_set_on, '') = ''",
+            null
+        ).use { cur ->
+            while (cur.moveToNext()) {
+                val id = cur.getString(0) ?: continue
+                val updatedAt = cur.getLong(1)
+                val fromLog = runCatching {
+                    db.rawQuery(
+                        "SELECT changed_at FROM period_config_log " +
+                            "WHERE period_id = ? AND field = '本期吃饭天数' " +
+                            "AND new_value NOT LIKE '0%' ORDER BY changed_at DESC LIMIT 1",
+                        arrayOf(id)
+                    ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                }.getOrDefault(0L)
+                val at = when {
+                    fromLog > 0L -> fromLog
+                    updatedAt > 0L -> updatedAt
+                    else -> System.currentTimeMillis()
+                }
+                pending += id to Dates.fromEpochMillis(at)
+            }
+        }
+        for ((id, date) in pending) {
+            runCatching {
+                db.execSQL("UPDATE periods SET floor_days_set_on = ? WHERE id = ?", arrayOf(date, id))
+            }
+        }
+    }
+
+    /**
+     * 把「同一页隔天再读一次」堆出来的重复待核对并回一条（v0.31，一次性）。
+     *
+     * 分组键是 [PageMark.contentKey]（去掉日期段）：同一条读屏读数隔天再看，只有日期段不同。
+     * 组里再按单号拆：**不同单号是两笔真消费，不并**；没单号的才归成一堆。
+     * 保留谁：已核对 > 已忽略 > 待核对，同级取最早。**不删账单、不动余额。**
+     */
+    private fun mergeSameReadingCaptures(db: SQLiteDatabase) {
+        data class Row(val id: String, val order: String, val status: String, val mark: String, val at: Long)
+
+        val rows = mutableListOf<Row>()
+        db.rawQuery(
+            "SELECT id, order_no, status, page_mark, captured_at FROM captures " +
+                "WHERE page_mark <> '' ORDER BY captured_at ASC",
+            null
+        ).use { cur ->
+            while (cur.moveToNext()) {
+                rows += Row(
+                    id = cur.getString(0) ?: "",
+                    order = cur.getString(1) ?: "",
+                    status = cur.getString(2) ?: "PENDING",
+                    mark = cur.getString(3) ?: "",
+                    at = cur.getLong(4)
+                )
+            }
+        }
+        if (rows.size < 2) return
+
+        fun rank(status: String): Int = when (status) {
+            "ACCEPTED" -> 0
+            "IGNORED" -> 1
+            else -> 2
+        }
+
+        rows.groupBy { PageMark.contentKey(it.mark) }.forEach { (_, group) ->
+            group.groupBy { it.order }.forEach { (_, same) ->
+                if (same.size < 2) return@forEach
+                val keep = same.sortedWith(compareBy({ rank(it.status) }, { it.at })).first()
+                same.filter { it.id != keep.id }.forEach {
+                    runCatching { db.execSQL("DELETE FROM captures WHERE id = ?", arrayOf(it.id)) }
+                }
+            }
+        }
     }
 
     /**
@@ -1008,6 +1117,53 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.31', -32, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.31.0-announce",
+                "v0.31.0 更新公告",
+                """
+                # v0.31.0 更新公告
+                > 更新日期：2026-12-16
+
+                这一版修两件事：**每次打开微信，最近那一笔又被重新记一次**；
+                还有**手填的「还要吃几天」不会自己减，看着像天天负债**。
+
+                ## 打开微信不再重复记一笔
+                支付结果页、「微信支付」会话列表里「已支付 ¥12.00」那一行，都读不到日期和单号。
+                以前日期拿「今天」兜底，判重又只看两分钟（或半小时）的窗口：
+                隔一天日期段就变了，隔半小时窗口也过了——所以每次打开微信它又冒出来一条。
+
+                现在 **同一页读到的内容一样（同 App、同方向、同金额、同一分钟），
+                不管隔多久、隔几天，都只算一笔**。
+                交易单号仍是硬凭据：单号不同就是两笔真消费；
+                详情页的 `12:17:03` 和会话列表的 `12:17` 算同一分钟。
+
+                ## 手填的吃饭天数每天自动减 1
+                「本期还要吃几天」以前填 14 就永远是 14 天：安全底线不降，
+                余额天天被吃饭扣，可自由支配越扣越负，看着像「天天负债」。
+
+                现在它是个倒数：今天填 14，明天 13，后天 12……减到 0 就按 0 天算
+                （不再预留饭钱）。**安全底线 = 当天还剩的天数 × 每日保底。**
+                窗口里回显的是「今天还剩几天」；重新填一次就从今天重新数。
+                老数据按你当初设置的那天回填，不会一夜回到满血。
+
+                ## 升级时会顺手清理
+                「待核对」里同一页隔天重复冒出来的行会并成一条
+                （保留顺序：已核对 > 已忽略 > 待核对）。流水与余额不动。
+
+                ## 一个取舍
+                同价的两笔，如果读到的时刻落在同一分钟（或者都没读到时刻），会被并成一笔。
+                重复要你手动删、漏记只要补一笔，这一版仍然选后者；
+                两笔都打开过账单详情（单号不同）就一定各留一条。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

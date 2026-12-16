@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 32", db.contains("const val DB_VERSION = 32"))
+        assertTrue("版本号必须是 33", db.contains("const val DB_VERSION = 33"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -600,6 +600,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 32 分支，老用户升上来单号索引没收紧、存量重复也不会合并",
             db.contains("if (oldVersion < 32) addV32(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 33 分支，老用户升上来手填天数不会倒数、同一页的存量重复也不会合并",
+            db.contains("if (oldVersion < 33) addV33(db)")
         )
     }
 
@@ -1645,16 +1649,24 @@ class GuardTest {
     // ---------------- v0.29.1：借自钱迹的页面指纹闸 ----------------
 
     @Test
-    fun `页面指纹必须先于所有内容比对判定`() {
-        // 钱迹的 billMark 闸之所以有效，是因为它在「这一页刚才读过没有」这一层，
-        // 而不是在「这笔钱是不是重复」那一层。顺序错了就退化成一个更弱的近重复。
+    fun `页面指纹必须认内容，不许只看窗口`() {
+        // v0.31（用户原话「每次打开微信最近的一笔订单就要被重新记录一次」）：
+        // 旧闸只认 120 秒 / 10 秒窗口内的同一指纹——隔半小时、隔一天再打开微信，
+        // 同一页又算新的一笔。现在改成「同内容 = 同一笔」，跨天也认。
         val repo = src("data/Repository.kt")
-        val 指纹闸 = repo.indexOf("findSamePageMark(db, c.pageMark")
+        val 指纹闸 = repo.indexOf("sameReadingSeen(db, c)")
         val 单号闸 = repo.indexOf("if (orderSeen(db, order)) return false")
+        val 占位闸 = repo.indexOf("findPlaceholder(db, c)?.let")
         val 近重复 = repo.indexOf("if (mergeNearby(db, c)) return false")
         assertTrue("指纹闸必须存在", 指纹闸 > 0)
-        assertTrue("指纹闸必须在单号闸之前", 指纹闸 < 单号闸)
+        assertTrue("指纹闸必须排在单号闸之后（单号是硬凭据，先让单号和占位认领）", 指纹闸 > 单号闸)
+        assertTrue("指纹闸必须排在占位升级之后（新读到单号要优先升级自己的占位）", 指纹闸 > 占位闸)
         assertTrue("指纹闸必须在近重复之前", 指纹闸 < 近重复)
+        assertTrue(
+            "必须用 sameReading 判同一页（不看日期、时刻到分钟）",
+            repo.contains("PageMark.sameReading(row.mark, c.pageMark)")
+        )
+        assertFalse("不许再按 captured_at 的窗口期判同一页", repo.contains("windowMsOf("))
     }
 
     @Test
@@ -1670,19 +1682,29 @@ class GuardTest {
     }
 
     @Test
-    fun `页面指纹的两档窗口必须是钱迹最强的那个口径`() {
+    fun `同一页的重读判定不许再有窗口期，也不许看日期`() {
         val mark = src("domain/PageMark.kt")
-        assertTrue("有时刻的窗口是 120 秒", mark.contains("WINDOW_TIMED_MS = 120_000L"))
-        assertTrue("只有金额的窗口是 10 秒", mark.contains("WINDOW_AMOUNT_ONLY_MS = 10_000L"))
+        assertTrue(
+            "必须有「同一次读数」判定",
+            mark.contains("fun sameReading(a: String, b: String): Boolean")
+        )
+        assertTrue("日期段不参与：读不到日期的页面用的是今天兜底，隔天就变了",
+            mark.contains("if (pa.pkg != pb.pkg || pa.kind != pb.kind || pa.amount != pb.amount) return false"))
+        assertTrue("时刻只认到分钟：详情页 12:17:03 与会话列表 12:17 是同一时刻",
+            mark.contains("pa.time.take(5) == pb.time.take(5)"))
         assertTrue("指纹里必须带来源包，否则跨 App 同价会撞", mark.contains("|\$pkg|"))
-        assertTrue("窗口期必须能由指纹自己推出来，不额外存列", mark.contains("fun windowMsOf(mark: String)"))
+        assertFalse("窗口期两档常量必须删掉——留着就又回到「隔半小时又算一笔」", mark.contains("WINDOW_TIMED_MS"))
+        assertFalse("不许再留窗口期推导函数", mark.contains("fun windowMsOf("))
     }
 
     @Test
     fun `不同单号撞同一指纹时必须让位给单号`() {
         // 钱迹没有单号概念，所以它只能一路软判；我们有硬凭据，就不能被软判吞掉真消费。
         val repo = src("data/Repository.kt")
-        assertTrue("必须显式处理两个不同单号的冲突", repo.contains("val conflict = order.isNotEmpty() && oldOrder.isNotBlank() && order != oldOrder"))
+        assertTrue(
+            "必须显式处理两个不同单号的冲突",
+            repo.contains("val conflict = order.isNotEmpty() && row.orderNo.isNotBlank() && order != row.orderNo")
+        )
     }
 
     @Test
@@ -1739,8 +1761,16 @@ class GuardTest {
         val models = src("domain/Models.kt")
         assertTrue("必须有手动天数字段", models.contains("val floorDaysOverride: Int = 0"))
         assertTrue(
-            "手动值只在 1..剩余天数 之间有效，越界退回自动",
-            floor.contains("val manualDays = period.floorDaysOverride.takeIf { it in 1..daysRemaining }")
+            "必须有手填天数的设定日（v0.31 逐日递减靠它算已经过了几天）",
+            models.contains("val floorDaysSetOn: String = \"\"")
+        )
+        assertTrue(
+            "手填的天数要从设定那天起每天减 1",
+            floor.contains("?.let { (it - elapsedDays).coerceAtLeast(0) }")
+        )
+        assertTrue(
+            "已经过了几天要按「设定日 → 今天」算，含首尾再减 1",
+            floor.contains("Dates.daysInclusiveOrNull(setOn, today)?.minus(1)")
         )
         assertTrue("底线乘的是 floorDays", floor.contains("val floor = if (floorDays <= 0) 0L else rate * floorDays"))
         assertTrue(
@@ -1756,9 +1786,15 @@ class GuardTest {
         assertTrue("全新安装要建这一列", db.contains("floor_days_override integer DEFAULT 0 NOT NULL"))
         assertTrue("升级要补这一列", db.contains("ALTER TABLE periods ADD COLUMN floor_days_override"))
         assertTrue("要有 v30 分支", db.contains("if (oldVersion < 30) addV30(db)"))
+        assertTrue("全新安装要建设定日这列", db.contains("floor_days_set_on text DEFAULT '' NOT NULL"))
+        assertTrue("升级要补设定日这列", db.contains("ALTER TABLE periods ADD COLUMN floor_days_set_on"))
+        assertTrue("要有 v33 分支", db.contains("if (oldVersion < 33) addV33(db)"))
+        assertTrue("老账期的设定日要回填，不许升级当天又满血", db.contains("backfillFloorDaysSetOn(db)"))
         val repo = src("data/Repository.kt")
         assertTrue("写入要带上", repo.contains("put(\"floor_days_override\", p.floorDaysOverride)"))
         assertTrue("读取要有兜底", repo.contains("c.int(\"floor_days_override\", 0)"))
+        assertTrue("设定日也要写入", repo.contains("put(\"floor_days_set_on\", p.floorDaysSetOn)"))
+        assertTrue("设定日也要读回来", repo.contains("c.str(\"floor_days_set_on\")"))
     }
 
     @Test
@@ -1769,17 +1805,25 @@ class GuardTest {
             state.contains("fun updateMealPlan(dailyCents: Long, floorDays: Int, autoDaily: Boolean)")
         )
         assertTrue(
-            "老入口要转调它，不能自己写一套",
-            state.contains("return updateMealPlan(dailyCents, p.floorDaysOverride, prefs.floorAuto)")
+            "老入口要转调它，且传的是今天还剩几天，不能把倒数拨回第一天",
+            state.contains("return updateMealPlan(dailyCents, snapshot?.floorDays ?: p.floorDaysOverride, prefs.floorAuto)")
         )
         assertTrue(
             "保存时两个字段要在同一次 updatePeriod 里写",
             state.contains("floorDailyCents = dailyCents,") && state.contains("floorDaysOverride = floorDays")
         )
+        assertTrue(
+            "设定日也要一起写：设成几天就从今天重新倒数，清空（自动）就把设定日清掉",
+            state.contains("floorDaysSetOn = if (floorDays > 0) today else \"\"")
+        )
         val dialogs = src("ui/Dialogs.kt")
         assertTrue("弹窗要调这个入口", dialogs.contains("state.updateMealPlan(f, d, autoMode)"))
         assertTrue("弹窗要有天数输入", dialogs.contains("label = { Text(\"本期还要吃几天\") }"))
         assertTrue("清空 = 恢复自动", dialogs.contains("daysText.isBlank() -> 0"))
+        assertTrue(
+            "弹窗要回显「今天还剩几天」（倒数后的值），不是当初填的那个数",
+            dialogs.contains("val manualDaysNow = if (snap?.floorDaysManual == true) snap.floorDays else 0")
+        )
     }
 
     // ---------------- v0.29.5：手填的单价必须真的生效 ----------------

@@ -327,7 +327,9 @@ class AppState(context: Context) {
      */
     fun updateMealFloor(dailyCents: Long): String? {
         val p = period ?: return "先创建一个账期"
-        return updateMealPlan(dailyCents, p.floorDaysOverride, prefs.floorAuto)
+        // v0.31：传「今天还剩几天」而不是原始的 floorDaysOverride——
+        // 后者是设定当天的数，直接传回去会把倒数重新拨回第一天。
+        return updateMealPlan(dailyCents, snapshot?.floorDays ?: p.floorDaysOverride, prefs.floorAuto)
     }
 
     /**
@@ -340,7 +342,10 @@ class AppState(context: Context) {
      * 如果「按账期自动算」是开着的，界面显示 26 元、实际却按 57.57 元算，
      * 用户填了等于没填——同一个窗口里显示的数与生效的数必须是一个数。
      *
-     * @param floorDays 0 = 自动（等于剩余天数）
+     * v0.31：手动天数改成**逐日递减**——填的是「从今天起还要吃几天」，
+     * 所以一起写下设定日 [Period.floorDaysSetOn]（今天）；清空（0 = 自动）时把设定日也清掉。
+     *
+     * @param floorDays 0 = 自动（等于剩余天数）；>0 = 从今天起还剩这么多天，每天减 1
      * @param autoDaily true = 单价继续按「到账 ÷ 账期天数」自动算；false = 用手填的单价
      */
     fun updateMealPlan(dailyCents: Long, floorDays: Int, autoDaily: Boolean): String? {
@@ -355,7 +360,9 @@ class AppState(context: Context) {
         repo.updatePeriod(
             p.copy(
                 floorDailyCents = dailyCents,
-                floorDaysOverride = floorDays
+                floorDaysOverride = floorDays,
+                // 设成几天就从今天重新开始倒数；清空 = 回到自动，不留设定日
+                floorDaysSetOn = if (floorDays > 0) today else ""
             )
         )
         prefs.floorDailyCents = dailyCents
@@ -464,6 +471,8 @@ class AppState(context: Context) {
      * 余额、已计入支出、到账一个都不动——它不是「改了预算总额」，
      * 而是「这期只有这么几天要在学校吃饭」。
      *
+     * v0.31：天数从今天起每天自动减 1，所以设定日要一起写（今天）。
+     *
      * @return 失败原因；null = 成功
      */
     fun updateFloorDays(days: Int): String? {
@@ -473,7 +482,12 @@ class AppState(context: Context) {
         if (days > snap.daysRemaining) {
             return "最多 ${snap.daysRemaining} 天（= 本账期剩余天数），不能更多"
         }
-        repo.updatePeriod(p.copy(floorDaysOverride = days))
+        repo.updatePeriod(
+            p.copy(
+                floorDaysOverride = days,
+                floorDaysSetOn = if (days > 0) today else ""
+            )
+        )
         if (days > 0) repo.logPeriodConfig(p.id, "本期吃饭天数", "${snap.floorDays} 天", "$days 天")
         refresh()
         return null

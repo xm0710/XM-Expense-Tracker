@@ -280,7 +280,7 @@ class PaymentAccessibilityService : AccessibilityService() {
          *
          * 一轮几枪的间隔都在 1.5 秒内，所以「同一轮的几枪」一定落在 2 秒里；
          * 而用户真正退出去又切回来重读，通常不止 2 秒——那种情况交给仓库的
-         * [PageMark.WINDOW_TIMED_MS] / [PageMark.WINDOW_AMOUNT_ONLY_MS] 判。
+         * [PageMark.sameReading] 判（v0.31 起它不再设时间窗口）。
          */
         const val MARK_FRESH_MS = 2_000L
     }

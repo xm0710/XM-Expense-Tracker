@@ -1305,7 +1305,8 @@ fun PeriodSummaryScreen(state: AppState, onAddIntent: () -> Unit) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "底线 = 剩余 ${snap.daysRemaining} 天 × 保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天；" +
+                "底线 = ${if (snap.floorDaysManual) "还要吃" else "剩余"} ${snap.floorDays} 天 × " +
+                    "保底 ${Money.formatYuan(snap.mealFloorDailyCents)}/天；" +
                     "保护开关${if (snap.protectEnabled) "已开启" else "已关闭"}。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Palette.Muted

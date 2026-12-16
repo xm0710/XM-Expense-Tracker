@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.xm.expense.data.DbHelper
 import com.xm.expense.data.Repo
 import com.xm.expense.data.Repository
+import com.xm.expense.domain.Dates
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -296,6 +297,86 @@ class SchemaParityTest {
         }
     }
 
+    /**
+     * v33 的两件存量清理（v0.31）：
+     *  1. 老账期的「手填吃饭天数」没有设定日 → 从配置留痕 / updated_at 回填一次，
+     *     这样升级第一天起就能开始倒数，而不是按升级当天重新算；
+     *  2. 读屏结果页 / 微信会话列表隔天重读堆出来的重复 capture（page_mark 只差日期段）
+     *     → 并回一条；不同单号的是两笔真消费，不许并。
+     */
+    @Test
+    fun `从 v32 升级会回填手填天数设定日并合并同一页的重复记录`() {
+        resetDb()
+        createLegacyDb(32)
+
+        val tLog = 1_766_300_000_000L
+        val tUpd = 1_766_200_000_000L
+        val file = ctx.getDatabasePath(DbHelper.DB_NAME)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            fun period(id: String, override: Int, updatedAt: Long) = db.execSQL(
+                "INSERT INTO periods (id,name,start_date,end_date,income_cents,fixed_cents," +
+                    "base_cents,flex_cents,floor_daily_cents,floor_days_override," +
+                    "meal_target_daily_cents,daily_cents,pleasure_cents,warn_flex_ratio," +
+                    "orange_streak_days,note_template,config_from_period_id,created_at,updated_at) " +
+                    "VALUES ('$id','12月账期','2026-12-01','2026-12-31',200000,0,150000,50000," +
+                    "2500,$override,0,0,0,70,2,'','',1,$updatedAt)"
+            )
+            // p1：配置留痕里有「本期吃饭天数 = 3」→ 用留痕时间（比 updated_at 准）
+            period("p1", 3, tUpd)
+            db.execSQL(
+                "INSERT INTO period_config_log (id,period_id,field,old_value,new_value,changed_at) " +
+                    "VALUES ('l1','p1','本期吃饭天数','0','3',$tLog)"
+            )
+            // p2：没手填过 → 设定日留空
+            period("p2", 0, tUpd)
+            // p3：手填过 5 天，但留痕里只有一条「清空成 0」→ 不能用它，退回 updated_at
+            period("p3", 5, tUpd)
+            db.execSQL(
+                "INSERT INTO period_config_log (id,period_id,field,old_value,new_value,changed_at) " +
+                    "VALUES ('l3','p3','本期吃饭天数','5','0',${tLog + 10_000L})"
+            )
+
+            fun cap(id: String, amount: Long, at: Long, mark: String, status: String = "PENDING", order: String = "") =
+                db.execSQL(
+                    "INSERT INTO captures (id,fingerprint,source,package_name,amount_cents,merchant," +
+                        "date,captured_at,kind,title,status,order_no,paid_at,paid_at_source," +
+                        "merchant_full,placeholder,page_mark) " +
+                        "VALUES ('$id','fp-$id','微信支付','com.tencent.mm',$amount,'微信支付','2026-12-15'," +
+                        "$at,'EXPENSE','无障碍捕获','$status','$order',0,'','',0,'$mark')"
+                )
+
+            val t0 = 1_766_000_000_000L
+            // 1) 会话列表里同一行，隔天重读：指纹只差日期段 → 并成一条
+            cap("m1", 1_200L, t0, "T|com.tencent.mm|EXPENSE|2026-12-15|12:17:00|1200")
+            cap("m2", 1_200L, t0 + 24 * 60 * 60_000L, "T|com.tencent.mm|EXPENSE|2026-12-16|12:17:00|1200")
+            // 已核对的那条要留下，且不许被降级
+            cap("m3", 1_200L, t0 - 60_000L, "T|com.tencent.mm|EXPENSE|2026-12-14|12:17:00|1200", status = "ACCEPTED")
+            // 2) 同一页但单号不同 → 两笔真消费，一条都不许并
+            cap("o1", 1_200L, t0, "T|com.tencent.mm|EXPENSE|2026-12-15|12:17:00|1200", order = "4500000000000000000101")
+            cap("o2", 1_200L, t0 + 24 * 60 * 60_000L, "T|com.tencent.mm|EXPENSE|2026-12-16|12:17:00|1200", order = "4500000000000000000102")
+            // 3) 金额不同 → 不是同一页
+            cap("x1", 1_500L, t0, "T|com.tencent.mm|EXPENSE|2026-12-15|12:17:00|1500")
+        }
+
+        val db = helperDb()
+        assertEquals("升级后版本号应为 $DbHelper.DB_VERSION", DbHelper.DB_VERSION, db.version)
+
+        fun str(sql: String): String =
+            db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getString(0) ?: "" else "<none>" }
+
+        fun count(sql: String): Int =
+            db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else -1 }
+
+        assertEquals("优先用配置留痕的时间", Dates.fromEpochMillis(tLog), str("SELECT floor_days_set_on FROM periods WHERE id='p1'"))
+        assertEquals("没手填过的账期设定日留空", "", str("SELECT floor_days_set_on FROM periods WHERE id='p2'"))
+        assertEquals("只有「清空成 0」的留痕不算数，退回 updated_at", Dates.fromEpochMillis(tUpd), str("SELECT floor_days_set_on FROM periods WHERE id='p3'"))
+
+        assertEquals("同一页隔天重读的三条只能剩一条", 1, count("SELECT COUNT(*) FROM captures WHERE amount_cents = 1200 AND order_no = ''"))
+        assertEquals("留下的必须是已核对那条", 1, count("SELECT COUNT(*) FROM captures WHERE order_no = '' AND status = 'ACCEPTED'"))
+        assertEquals("不同单号的两笔都要留着", 2, count("SELECT COUNT(*) FROM captures WHERE order_no LIKE '450000000000000000010%'"))
+        assertEquals("金额不同的不受影响", 1, count("SELECT COUNT(*) FROM captures WHERE amount_cents = 1500"))
+    }
+
     /** 以当前 DbHelper 打开库（必要时触发 onUpgrade）后读结构。 */
     private fun currentSchema(): Map<String, Set<String>> {
         val db = helperDb()
@@ -351,6 +432,7 @@ class SchemaParityTest {
                 base_cents integer NOT NULL, flex_cents integer NOT NULL,
                 floor_daily_cents integer DEFAULT 2500 NOT NULL,
                 ${if (version >= 30) "floor_days_override integer DEFAULT 0 NOT NULL," else ""}
+                ${if (version >= 33) "floor_days_set_on text DEFAULT '' NOT NULL," else ""}
                 ${if (version >= 7) "meal_target_daily_cents integer DEFAULT 0 NOT NULL," else ""}
                 ${if (version >= 8) """
                     daily_cents integer DEFAULT 0 NOT NULL,

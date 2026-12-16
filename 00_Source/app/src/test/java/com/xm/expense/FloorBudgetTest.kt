@@ -351,13 +351,12 @@ class FloorBudgetTest {
     }
 
     @Test
-    fun `手动天数大于剩余天数时退回自动，不许把预算凭空做大`() {
+    fun `手动天数大于剩余天数时按剩余天数封顶，不许把预算凭空做大`() {
         val p = period(income = 100_000L, floorDaily = 2_500L)
             .copy(floorDaysOverride = 99)
         val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
-        assertEquals("越界一律当没设", 7, snap.floorDays)
-        assertFalse(snap.floorDaysManual)
-        assertEquals(17_500L, snap.safeFloorCents)
+        assertEquals("封顶到剩余天数", 7, snap.floorDays)
+        assertEquals("底线 = 7 × 25.00，和自动一样多", 17_500L, snap.safeFloorCents)
     }
 
     @Test
@@ -370,5 +369,63 @@ class FloorBudgetTest {
         assertFalse(snap.floorDaysManual)
         assertEquals(0L, snap.safeFloorCents)
         assertEquals(snap.freeCents, snap.dailyFreeCents)
+    }
+
+    // ---------------- v0.31：手填天数每天自动减 1 ----------------
+
+    @Test
+    fun `手填天数从设定那天起每天减一，减到 0 为止`() {
+        // 用户原话：「首页余额的吃饭保底手填单价应该每天自动减一，吓我一跳，我说怎么天天负债」
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 3, floorDaysSetOn = "2026-12-04")
+
+        val 当天 = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        assertEquals("设定当天就是填的数", 3, 当天.floorDays)
+        assertTrue(当天.floorDaysManual)
+        assertEquals(7_500L, 当天.safeFloorCents)
+
+        val 第二天 = FloorBudget.snapshot(p, emptyList(), "2026-12-05", protectEnabled = true)
+        assertEquals("第二天自动减 1", 2, 第二天.floorDays)
+        assertEquals(5_000L, 第二天.safeFloorCents)
+
+        val 第三天 = FloorBudget.snapshot(p, emptyList(), "2026-12-06", protectEnabled = true)
+        assertEquals(1, 第三天.floorDays)
+        assertEquals(2_500L, 第三天.safeFloorCents)
+
+        val 第四天 = FloorBudget.snapshot(p, emptyList(), "2026-12-07", protectEnabled = true)
+        assertEquals("减到 0 就按 0 天算", 0, 第四天.floorDays)
+        assertEquals("底线归零，不再预留饭钱", 0L, 第四天.safeFloorCents)
+        assertEquals("余额全部可自由支配", 100_000L, 第四天.freeCents)
+        assertTrue("减到 0 仍算手动，不许悄悄跳回剩余天数", 第四天.floorDaysManual)
+    }
+
+    @Test
+    fun `减到 0 之后不会跳回自动，也不会变负数`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 1, floorDaysSetOn = "2026-12-01")
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-09", protectEnabled = true)
+        assertEquals(2, snap.daysRemaining)
+        assertEquals("过期很多天也只是 0，不能变负", 0, snap.floorDays)
+        assertTrue(snap.floorDaysManual)
+        assertEquals(0L, snap.safeFloorCents)
+        assertEquals("floorDays = 0 时每日可花 = 全部自由支配", snap.freeCents, snap.dailyFreeCents)
+    }
+
+    @Test
+    fun `没记设定日的老数据按今天设的算，行为和升级前一致`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 3, floorDaysSetOn = "")
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        assertEquals(3, snap.floorDays)
+        assertTrue(snap.floorDaysManual)
+        assertEquals(7_500L, snap.safeFloorCents)
+    }
+
+    @Test
+    fun `设定日比今天还晚（时钟倒退）时按原值算，不减成负数`() {
+        val p = period(income = 100_000L, floorDaily = 2_500L)
+            .copy(floorDaysOverride = 3, floorDaysSetOn = "2026-12-08")
+        val snap = FloorBudget.snapshot(p, emptyList(), "2026-12-04", protectEnabled = true)
+        assertEquals(3, snap.floorDays)
     }
 }

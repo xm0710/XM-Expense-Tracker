@@ -117,6 +117,7 @@ class Repository(context: Context) {
         put("pleasure_cents", p.pleasureCents)
         put("floor_daily_cents", p.floorDailyCents)
         put("floor_days_override", p.floorDaysOverride)
+        put("floor_days_set_on", p.floorDaysSetOn)
         put("meal_target_daily_cents", p.mealTargetDailyCents)
         put("warn_flex_ratio", p.warnFlexRatio)
         put("orange_streak_days", p.orangeStreakDays)
@@ -148,6 +149,8 @@ class Repository(context: Context) {
         floorDailyCents = c.long("floor_daily_cents", 2500L).coerceAtLeast(1L),
         // 0 = 自动算（等于剩余天数）。缺失列/脏值一律退回自动，宁可保守也不要凭空缩预算。
         floorDaysOverride = c.int("floor_days_override", 0).coerceIn(0, 400),
+        // v0.31：手填天数的设定日（yyyy-MM-dd）。空 = 老数据没记，按「今天设的」处理。
+        floorDaysSetOn = c.str("floor_days_set_on").takeIf { Dates.isValid(it) }.orEmpty(),
         // 0 = 未启用；不 coerceAtLeast(1)，否则「没设」会变成「1 分/天」
         mealTargetDailyCents = c.long("meal_target_daily_cents", 0L).coerceAtLeast(0L),
         warnFlexRatio = c.int("warn_flex_ratio", 70).coerceIn(1, 100),
@@ -475,15 +478,18 @@ class Repository(context: Context) {
     /**
      * 落一条捕获记录。
      *
-     * v0.29.0 把去重从「一串 if」改成分层判定，顺序就是可靠度顺序：
+     * 去重分层判定，顺序就是可靠度顺序（v0.29.0 起；v0.30 / v0.31 两次收紧）：
      *
-     *  ① **单号硬键**：`(package_name, order_no)` 唯一索引 + 入库前再查 bills。
+     *  ① **单号硬键**：`captures.order_no` 全局唯一索引 + 入库前再查 bills。
      *     同一笔在通知、结果页、详情页各被读到一次，最终只可能有一行。
      *  ② **占位合并**：通知先落地的那条（`placeholder = 1`）被详情页读到后**就地升级**，
      *     补上单号、真实支付时间、商户全称，而不是再插一行。
-     *  ③ **同指纹时间窗**：同一条通知重复推送（无单号时）。
-     *  ④ **跨来源近重复**：同一天同金额同方向 90 秒内。
-     *     只处理「至少一方没单号」的情况；两方单号不同 = 两笔真的同价消费，照常入库。
+     *  ③ **页面指纹闸**（v0.29.1；v0.31 改成不看窗口）：同一页 / 同一次读数
+     *     （[PageMark.sameReading]）再看几遍都只算一笔——**不看隔了多久，也不看日期**。
+     *     用户原话：「每次打开微信最近的一笔订单就要被重新记录一次」——病根就在这里。
+     *  ④ **同指纹时间窗**：同一条通知重复推送（无单号时）。
+     *  ⑤ **跨来源近重复**：同一天同金额同方向 30 分钟内
+     *     （已核对 / 已忽略的那一笔不看时间）。
      *
      * 最后仍靠唯一索引兜底：两个线程同时通过检查时，数据库只会让一个成功。
      *
@@ -497,35 +503,23 @@ class Repository(context: Context) {
         val c = input.copy(orderNo = input.orderNo.replace(WHITESPACE, ""))
         val order = c.orderNo
 
-        // ⓪ 页面指纹闸（v0.29.1，借自钱迹 billMark）——**最便宜也最早的一道**。
-        //
-        // 它回答的不是「这笔钱重复了吗」，而是「这页刚才是不是已经读过」：
-        // 同一次付款的页面被连发三枪读三遍、或者用户退出去又切回来，指纹完全一样。
-        // 命中的处置分三种，顺序就是优先级：
-        //   · 两个**不同**单号撞同一指纹 → 是两笔真消费（例如连刷两次同价），
-        //     单号是硬凭据，指纹让位，继续往下走；
-        //   · 新来的有单号、老行没有 → 同一笔的更准版本，就地补全，不留第二行；
-        //   · 其余（有时刻的指纹命中 / 双方都没单号） → 就是同一页重读，丢弃。
-        if (c.pageMark.isNotBlank()) {
-            findSamePageMark(db, c.pageMark, c.capturedAt, PageMark.windowMsOf(c.pageMark))?.let { (id, oldOrder) ->
-                val conflict = order.isNotEmpty() && oldOrder.isNotBlank() && order != oldOrder
-                if (!conflict) {
-                    if (order.isNotEmpty() && oldOrder.isBlank()) upgradeCapture(id, c)
-                    return false
-                }
-            }
-        }
-
+        // ① 这一单已经在了（待核对里，或用户已经确认入账）→ 什么都不做
         if (order.isNotEmpty()) {
-            // ① 这一单已经在了（待核对里，或用户已经确认入账）→ 什么都不做
             if (orderSeen(db, order)) return false
             // ② 通知占位还空着，就等这一笔来补 → 就地升级
             findPlaceholder(db, c)?.let { id ->
                 upgradeCapture(id, c)
                 return false
             }
-        } else {
-            // ③ 同指纹重复推送
+        }
+
+        // ③ 页面指纹闸（v0.29.1 借自钱迹 billMark；v0.31 起不看窗口、跨天也认）。
+        //    必须排在「占位查找」之后：占位行没有 page_mark，进不了这道闸；
+        //    而新读到单号的那一笔要优先升级它自己的占位，而不是去改别的旧行。
+        if (c.pageMark.isNotBlank() && sameReadingSeen(db, c)) return false
+
+        if (order.isEmpty()) {
+            // ④ 同指纹重复推送
             db.rawQuery(
                 "SELECT id FROM captures WHERE fingerprint = ? AND captured_at BETWEEN ? AND ? LIMIT 1",
                 arrayOf(
@@ -536,7 +530,7 @@ class Repository(context: Context) {
             ).use { cur -> if (cur.moveToFirst()) return false }
         }
 
-        // ④ 同日同金额同方向：找一条能和这一笔合成同一单的旧记录。
+        // ⑤ 同日同金额同方向：找一条能和这一笔合成同一单的旧记录。
         //    v0.30 重写，因为它就是「反复识别」的主要出口：
         //     · 窗口 90 秒 → 30 分钟：用户付完先忙别的、几分钟后才点开账单详情；
         //     · 「已核对 / 已忽略」的旧记录**不设时间上限**：用户对那一笔的结论已经下了，
@@ -558,6 +552,61 @@ class Repository(context: Context) {
             false
         }
     }
+
+    /**
+     * 这一页是不是已经读过（v0.29.1 的页面指纹闸；v0.31 改成 [PageMark.sameReading] 口径）。
+     *
+     * 和 v0.29.1 那版的两个区别，正是「打开微信又被重新记一次」的两个漏口：
+     *  · **不设窗口期**：以前只认 120 秒（有时刻）/ 10 秒（只有金额）内的重读；
+     *    过了窗口，未核对的同一页再打开一次就变成新的一条待核对。
+     *  · **不看日期段**：结果页与会话列表读不到日期，日期段是「今天」兜底写进去的，
+     *    隔一天日期段就变了——可页面上的字一个都没变。
+     *
+     * 命中后的处置仍是三条（顺序就是优先级）：
+     *  · 两个**不同**单号落在同一页 → 两笔真消费（例如连刷两次同价），
+     *    单号是硬凭据，指纹让位，继续往下走；
+     *  · 新来的有单号、旧行没有 → 同一笔的更准版本，就地补全，不留第二行；
+     *  · 其余 → 就是同一页重读，丢弃。
+     */
+    private fun sameReadingSeen(db: android.database.sqlite.SQLiteDatabase, c: Capture): Boolean {
+        val order = c.orderNo
+        val rows = db.rawQuery(
+            "SELECT id, order_no, page_mark FROM captures " +
+                "WHERE amount_cents = ? AND kind = ? AND page_mark <> '' " +
+                "ORDER BY CASE WHEN page_mark = ? THEN 0 ELSE 1 END, ABS(captured_at - ?) ASC",
+            arrayOf(
+                c.amountCents.toString(),
+                c.kind.name,
+                c.pageMark,
+                c.capturedAt.toString()
+            )
+        ).use { cur ->
+            buildList {
+                while (cur.moveToNext()) {
+                    add(
+                        PageRow(
+                            id = cur.getString(0),
+                            orderNo = cur.getString(1) ?: "",
+                            mark = cur.getString(2) ?: ""
+                        )
+                    )
+                }
+            }
+        }
+
+        for (row in rows) {
+            if (row.mark != c.pageMark && !PageMark.sameReading(row.mark, c.pageMark)) continue
+            // 两个不同单号落在同一页：单号赢，指纹让位（真两笔）
+            val conflict = order.isNotEmpty() && row.orderNo.isNotBlank() && order != row.orderNo
+            if (conflict) continue
+            // 新读到单号、旧行没有：就地补全（旧行可能是用户已核对的那一笔）
+            if (order.isNotEmpty() && row.orderNo.isBlank()) upgradeCapture(row.id, c)
+            return true
+        }
+        return false
+    }
+
+    private class PageRow(val id: String, val orderNo: String, val mark: String)
 
     /**
      * 「同一单的又一次读数」判定（v0.30）。
@@ -653,30 +702,6 @@ class Repository(context: Context) {
         val pageMark: String,
         val capturedAt: Long
     )
-
-    /**
-     * 同一页刚才是不是读过了（v0.29.1）：按页面指纹 + 窗口期查，返回 (行 id, 那行的单号)。
-     *
-     * 用 `ABS(captured_at - ?)` 排序取最近的一条，是因为窗口期内理论上可能残留多行
-     * （比如 v0.29.0 遗留的旧行、或者用户手动改过时间），取最近的那条才是「刚才那次读」。
-     */
-    private fun findSamePageMark(
-        db: android.database.sqlite.SQLiteDatabase,
-        mark: String,
-        at: Long,
-        windowMs: Long
-    ): Pair<String, String>? = db.rawQuery(
-        "SELECT id, order_no FROM captures WHERE page_mark = ? AND captured_at BETWEEN ? AND ? " +
-            "ORDER BY ABS(captured_at - ?) ASC LIMIT 1",
-        arrayOf(
-            mark,
-            (at - windowMs).toString(),
-            (at + windowMs).toString(),
-            at.toString()
-        )
-    ).use { cur ->
-        if (cur.moveToFirst()) cur.getString(0) to (cur.getString(1) ?: "") else null
-    }
 
     /**
      * 这一单是不是已经存在：待核对表与已入账账单表都要查。

@@ -51,6 +51,8 @@ object FloorBudget {
         /**
          * 实际用于算底线的天数（v0.29.4）：默认 = [daysRemaining]，
          * 用户可以在「本期还要吃几天」里改小（放假回家、在学校只吃 10 天）。
+         * v0.31 起手填的天数**每天自动减 1**（见 [Period.floorDaysSetOn]），
+         * 减到 0 就按 0 天算。
          */
         val floorDays: Int,
         /** 这个天数是用户手动定的，不是日历推算的。 */
@@ -148,10 +150,18 @@ object FloorBudget {
         val balance = (period.incomeCents - spent).coerceAtLeast(Long.MIN_VALUE / 2)
         val rate = if (autoFloorDaily) autoFloorRate(period, totalDays) else period.floorDailyCents
         // v0.29.4：预算用的是「还要吃几天饭」，不是「日历上还剩几天」。
-        // 手动值只在 1..剩余天数 之间有效；填大了没有意义（天数不会变多），
-        // 越界一律退回自动，宁可估保守，也不要让用户以为改成功却没生效。
-        val manualDays = period.floorDaysOverride.takeIf { it in 1..daysRemaining }
-        val floorDays = manualDays ?: daysRemaining
+        // v0.31：手填的天数**每天自动减 1**——填的是「从设定那天起还要吃几天」。
+        //   设定当天（今天 = floorDaysSetOn）= N，次日 N−1 …… 减到 0 就按 0 天算。
+        //   减到 0 仍算「手动」，不能把 0 当成「自动」：一回到剩余天数，底线会突然涨一大截。
+        //   老数据没记设定日（setOn 为空）就当今天设的，行为与 v0.29.4 一致。
+        val setOn = period.floorDaysSetOn
+        val elapsedDays = if (setOn.isBlank()) 0 else
+            (Dates.daysInclusiveOrNull(setOn, today)?.minus(1) ?: 0).coerceAtLeast(0)
+        val manualDays = period.floorDaysOverride.takeIf { it > 0 }
+            ?.let { (it - elapsedDays).coerceAtLeast(0) }
+            ?.takeIf { daysRemaining > 0 }   // 账期过完 → 一律按 0 天，不是手动
+        // 手动值最多算到剩余天数（填大了没有意义，天数不会变多）
+        val floorDays = manualDays?.coerceAtMost(daysRemaining) ?: daysRemaining
         val floor = if (floorDays <= 0) 0L else rate * floorDays
         return Snapshot(
             period = period,

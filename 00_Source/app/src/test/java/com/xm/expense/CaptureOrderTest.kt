@@ -329,29 +329,124 @@ class CaptureOrderTest {
     }
 
     @Test
-    fun `只有金额的指纹窗口是十秒，之后交棒给近重复`() {
+    fun `只有金额的结果页隔多久都是同一页，不再按分钟窗口放行第二笔`() {
         val repo = Repo.get(ctx)
         val t0 = 1_766_000_000_000L
         val 结果页 = screen(50L, t0) // 结果页读不到时刻，只有金额
         assertTrue(repo.insertCaptureIfNew(结果页))
         // 10 秒内：指纹闸直接判同一页（比任何内容比对都早）
         assertFalse("10 秒内是同一页", repo.insertCaptureIfNew(结果页.copy(capturedAt = t0 + 5_000L)))
-        // 15 秒：指纹闸已过期，但 90 秒近重复还在兜——这一层仍是合并，不是漏记
+        // 15 秒：同一页，仍是合并
         assertFalse(
-            "10 秒后由 90 秒近重复接棒",
+            "同一页",
             repo.insertCaptureIfNew(
                 结果页.copy(capturedAt = t0 + 15_000L, merchant = "另一家店",
                     fingerprint = "com.tencent.mm|50|EXPENSE|另一家店")
             )
         )
-        // 31 分钟：指纹闸与半小时近重复窗口都过期，这才允许第二笔
-        assertTrue(
-            "两层窗口都过期才是两笔",
+        // 31 分钟：v0.30 到这里会放行第二条——「每次打开微信最近一笔又冒一条」就是这里来的。
+        // v0.31：页面内容没变（同 App、同方向、同金额、都没时刻）→ 同一笔。
+        assertFalse(
+            "半小时后同一页还是同一笔",
             repo.insertCaptureIfNew(
                 结果页.copy(capturedAt = t0 + 31 * 60_000L, merchant = "另一家店",
                     fingerprint = "com.tencent.mm|50|EXPENSE|另一家店")
             )
         )
+        assertEquals(1, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    // ---------------- v0.31：打开微信不再重复记一笔（跨天 / 跨时长都认同一页） ----------------
+
+    /** 会话列表里「微信支付 · 已支付¥12.00 · 12:17」那一行的读数：没有单号，日期是今天兜底的。 */
+    private fun 会话列表行(amount: Long, at: Long, date: String, time: String) =
+        screen(amount, at, date = date, time = time, merchant = "微信支付")
+
+    @Test
+    fun `隔天再打开微信，会话列表里同一条已支付不再重新记一笔`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        val 昨天 = 会话列表行(1_200L, t0, date = "2026-12-15", time = "12:17:00")
+        assertTrue("昨天先记了一笔", repo.insertCaptureIfNew(昨天))
+        val id = repo.captures(CaptureStatus.PENDING).first().id
+        repo.updateCaptureStatus(id, CaptureStatus.ACCEPTED)
+
+        // 12-16 再打开微信：日期兜底变成今天 → 指纹日期段变了，可页面一个字没变。
+        val 今天 = 会话列表行(1_200L, t0 + 24 * 60 * 60_000L, date = "2026-12-16", time = "12:17:00")
+        assertFalse("隔天同一页不许再冒一条待核对", repo.insertCaptureIfNew(今天))
+        assertEquals(0, repo.captures(CaptureStatus.PENDING).size)
+        assertEquals(1, repo.captures(CaptureStatus.ACCEPTED).size)
+    }
+
+    @Test
+    fun `昨天还是十二点十七、今天变成昨天两个字没时刻，同一笔仍认得出`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(repo.insertCaptureIfNew(会话列表行(1_200L, t0, date = "2026-12-15", time = "12:17:00")))
+
+        // 隔天会话列表的角标从「12:17」变成「昨天」→ 解析不出时刻（A 型指纹），
+        // 而且日期段也变成了今天。改版前这两处不同就够它再记一笔。
+        val 隔天 = 会话列表行(1_200L, t0 + 24 * 60 * 60_000L, date = "2026-12-16", time = "")
+        assertFalse("有一边没时刻不算冲突：还是同一笔", repo.insertCaptureIfNew(隔天))
+        assertEquals(1, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    @Test
+    fun `同一天隔了几个小时再打开同一页，未核对的也不重新记录`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        val 会话列表 = 会话列表行(1_200L, t0, date = "2026-12-15", time = "12:17:00")
+        assertTrue(repo.insertCaptureIfNew(会话列表))
+        // 没核对（PENDING）也照样不许再记：v0.30 的 30 分钟窗口过了就漏了
+        assertFalse(
+            "隔三小时再打开微信，同一页还是那一笔",
+            repo.insertCaptureIfNew(会话列表.copy(capturedAt = t0 + 3 * 60 * 60_000L))
+        )
+        assertEquals(1, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    @Test
+    fun `详情页的十二点十七零三和会话列表的十二点十七算同一分钟`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        // 详情页读到秒级时刻 + 单号
+        assertTrue(
+            repo.insertCaptureIfNew(
+                screen(1_200L, t0, date = "2026-12-15", time = "12:17:03", orderNo = "4500000000000000000081")
+            )
+        )
+        val id = repo.captures(CaptureStatus.PENDING).first().id
+        repo.updateCaptureStatus(id, CaptureStatus.ACCEPTED)
+
+        // 隔天打开微信，会话列表里同一笔显示「12:17」（补成 12:17:00），没有单号
+        val 会话列表 = 会话列表行(1_200L, t0 + 24 * 60 * 60_000L, date = "2026-12-16", time = "12:17:00")
+        assertFalse(
+            "同一分钟 = 同一个时刻的两种写法，不算新的一笔",
+            repo.insertCaptureIfNew(会话列表)
+        )
+        assertEquals(0, repo.captures(CaptureStatus.PENDING).size)
+    }
+
+    @Test
+    fun `隔天同一分钟真的又买了一笔，带新单号的照样能记下`() {
+        val repo = Repo.get(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(
+            repo.insertCaptureIfNew(
+                screen(1_200L, t0, date = "2026-12-15", time = "12:17:03", orderNo = "4500000000000000000082")
+            )
+        )
+        // 第二天真又买了：单号是硬凭据，同一分钟也各留一条
+        assertTrue(
+            "不同单号是两笔真消费，不能被页面内容比对吞掉",
+            repo.insertCaptureIfNew(
+                screen(
+                    1_200L, t0 + 24 * 60 * 60_000L, date = "2026-12-16", time = "12:17:09",
+                    orderNo = "4500000000000000000083"
+                )
+            )
+        )
+        assertEquals(2, repo.captures(CaptureStatus.PENDING).size)
     }
 
     @Test

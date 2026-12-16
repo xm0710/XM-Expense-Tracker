@@ -1109,8 +1109,11 @@ fun MealFloorDialog(state: AppState, onDismiss: () -> Unit) {
     } ?: 0L
     var floor by remember { mutableStateOf(Money.toPlain(if (state.floorAuto) autoRate else p.floorDailyCents)) }
     // 空 = 自动（等于剩余天数）。默认就把剩余天数填进去，用户想少几天直接改这个数。
+    // v0.31：手填的天数每天自动减 1（见 Period.floorDaysSetOn），所以这里回显的是
+    // **今天还剩几天**，不是当初填的那个数——不然改个单价一保存，倒数又被打回第一天。
+    val manualDaysNow = if (snap?.floorDaysManual == true) snap.floorDays else 0
     var daysText by remember {
-        mutableStateOf(if (p.floorDaysOverride > 0) p.floorDaysOverride.toString() else "")
+        mutableStateOf(if (snap?.floorDaysManual == true) snap.floorDays.toString() else "")
     }
     var error by remember { mutableStateOf("") }
 
@@ -1192,6 +1195,19 @@ fun MealFloorDialog(state: AppState, onDismiss: () -> Unit) {
                     style = LabelStyle, color = Palette.Muted
                 )
             }
+            if (manualDaysNow > 0) {
+                Text(
+                    "手填的天数每天自动减 1：今天还剩 $manualDaysNow 天，" +
+                        "明天 ${manualDaysNow - 1} 天。",
+                    style = LabelStyle, color = Palette.Muted
+                )
+            } else if (snap?.floorDaysManual == true) {
+                Text(
+                    "手填的天数已经倒数到 0 天：底线按 0 算，不再预留饭钱。" +
+                        "重新填天数就从今天重新开始倒数。",
+                    style = LabelStyle, color = Palette.Muted
+                )
+            }
             if (floorCents > 0L && planDays > 0) {
                 Text(
                     "当前底线：${Money.formatYuan(floorCents)}/天 × $planDays 天 = " +
@@ -1215,6 +1231,12 @@ fun MealFloorDialog(state: AppState, onDismiss: () -> Unit) {
                         daysText.isBlank() -> 0
                         typedDays == null -> {
                             error = "天数要填整数，或者清空＝用剩余天数"
+                            return@PrimaryButton
+                        }
+                        // v0.31：0 在存储里是「自动（= 剩余天数）」的意思，不能拿 0 当「吃 0 天」。
+                        // 要 0 天就让倒数自然走完（填 1，第二天就是 0）。
+                        typedDays == 0 -> {
+                            error = "手填天数至少要 1 天；清空天数框＝按剩余天数算"
                             return@PrimaryButton
                         }
                         else -> typedDays
