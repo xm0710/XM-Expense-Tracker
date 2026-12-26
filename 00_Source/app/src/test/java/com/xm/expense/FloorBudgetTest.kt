@@ -18,7 +18,7 @@ import org.junit.Test
  * 吃饭安全底线模型（v0.10）的纯逻辑测试。
  *
  * 核心口径：
- *  - 余额 = 到账 − 已计入支出（吃饭不吃饭都在内）；
+ *  - 余额 = 到账 + 到账外收入 − 已计入支出（吃饭不吃饭都在内）；
  *  - 安全底线 = 剩余天数（**含今天**）× 每日吃饭保底；
  *  - 吃饭支出不受限制；非吃饭支出触线 → 风险确认；
  *  - 保护关闭：不校验、不提醒；
@@ -67,7 +67,7 @@ class FloorBudgetTest {
     }
 
     @Test
-    fun `收入不进余额`() {
+    fun `生活费收入与到账对账，不重复计入余额`() {
         val p = period(income = 100_000L)
         val snap = FloorBudget.snapshot(
             p,
@@ -75,7 +75,73 @@ class FloorBudgetTest {
             "2026-12-01",
             protectEnabled = true
         )
+        // 记的生活费没超过到账：余额仍按到账算，不重复加
         assertEquals(100_000L, snap.balanceCents)
+        assertEquals(0L, snap.extraIncomeCents)
+    }
+
+    @Test
+    fun `其他收入计入余额`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(expense(20_000L, "2026-12-01", type = BillType.INCOME, category = "i_parttime")),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertEquals(120_000L, snap.balanceCents)
+        assertEquals(20_000L, snap.extraIncomeCents)
+    }
+
+    @Test
+    fun `生活费超过到账的部分也计入余额`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(expense(110_000L, "2026-12-01", type = BillType.INCOME, category = "i_allowance")),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertEquals(110_000L, snap.balanceCents)
+        assertEquals(10_000L, snap.extraIncomeCents)
+    }
+
+    @Test
+    fun `首页结余为正时余额不能变成负数`() {
+        // 到账 1900，收入合计 2346.87（生活费 1900 + 其他 446.87），支出 2178.78
+        // 实际结余 168.09 = 余额，不能再按 1900 − 2178.78 算成 −278.78
+        // 与线上截图同一组数：到账 1900、支出 2178.78、其他收入 446.87、
+        // 手填还要吃 2 天（底线 50）
+        val p = period(start = "2026-11-30", end = "2027-01-01", income = 190_000L)
+            .copy(floorDaysOverride = 2, floorDaysSetOn = "2026-12-26")
+        val bills = listOf(
+            expense(190_000L, "2026-11-30", type = BillType.INCOME, category = "i_allowance"),
+            expense(44_687L, "2026-12-05", type = BillType.INCOME, category = "i_parttime"),
+            expense(217_878L, "2026-12-20", category = "c_shop")
+        )
+        val snap = FloorBudget.snapshot(p, bills, "2026-12-26", protectEnabled = true)
+        assertEquals(16_809L, snap.balanceCents)
+        assertEquals(217_878L, snap.spentCents)
+        assertEquals(44_687L, snap.extraIncomeCents)
+        assertEquals(5_000L, snap.safeFloorCents)
+        assertFalse("余额 ¥168.09 高于底线 ¥50，不该报风险", snap.isBelowFloor)
+    }
+
+    @Test
+    fun `导入或不计入的收入不进余额`() {
+        val p = period(income = 100_000L)
+        val snap = FloorBudget.snapshot(
+            p,
+            listOf(
+                expense(5_000L, "2026-12-01", type = BillType.INCOME, category = "i_parttime", imported = true),
+                expense(6_000L, "2026-12-01", type = BillType.INCOME, category = "i_other", excluded = true),
+                expense(1_000L, "2026-12-01", type = BillType.INCOME, category = "i_other")
+            ),
+            "2026-12-01",
+            protectEnabled = true
+        )
+        assertEquals(101_000L, snap.balanceCents)
+        assertEquals(1_000L, snap.extraIncomeCents)
     }
 
     @Test

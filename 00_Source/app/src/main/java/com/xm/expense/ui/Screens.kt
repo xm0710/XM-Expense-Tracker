@@ -265,17 +265,19 @@ fun HomeScreen(
                     Spacer(Modifier.height(10.dp))
                     if (period != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            // 收入与「到账」不是一回事：退款、卖掉的东西、红包都会让收入大于到账。
-                            // 差额必须写出来，否则下面余额卡的「到账 − 支出」和这里的结余
-                            // 会摆出两个不一样的「还剩多少」，看起来就是算错了。
-                            val outsideIncome = periodTotals.income - period.incomeCents
+                            // 收入账单与「到账」不是一回事：退款、卖掉的东西、红包、兼职
+                            // 都会让收入大于到账。差多少要摆出来，别让人以为两个数打架。
+                            val extraIncome = periodTotals.income - period.incomeCents
                             Metric(
                                 "本账期收入",
                                 Money.formatYuan(periodTotals.income),
                                 emphasize = Palette.Income,
-                                hint = if (outsideIncome != 0L) {
-                                    "其中到账 ${Money.formatYuan(period.incomeCents)}"
-                                } else ""
+                                hint = when {
+                                    period.incomeCents <= 0L -> ""
+                                    extraIncome > 0L -> "其中到账 ${Money.formatYuan(period.incomeCents)}"
+                                    extraIncome < 0L -> "账期到账 ${Money.formatYuan(period.incomeCents)} 已计入余额"
+                                    else -> ""
+                                }
                             )
                             Metric("本账期结余", Money.formatYuan(periodTotals.balance))
                             if (elapsedDays > 0) {
@@ -484,8 +486,14 @@ private fun BudgetModule(
         Text(Money.formatYuan(snap.balanceCents), style = MoneyStyle)
         Spacer(Modifier.height(6.dp))
         Text(
-            "到账 ${Money.formatYuan(period.incomeCents)} − 已计入支出 " +
-                Money.formatYuan(period.incomeCents - snap.balanceCents),
+            if (snap.extraIncomeCents > 0L) {
+                "到账 ${Money.formatYuan(period.incomeCents)} + 到账外收入 " +
+                    "${Money.formatYuan(snap.extraIncomeCents)} − 已计入支出 " +
+                    Money.formatYuan(snap.spentCents)
+            } else {
+                "到账 ${Money.formatYuan(period.incomeCents)} − 已计入支出 " +
+                    Money.formatYuan(snap.spentCents)
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.Muted
         )

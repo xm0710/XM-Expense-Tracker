@@ -341,7 +341,7 @@ class IncomeBillTest {
     )
 
     @Test
-    fun `收入不进余额`() {
+    fun `生活费收入与到账对账不重复计入余额`() {
         val snap = FloorBudget.snapshot(
             period(),
             listOf(income(50000L)),
@@ -349,20 +349,22 @@ class IncomeBillTest {
             protectEnabled = true
         )
         assertEquals(200000L, snap.balanceCents)
+        assertEquals(0L, snap.extraIncomeCents)
     }
 
     @Test
-    fun `收入不影响余额`() {
+    fun `其他收入会计入余额`() {
         val withoutIncome = FloorBudget.snapshot(
             period(), listOf(expense(3000L)), "2026-12-01", protectEnabled = true
         )
         val withIncome = FloorBudget.snapshot(
             period(),
-            listOf(expense(3000L), income(50000L)),
+            listOf(expense(3000L), income(50000L).copy(categoryId = "i_parttime")),
             "2026-12-01",
             protectEnabled = true
         )
-        assertEquals(withoutIncome.balanceCents, withIncome.balanceCents)
+        assertEquals(withoutIncome.balanceCents + 50000L, withIncome.balanceCents)
+        assertEquals(50000L, withIncome.extraIncomeCents)
     }
 
     @Test

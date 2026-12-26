@@ -346,8 +346,8 @@ fun AddBillDialog(
                 }
             } else {
                 Text(
-                    "收入不进余额，只出现在流水、报表和日历里。" +
-                        "生活费到账已经在账期里计入余额，别重复记。",
+                    "其他收入（兼职、奖学金、礼金等）会直接加到余额；" +
+                        "生活费已包含在账期的「到账」里，记了不会重复加。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Palette.Income
                 )

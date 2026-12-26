@@ -498,7 +498,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 33", db.contains("const val DB_VERSION = 33"))
+        assertTrue("版本号必须是 34", db.contains("const val DB_VERSION = 34"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -604,6 +604,10 @@ class GuardTest {
         assertTrue(
             "缺 oldVersion < 33 分支，老用户升上来手填天数不会倒数、同一页的存量重复也不会合并",
             db.contains("if (oldVersion < 33) addV33(db)")
+        )
+        assertTrue(
+            "缺 oldVersion < 34 分支，老用户升上来收不到 v0.32 的余额口径公告、帮助也不更新",
+            db.contains("if (oldVersion < 34) addV34(db)")
         )
     }
 
@@ -1745,12 +1749,25 @@ class GuardTest {
     }
 
     @Test
-    fun `收入与到账不一致时必须在首页写明差额`() {
-        // 结余 = 收入 − 支出；余额 = 到账 − 支出。两个数摆在同屏，
-        // 差额不写出来就是「同一屏两个还剩多少」，用户只会认为算错了。
+    fun `余额必须计入到账外收入，首页不能再出现结余为正余额为负`() {
+        // v0.32：余额 = 到账 + 到账外收入 − 支出。
+        // 只算到账的话，记了兼职/礼金等其他收入后，上方结余为正、下方余额为负。
+        val floor = src("domain/FloorBudget.kt")
+        assertTrue("生活费分类要与到账对账", floor.contains("const val ALLOWANCE_CATEGORY_ID: String = \"i_allowance\""))
+        assertTrue(
+            "要算出到账外收入",
+            floor.contains("val extraIncome = otherIncome + (allowanceIncome - period.incomeCents).coerceAtLeast(0L)")
+        )
+        assertTrue("余额必须加上到账外收入", floor.contains("period.incomeCents + extraIncome - spent"))
+        assertTrue("必须暴露已计入支出，界面与小部件不能再由余额反推", floor.contains("val spentCents: Long"))
         val home = src("ui/Screens.kt")
-        assertTrue("必须算差额", home.contains("val outsideIncome = periodTotals.income - period.incomeCents"))
-        assertTrue("差额要落到收入的提示行", home.contains("其中到账"))
+        assertTrue("余额卡要摊开到账外收入", home.contains("到账外收入"))
+        assertTrue("已计入支出直接取 spentCents", home.contains("Money.formatYuan(snap.spentCents)"))
+        assertFalse("首页不能再由余额反推已计入支出", home.contains("period.incomeCents - snap.balanceCents"))
+        val widget = src("ui/widget/DailyWidgetProvider.kt")
+        assertTrue("小组件已计入支出取 spentCents", widget.contains("snap.spentCents"))
+        assertFalse("小组件不能再由余额反推支出", widget.contains("cur.incomeCents - snap.balanceCents"))
+        assertTrue("收入提示要说明差额口径", home.contains("其中到账") && home.contains("已计入余额"))
     }
 
     // ---------------- v0.29.4：本期吃饭天数可手动改 ----------------

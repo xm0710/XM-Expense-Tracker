@@ -401,7 +401,7 @@ class DailyWidgetProvider : AppWidgetProvider() {
                     }
                 }
 
-            val periodSpent = (cur.incomeCents - snap.balanceCents).coerceAtLeast(0L)
+            val periodSpent = snap.spentCents.coerceAtLeast(0L)
             val dailyAvg = if (snap.daysElapsed > 0) periodSpent / snap.daysElapsed else 0L
             val debt = runCatching {
                 Ledger.totalDebt(

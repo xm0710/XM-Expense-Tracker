@@ -7,6 +7,44 @@ import com.xm.expense.domain.Dates
 import com.xm.expense.domain.DefaultCategories
 import com.xm.expense.domain.PageMark
 
+/** 内置帮助《怎么用：吃饭安全底线》的当前正文（v0.32 起；老用户升级由 addV34 覆盖）。 */
+private val HELP_DOC_BODY: String = """
+# 怎么用：吃饭安全底线
+
+新版预算只有两个数：**余额** 和 **吃饭安全底线**。
+
+## 余额
+生活费到账建一个账期，填入到账总额。**余额 = 到账总额 + 到账外收入 − 支出**：
+- 到账总额：账期里填的生活费；所有支出（吃饭与不吃饭）都从余额扣
+- 到账外收入：兼职、奖学金、礼金、其他收入会直接加到余额；
+  「生活费」分类与到账是同一笔钱，记了不会重复加
+- 退款会冲减支出，余额跟着回升
+
+## 吃饭安全底线
+- 安全底线 = 剩余天数（含今天）× 每日吃饭保底
+- 每日保底在账期里设置（默认 25 元/天），保底金额就是
+  「每天至少要留出多少吃饭钱」
+- 每过完一天，底线自动降一档；当天吃多吃少不影响底线，
+  省下的钱留在余额里作缓冲
+
+## 保护开关
+- **开启**：非吃饭消费会把余额压到底线以下时，先弹风险提示、
+  由你确认后才记；吃饭支出不受限制，可以消耗底线内的资金
+- **关闭**：不校验底线、无提醒，底线数字仅作展示参考
+
+## 预算提醒
+- 开启后每笔收支入账时推一条普通通知，展示金额、余额与
+  可自由支配额度；点开通知直接回到账本
+- 没有常驻提醒，也不为任何机型做特殊适配
+
+## 导入账单
+导入的账单不参与余额与底线，只进流水与统计。
+
+## 数据在哪
+没有云端，账本只在这台手机上。
+换手机、做备份，用设置里的「导出 JSON」。
+""".trimIndent()
+
 /**
  * 本地 SQLite：纯离线账本的唯一数据源。
  *
@@ -47,7 +85,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *  33 吃饭天数改倒数（v0.31）：periods 加 `floor_days_set_on`（手动天数的设定日）；
          *     顺手把「同一页隔天再读又冒出来」的存量重复待核对按内容键并掉
          */
-        const val DB_VERSION = 33
+        const val DB_VERSION = 34
     }
 
     /**
@@ -238,6 +276,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 31) addV31(db)
         if (oldVersion < 32) addV32(db)
         if (oldVersion < 33) addV33(db)
+        if (oldVersion < 34) addV34(db)
     }
 
     /**
@@ -448,6 +487,23 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         }
         backfillFloorDaysSetOn(db)
         mergeSameReadingCaptures(db)
+        seedDocuments(db)
+    }
+
+    /**
+     * v34（v0.32）：纯口径修正 + 公告，**无表结构变更**。
+     *
+     * ① 首页余额改为「到账 + 到账外收入 − 支出」：其他收入会加到余额里，
+     *    不再出现上方结余为正、下方余额为负的打架；
+     * ② 内置帮助里「余额」一段同步改写，旧文案只说到账 − 支出。
+     */
+    private fun addV34(db: SQLiteDatabase) {
+        db.execSQL(
+            """UPDATE documents
+               SET body_md = ?, updated_at = ?
+               WHERE id = 'doc-v0.5-help'""".trimIndent(),
+            arrayOf(HELP_DOC_BODY, System.currentTimeMillis())
+        )
         seedDocuments(db)
     }
 
@@ -1117,6 +1173,41 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.32', -33, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.32.0-announce",
+                "v0.32.0 更新公告",
+                """
+                # v0.32.0 更新公告
+                > 更新日期：2026-12-26
+
+                这一版修一个看着像「算错了」的问题：**首页上面结余还是正的，下面余额却成了负数**。
+
+                ## 为什么会变负
+                账期里的「到账」只算填进去的生活费。但同一账期里还记了其他收入
+                （兼职、奖学金、礼金、红包……），这些钱是真进账的，以前却一分都没加进余额。
+                于是同屏出现两个数：上面「收入 − 支出」结余 ¥168，下面「到账 − 支出」余额 −¥279。
+
+                ## 现在怎么算
+                **余额 = 到账 + 到账外收入 − 支出**：
+                - 兼职、奖学金、礼金、其他收入 → 直接加到余额
+                - 「生活费」分类与账期到账是同一笔钱 → 不重复加
+                - 余额卡底下把算式摊开：到账 + 到账外收入 − 已计入支出
+
+                这样余额和上方结余对得上，「吃饭底线风险」也不会再误报。
+                **不用改任何账单，升级后余额自动按新口径重算。**
+
+                ## 顺带
+                余额卡与桌面小组件的「已计入支出」改成直接取支出合计，不再由余额反推。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents
@@ -2453,39 +2544,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
             arrayOf(
                 "doc-v0.5-help",
                 "怎么用：吃饭安全底线",
-                """
-                # 怎么用：吃饭安全底线
-
-                新版预算只有两个数：**余额** 和 **吃饭安全底线**。
-
-                ## 余额
-                生活费到账建一个账期，填入到账总额。所有支出（吃饭与不吃饭）
-                都从同一个余额扣；退款会冲减支出。
-
-                ## 吃饭安全底线
-                - 安全底线 = 剩余天数（含今天）× 每日吃饭保底
-                - 每日保底在账期里设置（默认 25 元/天），保底金额就是
-                  「每天至少要留出多少吃饭钱」
-                - 每过完一天，底线自动降一档；当天吃多吃少不影响底线，
-                  省下的钱留在余额里作缓冲
-
-                ## 保护开关
-                - **开启**：非吃饭消费会把余额压到底线以下时，先弹风险提示、
-                  由你确认后才记；吃饭支出不受限制，可以消耗底线内的资金
-                - **关闭**：不校验底线、无提醒，底线数字仅作展示参考
-
-                ## 预算提醒
-                - 开启后每笔收支入账时推一条普通通知，展示金额、余额与
-                  可自由支配额度；点开通知直接回到账本
-                - 没有常驻提醒，也不为任何机型做特殊适配
-
-                ## 导入账单
-                导入的账单不参与余额与底线，只进流水与统计。
-
-                ## 数据在哪
-                没有云端，账本只在这台手机上。
-                换手机、做备份，用设置里的「导出 JSON」。
-                """.trimIndent(),
+                HELP_DOC_BODY,
                 now,
                 now
             )

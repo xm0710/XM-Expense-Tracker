@@ -3,7 +3,14 @@ package com.xm.expense.domain
 /**
  * 吃饭安全底线模型（v0.10 起取代多池预算）。
  *
- * 账本只有一个余额：**余额 = 到账总额 − 已计入支出**（吃饭与不吃饭都从同一个余额扣）。
+ * 账本只有一个余额：**余额 = 到账总额 + 到账外收入 − 已计入支出**
+ * （吃饭与不吃饭都从同一个余额扣）。
+ *
+ * 为什么有「到账外收入」（v0.32）：到账只填了生活费，但同一账期里还会记
+ * 兼职、奖学金、礼金、退款之类收入账单；这些钱是真进了口袋的。以前收入一律
+ * 不进余额，于是首页上方「结余 ¥168」、下方「余额 −¥279」同屏打架，
+ * 还会误报「吃饭底线风险」。现在生活费仍与到账对账、不重复计，
+ * 其余收入直接加到余额里——余额与结余对得上。
  * 唯一的保护区是「吃饭安全底线」：
  *
  *  - **安全底线 = 剩余天数 × 每日吃饭保底**。剩余天数含今天——今天还没过完，
@@ -33,6 +40,12 @@ object FloorBudget {
     fun isMeal(categoryId: String): Boolean = categoryId in MEAL_CATEGORY_IDS
 
     /**
+     * 「生活费」分类 id：这笔收入与账期里的「到账总额」是同一笔钱，不重复加进余额。
+     * 记的生活费超过到账的部分仍按到账外收入算（很少见，但不能让钱凭空消失）。
+     */
+    const val ALLOWANCE_CATEGORY_ID: String = "i_allowance"
+
+    /**
      * 某个账期在「今天」的完整快照，界面、记账弹窗、小组件共用同一份口径。
      */
     data class Snapshot(
@@ -60,10 +73,15 @@ object FloorBudget {
         /** 每日吃饭保底（分/天） */
         val mealFloorDailyCents: Long,
         /**
-         * 余额 = 到账总额 − 已计入支出（吃饭不吃饭都在内）。
-         * 退款冲减支出、收入只是事实不进余额（生活费已经在到账里算过一次）。
+         * 余额 = 到账总额 + 到账外收入 − 已计入支出（吃饭不吃饭都在内）。
+         * 退款冲减支出；生活费收入与到账对账不重复计，其余收入（兼职/奖学金/礼金/其他）
+         * 直接加进余额（v0.32）。
          */
         val balanceCents: Long,
+        /** 本账期已计入的支出合计（已退款冲减）；界面展示「到账 − 支出」用这个，别用余额反推。 */
+        val spentCents: Long,
+        /** 到账外收入：非生活费收入 + 记的生活费中超过到账的部分（v0.32）。 */
+        val extraIncomeCents: Long,
         /** 吃饭安全底线 = [floorDays] × 每日吃饭保底 */
         val safeFloorCents: Long,
         /** 可自由支配 = 余额 − 安全底线。可为负：负数就是已经动用了吃饭的钱。 */
@@ -98,7 +116,8 @@ object FloorBudget {
      * 计算快照。
      *
      * 过滤口径与旧 Budget.snapshot 保持同一套纪律：
-     *  - 收入不进余额（生活费到账已经计入，再记一笔收入会双重计数）；
+     *  - 收入分两类（v0.32）：生活费与「到账总额」对账、不重复计；
+     *    其他收入（兼职/奖学金/礼金/其他收入）计入余额；记的生活费超过到账的部分也计入；
      *  - 导入的历史账单不进余额（导入的是事实不是本期的计划，
      *    要让它占余额得在导入时勾「计入余额」→ imported = false）；
      *  - 「不计入本账期」（报销/垫付）不进余额；
@@ -132,11 +151,18 @@ object FloorBudget {
         val lastCountedDay = if (today > period.endDate) period.endDate else today
         var spent = 0L
         var mealSpent = 0L
+        var allowanceIncome = 0L
+        var otherIncome = 0L
         for (b in bills) {
-            if (b.type == BillType.INCOME) continue
             if (b.imported) continue
             if (b.excludedFromPeriod) continue
             if (b.date < period.startDate || b.date > lastCountedDay) continue
+            if (b.type == BillType.INCOME) {
+                // 生活费与账期「到账」对应，不重复加；其余收入是真进账，加到余额（v0.32）
+                if (b.categoryId == ALLOWANCE_CATEGORY_ID) allowanceIncome += b.amountCents
+                else otherIncome += b.amountCents
+                continue
+            }
             // 退款冲减支出：钱退回来了，余额就回去
             val delta = when (b.type) {
                 BillType.EXPENSE -> b.amountCents
@@ -147,7 +173,9 @@ object FloorBudget {
             if (b.type == BillType.EXPENSE && isMeal(b.categoryId)) mealSpent += b.amountCents
         }
 
-        val balance = (period.incomeCents - spent).coerceAtLeast(Long.MIN_VALUE / 2)
+        // 记的生活费超过账期到账的部分也算到账外收入，避免多记的钱看不见
+        val extraIncome = otherIncome + (allowanceIncome - period.incomeCents).coerceAtLeast(0L)
+        val balance = (period.incomeCents + extraIncome - spent).coerceAtLeast(Long.MIN_VALUE / 2)
         val rate = if (autoFloorDaily) autoFloorRate(period, totalDays) else period.floorDailyCents
         // v0.29.4：预算用的是「还要吃几天饭」，不是「日历上还剩几天」。
         // v0.31：手填的天数**每天自动减 1**——填的是「从设定那天起还要吃几天」。
@@ -173,6 +201,8 @@ object FloorBudget {
             floorDaysManual = manualDays != null,
             mealFloorDailyCents = rate,
             balanceCents = balance,
+            spentCents = spent,
+            extraIncomeCents = extraIncome,
             safeFloorCents = floor,
             freeCents = balance - floor,
             mealSpentCents = mealSpent
@@ -209,6 +239,8 @@ object FloorBudget {
         floorDaysManual = false,
         mealFloorDailyCents = period.floorDailyCents,
         balanceCents = period.incomeCents,
+        spentCents = 0L,
+        extraIncomeCents = 0L,
         safeFloorCents = 0L,
         freeCents = period.incomeCents,
         mealSpentCents = 0L

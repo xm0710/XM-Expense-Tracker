@@ -154,7 +154,7 @@ class AppState(context: Context) {
     val expenseCategories: List<Category>
         get() = categories.filter { !it.isIncome }
 
-    /** 收入分类：记收入时可选，不进余额。 */
+    /** 收入分类：记收入时可选。生活费与到账对账不重复计，其他收入加到余额。 */
     val incomeCategories: List<Category>
         get() = categories.filter { it.isIncome }
 
@@ -518,7 +518,8 @@ class AppState(context: Context) {
      *
      * 支出只有一个来源：余额。吃饭不吃饭都在内，不再分池；
      * 底线校验由调用方先用 [previewBill] 弹确认（人确认后照记，不在这里二次拦）。
-     * 收入只是事实记录：不进余额、不影响安全底线（底线只在支出时才被问到），
+     * 收入中「生活费」与到账对账不重复计，其他收入加到余额（v0.32，见 FloorBudget）；
+     * 收入不影响安全底线（底线只在支出时才被问到），
      * 归属到覆盖该日期的账期（没有就挂到当前账期，因为 bills 表有外键）。
      *
      * @return 失败原因；null = 成功
@@ -551,7 +552,7 @@ class AppState(context: Context) {
         if (amountCents <= 0L) return "金额必须大于 0"
         if (!Dates.isValid(date)) return "日期格式不对，应为 yyyy-MM-dd"
 
-        // ---- 收入：只是事实，不进余额 ----
+        // ---- 收入：生活费与到账对账，其他收入计入余额（v0.32） ----
         if (type == BillType.INCOME) {
             val host = periodCovering(date) ?: period ?: return "先创建一个账期"
             repo.insertBill(

@@ -474,7 +474,7 @@ data class Category(
     val name: String,
     val defaultNeed: NeedType,
     val sortOrder: Int = 0,
-    /** 收入分类：只在记收入时可选，不参与三池与日均计算。 */
+    /** 收入分类：只在记收入时可选；生活费不重复计、其他收入计入余额。 */
     val isIncome: Boolean = false
 )
 
@@ -605,9 +605,9 @@ object DefaultCategories {
     /**
      * 收入分类。
      *
-     * 收入不进三池：生活费到账已经在「账期」里拆分过了，
-     * 再记一笔收入会让同一笔钱被算两次。收入只在流水/报表/日历里出现，
-     * 用来回答「这个月到底进账多少、花了多少」。
+     * 生活费对应账期里的「到账总额」，不重复进余额；
+     * 其他收入（兼职、奖学金、礼金、其他收入）会计入余额（v0.32）。
+     * 所有收入仍进流水/报表/日历，用来回答「这个月到底进账多少、花了多少」。
      */
     val INCOME_SEED: List<Category> = listOf(
         Category("i_allowance", "生活费", NeedType.NEED, 100, isIncome = true),
