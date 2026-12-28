@@ -564,13 +564,29 @@ fun AppRoot(
         }
     }
 
-    if (showAddBill) AddBillDialog(state = state, onDismiss = { showAddBill = false })
+    if (showAddBill) {
+        AddBillDialog(
+            state = state,
+            onDismiss = { showAddBill = false },
+            onSaved = { toast = it }
+        )
+    }
     if (showMealFloor) MealFloorDialog(state = state, onDismiss = { showMealFloor = false })
     draft?.let { d ->
-        AddBillDialog(state = state, onDismiss = { draft = null }, draft = d)
+        AddBillDialog(
+            state = state,
+            onDismiss = { draft = null },
+            draft = d,
+            onSaved = { toast = it }
+        )
     }
     editingBill?.let { b ->
-        AddBillDialog(state = state, onDismiss = { editingBill = null }, editing = b)
+        AddBillDialog(
+            state = state,
+            onDismiss = { editingBill = null },
+            editing = b,
+            onSaved = { toast = it }
+        )
     }
     if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
     if (showEditPeriod) EditPeriodDialog(state) { showEditPeriod = false }

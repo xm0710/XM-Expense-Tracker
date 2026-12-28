@@ -27,7 +27,7 @@
     <string name="remind_channel">核对提醒</string>
     <string name="remind_channel_desc">每天到点提醒你核对捕获到的支付记录。没有待核对记录时不会打扰。</string>
     <string name="remind_title">有 %1$d 笔待核对</string>
-    <string name="remind_text_plain">捕获到的支付还没确认，点一下核对</string>
+    <string name="remind_text_plain">%1$d 笔捕获支付还没确认，点一下核对</string>
     <string name="remind_text_detail">%1$s 等 %2$d 笔，点一下核对</string>
 
     <!-- 桌面小组件 · 每日视图 -->
@@ -63,4 +63,6 @@
     <string name="capture_notify_text">%1$s · 点一下确认入账</string>
     <string name="capture_notify_text_plain">新捕获一笔，点一下确认分类与刚需/弹性</string>
     <string name="capture_notify_more">另有 %1$d 笔待核对</string>
+    <string name="capture_notify_many_title">%1$d 笔账单待确认</string>
+    <string name="capture_action_ignore">忽略本笔</string>
 </resources>

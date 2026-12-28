@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.data.Prefs
 import com.xm.expense.domain.ReminderPlan
-import com.xm.expense.util.island.PromotedIsland
 
 /**
  * 通知提醒（v0.16）：**总闸 + 三类各一个开关**。
@@ -61,20 +60,10 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
     ) { granted ->
         if (granted) {
             state.applyNotifyEnabled(true)
-            onMessage("已开启：三类通知都会推")
+            onMessage("已开启：待核对和每日提醒会按设置推送")
         } else {
             onMessage("通知权限被拒绝，提醒发不出来；可在系统设置里重新允许")
         }
-    }
-
-    // Android 16 的「提升通知」：没有它，岛卡片不会出现（普通通知还照常弹）。
-    val promotedPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        onMessage(
-            if (granted) "已允许提升通知，再点一次「岛自检」看岛"
-            else "提升通知被拒：岛不会出现，可去系统设置 → 通知 → 提升通知里允许"
-        )
     }
 
     fun turnOn() {
@@ -85,7 +74,7 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
             permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
             state.applyNotifyEnabled(true)
-            onMessage("已开启：三类通知都会推")
+            onMessage("已开启：待核对和每日提醒会按设置推送")
         }
     }
 
@@ -99,21 +88,22 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
                     next -> turnOn()
                     else -> {
                         state.applyNotifyEnabled(false)
-                        onMessage("已关闭：三类通知全部静默，定时提醒也一并取消")
+                        onMessage("已关闭：待核对和每日提醒静默，定时提醒一并取消；应用内记账提示不受影响")
                     }
                 }
             },
             desc = if (state.notifyEnabled) {
-                val on = listOf(state.notifyTransaction, state.notifyCapture, state.notifyCheck).count { it }
-                if (on == 3) "总闸开着 · 三类都在响" else "总闸开着 · 三类里有 $on 类在响"
+                val on = listOf(state.notifyCapture, state.notifyCheck).count { it }
+                if (on == 2) "总闸开着 · 待确认和每日提醒都会工作" else "总闸开着 · 两个提醒里有 $on 个开启"
             } else {
-                "全部静默 · 打开后按各分开关恢复"
+                "系统提醒静默 · 应用内记账提示仍可单独使用"
             }
         )
 
         DividerLine()
         Text(
-            if (state.notifyEnabled) "三类各管各的，总开关是总闸" else "总闸关着：三类都静默，分开关只记选择",
+            if (state.notifyEnabled) "待确认和每日提醒各管各的；记账成功提示只在应用内显示"
+            else "系统提醒已关闭；应用内记账提示不受总闸影响",
             style = LabelStyle,
             color = Palette.Muted
         )
@@ -122,14 +112,14 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
         // v0.16：三行右侧的「开 / 关」换成了真开关。
         // 之前只是文字，用户想「回执照推、核对比安静」时只能把三类一起关。
         NotifyKindRow(
-            title = "收支回执",
-            desc = "记完一笔，推金额、余额与可花额度",
+            title = "记账成功提示",
+            desc = "手动记账、确认入账或保存修改后，在应用内轻提示",
             checked = state.notifyTransaction,
-            gateOn = state.notifyEnabled,
+            gateOn = true,
             accent = Palette.Ink,
             onCheckedChange = { next ->
                 state.applyNotifyTransaction(next)
-                onMessage(if (next) "收支回执已打开" else "收支回执已关闭，另外两类不受影响")
+                onMessage(if (next) "记账成功提示已打开" else "记账成功提示已关闭，系统提醒不受影响")
             }
         )
         Spacer(Modifier.height(8.dp))
@@ -196,79 +186,12 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
             )
         }
 
-        // v0.15.1：把「能不能上岛」变成可点的自检。
-        // v0.14 删掉实验台后，岛上不上得去只能靠猜；这里用与生产完全相同的一条路径发样本卡。
         DividerLine()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostButton(
-                "岛自检",
-                onClick = {
-                    val keys = state.islandSelfTest()
-                    onMessage(
-                        when {
-                            keys < 0 -> "通知权限没开，先允许通知再自检"
-                            keys == 0 -> "样本卡没发出去（无渠道或投递被拦），先点「现在试一次」确认通知通"
-                            else -> "已发样本卡（$keys 个岛键，正常 8）：岛应显示 ${state.islandHoldSec} 秒。" +
-                                "提升申请——" + state.islandPromoteNote() +
-                                "；掐网闸门——" + state.islandGateNote()
-                        }
-                    )
-                },
-                enabled = state.notifyEnabled,
-                modifier = Modifier.weight(1f)
-            )
-            GhostButton(
-                if (state.needsPromotedPermission()) "授权提升通知" else "提升通知已就绪",
-                onClick = {
-                    if (Build.VERSION.SDK_INT >= 36) {
-                        promotedPermission.launch(PromotedIsland.PERMISSION_PROMOTED)
-                    } else {
-                        onMessage("这台机器不是 Android 16，没有提升通道，直接点「岛自检」看岛")
-                    }
-                },
-                enabled = state.needsPromotedPermission(),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // v0.19.0：撤掉「模板对照」三连按钮。
-        // 反汇编参考 App 后已确认 leftTemplate 本来就是 1，v0.18 三个候选值真机上毫无变化，
-        // 这不是旋钮；左区不显示图标的真因是图标类型（资源 Icon → 位图 Icon），已在投递层修掉。
-
-        // v0.29.2：岛卡停留时长做成设置项。
-        // 以前写死 20 秒，想换 15 或 30 就得改代码重新出包——这个档位本来就不该由开发者定。
-        // 四档是「够看清」到「够读完」的常用区间；再长就会把状态栏当横幅用。
-        DividerLine()
-        Text("超级岛停留", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
-            color = if (state.notifyEnabled) Palette.Ink else Palette.Muted)
+        Text("展示方式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Text(
-            if (state.notifyEnabled) {
-                "岛卡到点自动收：系统侧到期 + 本机兜底，两处用同一个数"
-            } else {
-                "通知提醒关着，这里只记选择"
-            },
-            style = LabelStyle,
-            color = Palette.Muted
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            PromotedIsland.HOLD_SEC_OPTIONS.forEach { sec ->
-                ChoiceChip(
-                    label = "${sec}s",
-                    selected = state.islandHoldSec == sec,
-                    color = Palette.Ink,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        state.applyIslandHold(sec)
-                        onMessage(
-                            "超级岛以后停留 ${sec} 秒；已经弹出的那张按原时长走，下一张生效"
-                        )
-                    }
-                )
-            }
-        }
-        Text(
-            "当前：${state.islandHoldSec} 秒 · 默认 ${Prefs.DEFAULT_ISLAND_HOLD_SEC} 秒",
+            "待核对通知使用系统普通高优先级提醒，并提供「查看」和「忽略本笔」。" +
+                "是否进一步显示为小米焦点通知或超级岛，取决于系统版本、应用权益和审核结果；" +
+                "未获得官方能力时不会通过中断小米服务框架网络来强行上岛。",
             style = LabelStyle,
             color = Palette.Muted
         )

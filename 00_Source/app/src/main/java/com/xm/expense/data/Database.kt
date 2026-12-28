@@ -84,8 +84,10 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     并把历史遗留的同页/同价重复待核对合并成一条
          *  33 吃饭天数改倒数（v0.31）：periods 加 `floor_days_set_on`（手动天数的设定日）；
          *     顺手把「同一页隔天再读又冒出来」的存量重复待核对按内容键并掉
+         *  34 纯公告与帮助文案更新（v0.32 余额口径）
+         *  35 纯公告（v0.33.0-beta1 通知链路调整），无结构变更
          */
-        const val DB_VERSION = 34
+        const val DB_VERSION = 35
     }
 
     /**
@@ -277,6 +279,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 32) addV32(db)
         if (oldVersion < 33) addV33(db)
         if (oldVersion < 34) addV34(db)
+        if (oldVersion < 35) addV35(db)
     }
 
     /**
@@ -504,6 +507,11 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                WHERE id = 'doc-v0.5-help'""".trimIndent(),
             arrayOf(HELP_DOC_BODY, System.currentTimeMillis())
         )
+        seedDocuments(db)
+    }
+
+    /** v35：纯公告版本（v0.33.0-beta1 通知链路调整），无结构变更。 */
+    private fun addV35(db: SQLiteDatabase) {
         seedDocuments(db)
     }
 
@@ -1173,6 +1181,34 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         //
         // 关于页只显示最近 5 条（SettingsPage.RECENT_ANNOUNCEMENT_COUNT），
         // 所以这里每条都要能独立站住：标题说版本、正文说这一版真改了什么。
+
+        db.execSQL(
+            """INSERT OR IGNORE INTO documents
+               (id, kind, title, body_md, version_tag, sort_order, is_read, published_at, updated_at)
+               VALUES (?, 'ANNOUNCEMENT', ?, ?, 'v0.33', -34, 0, ?, ?)""",
+            arrayOf(
+                "doc-v0.33.0-beta1-announce",
+                "v0.33.0-beta1 更新公告",
+                """
+                # v0.33.0-beta1 更新公告
+                > 更新日期：2026-12-28
+
+                这是一个通知链路测试版，主要把不稳定的“强行上岛”方案换回更可靠的系统通知。
+
+                ## 本次调整
+                - 自动识别到支付后，会明确提示有一笔账单待确认。
+                - 待确认通知支持直接“忽略本笔”，点击通知主体进入待核对页。
+                - 多笔待核对会合并成一条通知；全部处理完后通知自动消失。
+                - 手动记账、确认入账和保存修改后，改为在应用内显示轻提示。
+                - 每日核对只在仍有待处理记录时提醒。
+                - 不再通过中断小米服务框架网络或专用前台服务尝试触发超级岛。
+
+                小米焦点通知/超级岛需要正式开发者能力与审核；未开通时会使用普通高优先级通知，优先保证提醒可达。
+                """.trimIndent(),
+                now,
+                now
+            )
+        )
 
         db.execSQL(
             """INSERT OR IGNORE INTO documents

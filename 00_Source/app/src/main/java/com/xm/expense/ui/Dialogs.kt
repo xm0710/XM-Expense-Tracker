@@ -110,7 +110,8 @@ fun AddBillDialog(
     state: AppState,
     onDismiss: () -> Unit,
     draft: BillDraft? = null,
-    editing: Bill? = null
+    editing: Bill? = null,
+    onSaved: (String) -> Unit = {}
 ) {
     val period = state.period ?: return
     // 改老账单时，日期范围要按它自己所属的账期算，而不是当前账期——
@@ -242,6 +243,24 @@ fun AddBillDialog(
                 refundOfBillId = if (isRefund) refundOf else ""
             )
         }
+    }
+
+    fun savedMessage(): String = when {
+        editing != null -> "已保存改动"
+        !draft?.captureId.isNullOrBlank() -> "已确认入账"
+        type == BillType.INCOME -> "已记收入"
+        type == BillType.REFUND -> "已记退款"
+        else -> "已记支出"
+    }
+
+    fun submitAndClose(cents: Long) {
+        val err = submit(cents)
+        if (err != null) {
+            error = err
+            return
+        }
+        if (state.notifyTransaction) onSaved(savedMessage())
+        onDismiss()
     }
 
     val title = when {
@@ -465,8 +484,7 @@ fun AddBillDialog(
                         floorRisk = risk
                         return@PrimaryButton
                     }
-                    val err = submit(cents)
-                    if (err != null) error = err else onDismiss()
+                    submitAndClose(cents)
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -527,9 +545,8 @@ fun AddBillDialog(
                 GhostButton("算了，不买", { floorRisk = null }, modifier = Modifier.weight(1f))
                 PrimaryButton("确认，照记", {
                     val cents = Money.parseYuan(amount) ?: 0L
-                    val err = submit(cents)
                     floorRisk = null
-                    if (err != null) error = err else onDismiss()
+                    submitAndClose(cents)
                 }, modifier = Modifier.weight(1f))
             }
         }

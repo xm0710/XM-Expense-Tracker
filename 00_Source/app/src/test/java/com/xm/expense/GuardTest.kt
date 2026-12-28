@@ -46,43 +46,54 @@ class GuardTest {
     // ---------------- 通知上岛 ----------------
 
     @Test
-    fun `三类通知必须走同一个岛投递口，不许各自直发`() {
-        // v0.15 的坑：岛链路被整条删掉后，三类通知各自 NotificationManager.notify，
-        // 结果一条都上不了岛，而且没有自检入口，真机上根本判断不出是哪次改动弄坏的。
-        // 约定：岛参数只有一份实现，三类通知都必须经它投递。
-        val entry = src("util/island/PromotedIsland.kt")
-        assertTrue("投递口必须有 post()", entry.contains("fun post("))
-        assertTrue("必须挂 superx 模板参数", entry.contains("KEY_TEMPLATE"))
-        assertTrue("必须挂 island_data", entry.contains("KEY_ISLAND_DATA"))
-        assertTrue("岛卡片必须限时收回", entry.contains("fun holdMs("))
+    fun `待核对通知必须统一聚合，收支回执只发普通通知`() {
+        val pending = src("util/PendingCaptureNotifier.kt")
+        assertTrue("待确认即时提醒必须走统一通知器", pending.contains("fun notifyCaptured("))
+        assertTrue("每日核对必须更新同一条待办通知", pending.contains("fun notifyDaily("))
+        assertTrue("处理后必须能同步更新或撤卡", pending.contains("fun syncAfterDataChange("))
+        assertTrue("通知必须提供忽略操作", pending.contains("ACTION_IGNORE"))
+
+        assertTrue(
+            "CaptureNotify 只能做薄入口，不能再维护第二套通知",
+            src("util/CaptureNotify.kt").contains("PendingCaptureNotifier.notifyCaptured")
+        )
+        assertTrue(
+            "CheckReminder 只能负责闹钟和待办查询，展示交给统一通知器",
+            src("util/CheckReminder.kt").contains("PendingCaptureNotifier.notifyDaily")
+        )
+
+        val transaction = src("util/TransactionNotify.kt")
+        assertTrue("收支系统通知必须直接使用标准 NotificationManager", transaction.contains("nm.notify(NOTIFY_ID, n)"))
+        assertFalse("主路径不许再调用私有岛投递口", transaction.contains("PromotedIsland"))
 
         listOf(
-            "util/TransactionNotify.kt",
+            "util/PendingCaptureNotifier.kt",
             "util/CaptureNotify.kt",
-            "util/CheckReminder.kt"
+            "util/CheckReminder.kt",
+            "util/TransactionNotify.kt",
+            "ui/AppState.kt"
         ).forEach { path ->
             val body = src(path)
-            assertTrue("$path 必须经 PromotedIsland.post 投递", body.contains("PromotedIsland.post("))
-            assertFalse(
-                "$path 不许自己 notify（会漏掉岛参数，直接退回普通通知）",
-                Regex("""\bnm\.notify\(""").containsMatchIn(body)
-            )
+            assertFalse("$path 主链路不许掐小米服务框架网络", body.contains("XmsfGate"))
+            assertFalse("$path 主链路不许启动专用岛前台服务", body.contains("IslandPostService"))
         }
     }
 
     @Test
-    fun `上岛所需权限与自检入口必须都在`() {
-        assertTrue(
-            "缺 POST_PROMOTED_NOTIFICATIONS：Android 16 上没有它岛根本不出现",
+    fun `新方案不再申请提升通知权限或展示岛自检入口`() {
+        assertFalse(
+            "未取得小米正式权益前不声明 Android 提升通知权限",
             manifest().contains("android.permission.POST_PROMOTED_NOTIFICATIONS")
         )
-        val panel = src("ui/NotifyPanel.kt")
-        assertTrue("设置页必须有岛自检入口，否则没法验证", panel.contains("岛自检"))
-        assertTrue("设置页必须能申请提升通知权限", panel.contains("PromotedIsland.PERMISSION_PROMOTED"))
-        assertTrue(
-            "自检必须走生产同一条投递路径",
-            src("util/island/PromotedIsland.kt").contains("fun selfTest(")
+        assertFalse(
+            "不再为私有岛方案声明 specialUse 前台服务",
+            manifest().contains("IslandPostService") ||
+                manifest().contains("FOREGROUND_SERVICE_SPECIAL_USE")
         )
+        val panel = src("ui/NotifyPanel.kt")
+        assertFalse("设置页不再提供依赖掐网的岛自检", panel.contains("岛自检"))
+        assertFalse("设置页不再申请私有提升通知权限", panel.contains("PERMISSION_PROMOTED"))
+        assertTrue("设置页必须说明系统焦点/超级岛能力取决于官方权益", panel.contains("小米焦点通知或超级岛"))
     }
 
     // ---------------- 权限边界 ----------------
@@ -274,7 +285,10 @@ class GuardTest {
         val code = Regex("""versionCode\s*=\s*(\d+)""").find(g)?.groupValues?.get(1)?.toInt()
             ?: error("找不到 versionCode")
 
-        assertTrue("版本号必须形如 1.23 / 0.4", Regex("""^\d+\.\d+(\.\d+)?$""").matches(name))
+        assertTrue(
+            "版本号必须形如 1.23 / 0.33.0 / 0.33.0-beta1",
+            Regex("""^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$""").matches(name)
+        )
         val parts = name.split(".")
         val expectedMin = parts[0].toInt() * 10 + parts[1].toInt()
         assertTrue(
@@ -498,7 +512,7 @@ class GuardTest {
     @Test
     fun `DB_VERSION 13 必须有对应的升级分支`() {
         val db = src("data/Database.kt")
-        assertTrue("版本号必须是 34", db.contains("const val DB_VERSION = 34"))
+        assertTrue("版本号必须是 35", db.contains("const val DB_VERSION = 35"))
         // 逐级升级分支一个都不能丢：老用户要逐级升，跳级会漏列
         assertTrue("缺 oldVersion < 7 分支，v6 老用户升上来会没有吃好档列", db.contains("if (oldVersion < 7) addV7(db)"))
         assertTrue(
@@ -609,6 +623,10 @@ class GuardTest {
             "缺 oldVersion < 34 分支，老用户升上来收不到 v0.32 的余额口径公告、帮助也不更新",
             db.contains("if (oldVersion < 34) addV34(db)")
         )
+        assertTrue(
+            "缺 oldVersion < 35 分支，老用户升上来收不到 v0.33 beta 的通知调整公告",
+            db.contains("if (oldVersion < 35) addV35(db)")
+        )
     }
 
     @Test
@@ -690,32 +708,33 @@ class GuardTest {
     }
 
     @Test
-    fun `三类通知受总闸与本类开关双重约束`() {
-        // v0.15 曾经只留一个总开关；v0.16 按用户要求把三类各自的「开/关」文字换成了真开关，
-        // 但总闸不能失效：**关掉总闸必须全静默**，所以每一类都得同时读两道。
-        val kinds = mapOf(
-            "util/TransactionNotify.kt" to "notifyTransaction",
-            "util/CaptureNotify.kt" to "notifyCapture",
-            "util/CheckReminder.kt" to "notifyCheck"
+    fun `待核对提醒受总闸和分开关约束，手动记账走应用内提示`() {
+        val pending = src("util/PendingCaptureNotifier.kt")
+        assertTrue(
+            "即时捕获通知必须同时读总闸和待确认开关",
+            pending.contains("!prefs.notifyEnabled || !prefs.notifyCapture")
         )
-        kinds.forEach { (file, key) ->
-            val body = src(file)
-            assertTrue(
-                "$file 必须真的读总闸 Prefs.notifyEnabled（关总闸要全静默）",
-                Regex("(Prefs\\(app\\)|prefs)\\.notifyEnabled").containsMatchIn(body)
-            )
-            assertTrue("$file 必须真的读本类开关 $key", body.contains("prefs.$key"))
-        }
-        // 分开关的默认值必须是开：升级上来的用户行为不该因为多了三个开关就少收提醒
+
+        val reminder = src("util/CheckReminder.kt")
+        assertTrue(
+            "每日闹钟触发时必须同时读总闸和每日核对开关",
+            reminder.contains("!prefs.notifyEnabled || !prefs.notifyCheck")
+        )
+
+        val dialogs = src("ui/Dialogs.kt")
+        assertTrue("手动记账成功提示必须受原有提示偏好控制", dialogs.contains("state.notifyTransaction"))
+        assertTrue("保存成功后必须把文案交给界面轻提示", dialogs.contains("onSaved(savedMessage())"))
+
+        // 分开关的默认值必须是开：升级上来的用户行为不该因为改造而少收提醒。
         val prefs = src("data/Prefs.kt")
-        kinds.values.forEach { key ->
+        listOf("notifyTransaction", "notifyCapture", "notifyCheck").forEach { key ->
             assertTrue(
                 "$key 必须默认开（升级后行为不变）",
                 Regex("""var $key: Boolean\s*\n\s*get\(\) = sp\.getBoolean\([^)]*,\s*true\)""")
                     .containsMatchIn(prefs)
             )
         }
-        // 旧的三处独立开关名不许再回来
+
         val root = File(moduleRoot, "src/main/java")
         val offenders = root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
@@ -737,27 +756,27 @@ class GuardTest {
     }
 
     @Test
-    fun `待确认提醒必须与收支提醒用不同通知 id`() {
-        // 共用一个 id 会被系统当成同一条通知刷新：记账回执和待确认会互相顶掉，
-        // 用户永远只能看到后到的那一类。
+    fun `待核对聚合通知必须与收支通知用不同 id，并清理旧每日提醒 id`() {
         val budgetId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/TransactionNotify.kt"))?.groupValues?.get(1)
-        val captureId = Regex("NOTIFY_ID\\s*=\\s*(\\d+)").find(src("util/CaptureNotify.kt"))?.groupValues?.get(1)
+        val pending = src("util/PendingCaptureNotifier.kt")
+        val captureId = Regex("const val NOTIFY_ID\\s*=\\s*(\\d+)").find(pending)?.groupValues?.get(1)
         assertTrue("收支提醒的通知 id 必须能读出来", budgetId != null)
-        assertTrue("待确认提醒的通知 id 必须能读出来", captureId != null)
-        assertFalse("两路提醒必须用不同通知 id，否则互相覆盖", budgetId == captureId)
+        assertTrue("待核对通知 id 必须能读出来", captureId != null)
+        assertFalse("收支通知和待核对通知必须分开，否则会互相覆盖", budgetId == captureId)
+        assertTrue("必须撤销旧版每日提醒通知", pending.contains("LEGACY_REMINDER_ID = 4202"))
     }
 
     @Test
-    fun `三类提醒必须是标准通知，岛参数只做装饰`() {
+    fun `在用提醒必须是标准通知，不塞私有岛协议`() {
         // v0.15.1 的取舍：岛参数是「装饰层」——能不能弹只由 POST_NOTIFICATIONS 决定，
         // 系统不认岛参数时仍必须是一条能弹、点得开的普通通知（v0.12 就栽在「认不出就整条消失」）。
         // 所以三类文件只负责造一条标准通知，投递统一交给 PromotedIsland（见上一条守卫）。
-        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
+        for (file in listOf("util/TransactionNotify.kt", "util/PendingCaptureNotifier.kt")) {
             val body = src(file)
-            assertTrue("$file 必须用通知 Builder 造标准通知", body.contains("PromotedIsland.newBuilder("))
+            assertTrue("$file 必须使用 AndroidX 标准通知 Builder", body.contains("NotificationCompat.Builder("))
             // 小图标必须是**应用图标位图**本身：v0.22.0 之前给的是单色剪影 ic_notify，
             // 系统按剪影画，左区就成了染色圆里的三条白杠——用户的原话是「我要的是 app 的图标」
-            assertTrue("$file 通知小图标必须是应用图标位图", body.contains("setSmallIcon(PromotedIsland.notifyIcon("))
+            assertTrue("$file 必须设置通知小图标", body.contains("setSmallIcon("))
             assertFalse("$file 不许借媒体样式换岛皮肤（皮肤该由岛协议决定）", body.contains("MediaStyle"))
             assertFalse("$file 不许自己 setOngoing（收回由投递口统一计时）", body.contains("setOngoing("))
             assertFalse(
@@ -765,6 +784,12 @@ class GuardTest {
                 body.contains("notification.superx") || body.contains("miui.focus") || body.contains("island_data")
             )
         }
+
+        val pending = src("util/PendingCaptureNotifier.kt")
+        assertTrue("待核对通知必须能点回待核对页", pending.contains("putExtra(CheckReminder.EXTRA_OPEN_CAPTURES, true)"))
+        assertTrue("待核对通知必须提供忽略操作", pending.contains("addAction("))
+        assertTrue("忽略操作必须接到 BroadcastReceiver", pending.contains("CaptureActionReceiver::class.java"))
+
         assertFalse(
             "单色剪影资源 ic_notify 已随 v0.22.0 删除（小图标直接用应用图标位图），不许复活",
             File(moduleRoot, "src/main/res/drawable/ic_notify.xml").exists()
@@ -822,7 +847,7 @@ class GuardTest {
             .substringBefore("/**")
         assertTrue("自检卡必须带点击意图", sample.contains("setContentIntent("))
         assertTrue("自检卡必须真的指向本应用", sample.contains("openApp("))
-        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
+        for (file in listOf("util/TransactionNotify.kt", "util/PendingCaptureNotifier.kt")) {
             assertTrue("$file 必须给通知挂点击意图", src(file).contains("setContentIntent("))
         }
     }
@@ -852,57 +877,28 @@ class GuardTest {
     }
 
     @Test
-    fun `提升通知必须真的向系统申请`() {
-        // v0.25：Android 16 的「超级岛」＝系统提升通知（promoted ongoing）。
-        // 只往 extras 塞 `android.requestPromotedOngoing` 只是声明意图，
-        // 真正生效要调 Notification.Builder.setRequestPromotedOngoing(true)。
-        // 注意 compat Builder 里没有平台 Builder（v0.24 摸 mBuilder 直接 NoSuchField 被吞掉），
-        // 只能走 Notification.Builder.recoverBuilder 拿回平台 Builder，再重新 build 发出去。
-        val provider = src("util/island/PromotedIsland.kt")
-        assertTrue(
-            "必须通过 recoverBuilder 拿回平台 Builder",
-            provider.contains("Notification.Builder.recoverBuilder(")
-        )
-        assertTrue(
-            "必须真的调用 setRequestPromotedOngoing",
-            provider.contains("\"setRequestPromotedOngoing\"")
-        )
-        assertTrue(
-            "重建出的通知必须真的拿去投递（否则提升申请白打）",
-            provider.contains("IslandPostService.post(app, id, out)") ||
-                provider.contains("nm.notify(id, out)")
-        )
-        assertTrue(
-            "必须优先走 specialUse 前台服务（参考 App 就是从常驻服务里 startForeground 的）",
-            provider.contains("IslandPostService.post(app, id, out)")
-        )
-        assertTrue(
-            "服务起不来时必须退回普通 notify，提醒不许丢",
-            provider.contains("if (!IslandPostService.post(app, id, out)) nm.notify(id, out)")
-        )
-        val service = src("util/island/IslandPostService.kt")
-        assertTrue("代发服务必须 startForeground", service.contains("startForeground(id, n"))
-        assertTrue("摘服务时必须保留通知", service.contains("STOP_FOREGROUND_DETACH"))
-        assertTrue(
-            "前台服务必须挂满整张卡的寿命，且时长得跟设置项同源（1 秒就摘会掉回普通通知）",
-            service.contains("PromotedIsland.holdMs(context)")
-        )
-        val manifest = File(moduleRoot, "src/main/AndroidManifest.xml").readText()
-        assertTrue(
-            "清单必须声明 specialUse 前台服务",
-            manifest.contains("IslandPostService") &&
-                manifest.contains("foregroundServiceType=\"specialUse\"")
-        )
-        assertTrue(
-            "清单必须有 specialUse 权限",
-            manifest.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
-        )
-        for (file in listOf("util/TransactionNotify.kt", "util/CheckReminder.kt", "util/CaptureNotify.kt")) {
-            assertTrue("$file 必须走统一 Builder 入口", src(file).contains("PromotedIsland.newBuilder("))
+    fun `主链路不再依赖提升通知前台服务和掐网闸门`() {
+        val manifest = manifest()
+        assertFalse("不再声明岛代发 specialUse 服务", manifest.contains("IslandPostService"))
+        assertFalse("不再申请 specialUse 前台服务权限", manifest.contains("FOREGROUND_SERVICE_SPECIAL_USE"))
+
+        listOf(
+            "util/TransactionNotify.kt",
+            "util/PendingCaptureNotifier.kt",
+            "util/CheckReminder.kt",
+            "util/CaptureNotify.kt",
+            "ui/AppState.kt",
+            "service/CaptureActionReceiver.kt"
+        ).forEach { path ->
+            val body = src(path)
+            assertFalse("$path 不应调用岛前台服务", body.contains("IslandPostService"))
+            assertFalse("$path 不应调用掐网闸门", body.contains("XmsfGate"))
         }
-        val sample = provider.substring(provider.indexOf("internal fun sampleNotification("))
-            .substringBefore("/**")
-        assertTrue("自检卡也必须走同一入口", sample.contains("PromotedIsland.newBuilder("))
+
+        assertTrue(
+            "待核对快捷操作接收器必须在清单注册",
+            manifest.contains("CaptureActionReceiver")
+        )
     }
 
     @Test
@@ -1600,22 +1596,28 @@ class GuardTest {
     // ---------------- v0.29.2：岛时长可调 + 钱迹式事件口径 ----------------
 
     @Test
-    fun `岛停留时长必须是设置项，三处共用同一个数`() {
-        val prefs = src("data/Prefs.kt")
-        assertTrue("偏好项要有", prefs.contains("var islandHoldSec: Int"))
-        assertTrue("要落在 5..60 的合理区间", prefs.contains("coerceIn(5, 60)"))
-        val island = src("util/island/PromotedIsland.kt")
-        assertTrue("系统侧到期读偏好", island.contains("builder.setTimeoutAfter(holdMs(context))"))
-        assertTrue("本地兜底也读偏好", island.contains("holdMs(app)"))
-        assertTrue(
-            "前台服务摘除延时读偏好",
-            src("util/island/IslandPostService.kt").contains("PromotedIsland.holdMs(context)")
-        )
-        assertTrue("设置页必须有四档可选", island.contains("HOLD_SEC_OPTIONS = intArrayOf(10, 15, 20, 30)"))
-        assertTrue(
-            "通知那一栏要真的把它画出来",
-            src("ui/NotifyPanel.kt").contains("超级岛停留")
-        )
+    fun `待核对状态变化后必须同步更新或撤销通知`() {
+        val state = src("ui/AppState.kt")
+        listOf(
+            "acceptCapture",
+            "ignoreCapture",
+            "deleteCapture"
+        ).forEach { method ->
+            val start = state.indexOf("fun $method(")
+            assertTrue("缺少 $method", start >= 0)
+            val body = state.substring(start).substringBefore("\n    fun ")
+            assertTrue("$method 后必须同步待核对通知", body.contains("PendingCaptureNotifier.syncAfterDataChange"))
+        }
+
+        val clearStart = state.indexOf("fun clearCaptures()")
+        val clearBody = state.substring(clearStart).substringBefore("\n    //")
+        assertTrue("清空全部待核对后必须直接撤卡", clearBody.contains("PendingCaptureNotifier.cancel"))
+
+        val receiver = src("service/CaptureActionReceiver.kt")
+        assertTrue("通知快捷忽略必须落库为 IGNORED", receiver.contains("CaptureStatus.IGNORED"))
+        assertTrue("快捷操作后必须刷新聚合通知", receiver.contains("PendingCaptureNotifier.syncAfterDataChange"))
+
+        assertFalse("新设置页不再暴露旧岛停留档位", src("ui/NotifyPanel.kt").contains("超级岛停留"))
     }
 
     @Test

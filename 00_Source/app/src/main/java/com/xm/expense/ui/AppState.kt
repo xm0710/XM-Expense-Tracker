@@ -36,7 +36,7 @@ import com.xm.expense.ui.widget.DailyWidgetProvider
 import com.xm.expense.util.A11yAccess
 import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.NotificationAccess
-import com.xm.expense.util.TransactionNotify
+import com.xm.expense.util.PendingCaptureNotifier
 
 /**
  * 界面状态持有者。
@@ -571,7 +571,6 @@ class AppState(context: Context) {
                 dateTime = if (paidAt > 0L) "$date ${Dates.timeOf(paidAt)}" else ""
             )
             refresh()
-            notifyTransaction(TransactionNotify.Kind.INCOME, amountCents)
             return null
         }
 
@@ -603,21 +602,7 @@ class AppState(context: Context) {
             dateTime = if (paidAt > 0L) "$date ${Dates.timeOf(paidAt)}" else ""
         )
         refresh()
-        notifyTransaction(
-            if (type == BillType.REFUND) TransactionNotify.Kind.REFUND else TransactionNotify.Kind.EXPENSE,
-            amountCents
-        )
         return null
-    }
-
-    /**
-     * 收支入账后推一条通知（仅当【预算提醒】开启）。
-     * 快照取 refresh 之后的最新值：余额已含本笔影响，风险标注看「现在是否已在底线以下」。
-     * 任何失败都吞掉：提醒只是锦上添花，绝不能影响记账。
-     */
-    private fun notifyTransaction(kind: TransactionNotify.Kind, amountCents: Long) {
-        val snap = snapshot ?: return
-        runCatching { TransactionNotify.notifyTransaction(appContext, kind, amountCents, snap, snap.isBelowFloor) }
     }
 
     /**
@@ -841,20 +826,22 @@ class AppState(context: Context) {
         notifyTransaction = enabled
     }
 
-    /** 待确认分开关。 */
+    /** 待确认分开关；若每日核对也关着，顺手撤掉当前待核对通知。 */
     fun applyNotifyCapture(enabled: Boolean) {
         prefs.notifyCapture = enabled
         notifyCapture = enabled
+        if (!enabled && !notifyCheck) PendingCaptureNotifier.cancel(appContext)
     }
 
-    /** 每日核对分开关：关掉要立刻撤闹钟，打开要按当前时刻排上。 */
+    /** 每日核对分开关：关掉要立刻撤闹钟；即时捕获仍开启时保留同一条待办通知。 */
     fun applyNotifyCheck(enabled: Boolean) {
         prefs.notifyCheck = enabled
         notifyCheck = enabled
         if (enabled && prefs.notifyEnabled) {
             CheckReminder.schedule(appContext, prefs)
         } else {
-            CheckReminder.cancel(appContext)
+            CheckReminder.cancelAlarm(appContext)
+            if (!notifyCapture) PendingCaptureNotifier.cancel(appContext)
         }
     }
 
@@ -940,6 +927,7 @@ class AppState(context: Context) {
         if (err != null) return err
         repo.updateCaptureStatus(captureId, CaptureStatus.ACCEPTED)
         refresh()
+        PendingCaptureNotifier.syncAfterDataChange(appContext)
         return null
     }
 
@@ -963,16 +951,19 @@ class AppState(context: Context) {
     fun ignoreCapture(id: String) {
         repo.updateCaptureStatus(id, CaptureStatus.IGNORED)
         refresh()
+        PendingCaptureNotifier.syncAfterDataChange(appContext)
     }
 
     fun deleteCapture(id: String) {
         repo.deleteCapture(id)
         refresh()
+        PendingCaptureNotifier.syncAfterDataChange(appContext)
     }
 
     fun clearCaptures() {
         repo.clearCaptures()
         refresh()
+        PendingCaptureNotifier.cancel(appContext)
     }
 
     // ---------------- 意向缓冲 ----------------

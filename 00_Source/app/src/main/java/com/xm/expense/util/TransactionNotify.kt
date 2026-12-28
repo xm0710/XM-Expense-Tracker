@@ -12,7 +12,6 @@ import com.xm.expense.data.Prefs
 import com.xm.expense.domain.FloorBudget
 import com.xm.expense.domain.Money
 import com.xm.expense.ui.MainActivity
-import com.xm.expense.util.island.PromotedIsland
 
 /**
  * 收支回执：每笔收入/支出/退款入账后推**一条通知**。
@@ -21,9 +20,7 @@ import com.xm.expense.util.island.PromotedIsland
  * v0.16 起总开关仍是总闸，另加一道本类开关：`有效 = [Prefs.notifyEnabled] && [Prefs.notifyTransaction]`，
  * 用户想「记账回执照推、每日核对比安静」时不必把三类一起关掉。
  *
- * 展示方式：走 [com.xm.expense.util.island.PromotedIsland] 的统一投递口，
- * 支持岛形态的机型会把它渲染成岛卡片，不支持的机型就是一条普通通知——
- * 能不能弹只由通知权限决定，从不取决于系统认不认那些额外字段。
+ * 展示方式：标准普通通知，不依赖厂商私有焦点通知协议；手动记账的即时反馈优先走应用内提示。
  *
  * 内容：收支类型 + 金额、余额、安全底线、可自由支配；触线时多说一句。
  * 行为：固定 id，后一笔覆盖前一笔，不在通知栏堆一串；点开进首页。
@@ -127,23 +124,20 @@ object TransactionNotify {
                 money
             }
 
-            val n = PromotedIsland.newBuilder(app, CHANNEL)
-                .setSmallIcon(PromotedIsland.notifyIcon(app))
-                // v0.21.0：不再挂通知大图——岛卡片右侧那块图就是大图，
-                // 用户要的是「左边一个应用图标，右边空着」。通知栏也跟着不带，两处形态一致。
-                // 也不再染色：左区是位图图标本身，没有可染的底。
+            val n = NotificationCompat.Builder(app, CHANNEL)
+                .setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(body)
-                // 正文比一行长：折叠态给摘要，展开态给全句，不让关键数字被省略号吃掉
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setAutoCancel(true)
                 .setContentIntent(openApp(app, NOTIFY_ID))
                 .build()
 
-            // v0.15.1：三类通知统一经 PromotedIsland 投递（岛参数 + 20 秒收回）。
-            // 只在各自的 notify 前「装饰一下」，渠道/图标/点击意图仍归这里管。
-            PromotedIsland.post(app, NOTIFY_ID, n, title, body, Money.formatYuan(amountCents))
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFY_ID, n)
+            true
         }.getOrDefault(false)
     }
 
