@@ -17,8 +17,8 @@ import java.util.concurrent.Executors
 /**
  * 无障碍捕获：读支付 App 的「支付成功」结果页与「账单详情」页。
  *
- * 为什么要多这一条腿：通知捕获的前提是用户没有关掉支付通知，
- * 而不少人恰恰关着。无障碍能直接看到页面文字，补上这个缺口。
+ * 捕获主路径：只要用户开启无障碍捕获，就直接读取支付结果页/详情页；
+ * 通知监听只负责在页面解析失败或信息不全时先落占位，不决定读屏是否执行。
  *
  * 与通知捕获的区别（也解释了为什么它是可选开关）：
  *  - 通知使用权只能拿到通知本身；
@@ -195,16 +195,19 @@ class PaymentAccessibilityService : AccessibilityService() {
             runCatching {
                 if (Repo.get(applicationContext).insertCaptureIfNew(capture)) {
                     prefs.captureLastAt = now
-                    // v0.29.2：**读屏这条路以前落库就完事，一声不响**。
-                    // 支付宝常常压根不推支付通知，于是用户付完什么都不弹，
-                    // 只有下次打开 App 才看到待核对——这就是「响应慢」最要命的一半。
-                    // 通知那条路早就推卡了（见 PaymentNotificationListener），这里补齐同一条口径。
-                    val repo = Repo.get(applicationContext)
+                    // 读屏是主路径：无论通知监听是否成功、是否先落了占位，
+                    // 只要这一轮读到一笔新的待核对，就按统一队列通知。
                     val pending = runCatching {
-                        repo.captures(com.xm.expense.domain.CaptureStatus.PENDING).size
+                        Repo.get(applicationContext)
+                            .captures(com.xm.expense.domain.CaptureStatus.PENDING).size
                     }.getOrDefault(1)
                     com.xm.expense.util.CaptureNotify.notifyCaptured(applicationContext, capture, pending)
+                } else {
+                    // 通知占位已存在时，读屏结果会就地补全商户、单号和真实时间。
+                    // 若通知还在栏里，用补全后的队列刷新它；用户已划掉则不主动弹回。
+                    com.xm.expense.util.PendingCaptureNotifier.syncAfterDataChange(applicationContext)
                 }
+                com.xm.expense.util.CaptureChangeBus.notifyChanged()
             }
         }
     }

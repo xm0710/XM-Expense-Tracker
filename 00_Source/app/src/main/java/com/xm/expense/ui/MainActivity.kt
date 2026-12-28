@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,14 +50,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.BillType
 import com.xm.expense.domain.CaptureKind
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.UpdateChecker
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.xm.expense.util.AppPermissions
 import com.xm.expense.util.BugReport
 import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.UpdateDownloader
@@ -424,7 +430,8 @@ fun AppRoot(
                         onOpenPeriodSummary = {
                             popToMain()
                             showPeriodSummary = true
-                        }
+                        },
+                        onMessage = { toast = it }
                     )
 
                     is AppPage.Settings -> SettingsPage(
@@ -498,7 +505,8 @@ fun AppRoot(
                                 onOpenReport = { navigate(AppPage.Report) },
                                 onOpenCaptures = { tab = 2 },
                                 onEditBill = { editingBill = it },
-                                onEditMealFloor = { showMealFloor = true }
+                                onEditMealFloor = { showMealFloor = true },
+                                onOpenLedger = { navigate(AppPage.Ledger) }
                             )
                             1 -> FlowScreen(
                                 state = state,
@@ -568,7 +576,8 @@ fun AppRoot(
         AddBillDialog(
             state = state,
             onDismiss = { showAddBill = false },
-            onSaved = { toast = it }
+            onSaved = { toast = it },
+            onCreatePeriod = { showNewPeriod = true }
         )
     }
     if (showMealFloor) MealFloorDialog(state = state, onDismiss = { showMealFloor = false })
@@ -577,7 +586,8 @@ fun AppRoot(
             state = state,
             onDismiss = { draft = null },
             draft = d,
-            onSaved = { toast = it }
+            onSaved = { toast = it },
+            onCreatePeriod = { showNewPeriod = true }
         )
     }
     editingBill?.let { b ->
@@ -585,7 +595,8 @@ fun AppRoot(
             state = state,
             onDismiss = { editingBill = null },
             editing = b,
-            onSaved = { toast = it }
+            onSaved = { toast = it },
+            onCreatePeriod = { showNewPeriod = true }
         )
     }
     if (showNewPeriod) NewPeriodDialog(state) { showNewPeriod = false }
@@ -632,11 +643,12 @@ fun AppRoot(
 /** 底部轻提示条。 */
 @Composable
 fun ToastBar(message: String) {
-    Column(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
+            .navigationBarsPadding()
             .padding(16.dp),
-        verticalArrangement = Arrangement.Bottom
+        contentAlignment = Alignment.BottomCenter
     ) {
         BrutalCard(borderColor = Palette.Ink, background = Palette.Ink) {
             Text(message, color = Palette.Paper, style = MaterialTheme.typography.bodyLarge)
@@ -661,6 +673,24 @@ fun UpdatePanel(
     var lastRelease by remember { mutableStateOf<UpdateChecker.Release?>(null) }
     /** 上一次检查失败的原因。和「已是最新」严格分开，见 CheckOutcome 的注释。 */
     var checkError by remember { mutableStateOf("") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canInstallUnknown by remember { mutableStateOf(AppPermissions.canInstallUnknownApps(context)) }
+    var pendingInstallFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+            canInstallUnknown = AppPermissions.canInstallUnknownApps(context)
+            val file = pendingInstallFile
+            if (canInstallUnknown && file != null) {
+                pendingInstallFile = null
+                val started = UpdateDownloader.install(context, file)
+                if (!started) onMessage("安装包无法打开，请重新下载后再试")
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     SettingsGroup(title = "版本与更新") {
         Text(
@@ -695,8 +725,33 @@ fun UpdatePanel(
             }
             is UpdateDownloader.DownloadState.Ready -> {
                 Text("${s.tag} 已下载并校验通过", style = MoneySmall, color = Palette.Base)
+                if (!canInstallUnknown) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "系统还不允许 XM记账 安装应用。点下面按钮进入授权页，允许后返回会自动继续安装。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.Flex
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton("立即安装", { UpdateDownloader.install(context, s.file) }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton(
+                    if (canInstallUnknown) "立即安装" else "允许安装未知应用",
+                    onClick = {
+                        if (!canInstallUnknown) {
+                            pendingInstallFile = s.file
+                            runCatching {
+                                context.startActivity(AppPermissions.unknownSourcesIntent(context))
+                            }.onFailure {
+                                pendingInstallFile = null
+                                onMessage("打不开安装权限设置，请手动到系统设置中允许安装未知应用")
+                            }
+                        } else {
+                            val started = UpdateDownloader.install(context, s.file)
+                            if (!started) onMessage("安装包无法打开，请重新下载后再试")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
             is UpdateDownloader.DownloadState.Failed -> {
                 Text(s.message, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)

@@ -2,9 +2,11 @@ package com.xm.expense
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.xm.expense.data.BillImporter
 import com.xm.expense.data.DbHelper
 import com.xm.expense.data.Repo
 import com.xm.expense.data.Repository
+import com.xm.expense.domain.BillType
 import com.xm.expense.domain.NeedType
 import com.xm.expense.domain.Tags
 import com.xm.expense.ui.AppState
@@ -67,13 +69,13 @@ class BillEditTest {
     }
 
     /** 记一笔刚需午饭当样本。 */
-    private fun addLunch(cents: Long = 1200L, tags: String = ""): String {
+    private fun addLunch(cents: Long = 1200L, tags: String = "", note: String = "食堂"): String {
         val err = state.addBill(
             amountCents = cents,
             categoryId = "c_meal",
             needType = NeedType.NEED,
             date = "2026-12-07",
-            note = "食堂",
+            note = note,
             tags = tags
         )
         assertNull(err)
@@ -142,6 +144,102 @@ class BillEditTest {
         val saved = state.allBills.first { it.id == id }
         assertEquals(NeedType.FLEX, saved.needType)
         assertEquals("余额不变：池已废弃，所有支出从同一个余额扣", 200000L - 3000L, state.snapshot!!.balanceCents)
+    }
+
+    @Test
+    fun `编辑时切成收入会真正改类型，并清空支出账户与退款关联`() {
+        val id = addLunch(cents = 1200L)
+
+        val err = state.updateBill(
+            id = id,
+            amountCents = 1200L,
+            categoryId = "i_other",
+            needType = NeedType.NEED,
+            date = "2026-12-07",
+            note = "报销到账",
+            tags = "",
+            accountId = "",
+            type = BillType.INCOME,
+            refundOfBillId = ""
+        )
+
+        assertNull(err)
+        val saved = state.allBills.first { it.id == id }
+        assertEquals(BillType.INCOME, saved.type)
+        assertEquals(NeedType.NEED, saved.needType)
+        assertEquals("", saved.accountId)
+        assertEquals("", saved.refundOfBillId)
+    }
+
+    @Test
+    fun `编辑时切成退款会保存原账单关联`() {
+        val originalId = addLunch(cents = 1200L, note = "原消费")
+        val refundId = addLunch(cents = 1200L, note = "退款")
+
+        val err = state.updateBill(
+            id = refundId,
+            amountCents = 1200L,
+            categoryId = "c_other",
+            needType = NeedType.FLEX,
+            date = "2026-12-07",
+            note = "退款",
+            tags = "",
+            accountId = "",
+            type = BillType.REFUND,
+            refundOfBillId = originalId
+        )
+
+        assertNull(err)
+        val saved = state.allBills.first { it.id == refundId }
+        assertEquals(BillType.REFUND, saved.type)
+        assertEquals(NeedType.FLEX, saved.needType)
+        assertEquals(originalId, saved.refundOfBillId)
+        assertEquals("", saved.accountId)
+    }
+
+    @Test
+    fun `保存导入账单后自动移除系统待核对标签`() {
+        val id = addLunch(cents = 1200L, tags = Tags.REVIEW)
+
+        val err = state.updateBill(
+            id = id,
+            amountCents = 1200L,
+            categoryId = "c_dine",
+            needType = NeedType.FLEX,
+            date = "2026-12-07",
+            note = "已人工确认分类",
+            // UI 初始标签里仍带着系统标签；即使用户没手动点掉，保存也代表已核对。
+            tags = "${Tags.REVIEW},聚餐"
+        )
+
+        assertNull(err)
+        val saved = state.allBills.first { it.id == id }
+        assertEquals("聚餐", saved.tags)
+        assertTrue(state.billsToVerify().none { it.id == id })
+    }
+
+    @Test
+    fun `导入预览中已手动定分类的低置信账单不再打待核对标签`() {
+        val row = BillImporter.Row(
+            date = "2026-12-07",
+            time = "",
+            amountCents = 1800L,
+            type = BillType.EXPENSE,
+            categoryId = "c_dine",
+            needType = NeedType.FLEX,
+            note = "手动确认的神秘商户",
+            rawCategory = "餐饮",
+            rawSubCategory = "",
+            confidence = BillImporter.Confidence.LOW,
+            manuallySet = true
+        )
+
+        val err = state.importBills(listOf(row), countInBudget = false)
+
+        assertNull(err)
+        val saved = state.allBills.first { it.note == "手动确认的神秘商户" }
+        assertEquals("", saved.tags)
+        assertTrue(state.billsToVerify().none { it.id == saved.id })
     }
 
     @Test

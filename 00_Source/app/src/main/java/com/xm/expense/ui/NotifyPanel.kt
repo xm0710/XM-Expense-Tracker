@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,10 +30,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.xm.expense.data.Prefs
 import com.xm.expense.domain.ReminderPlan
+import com.xm.expense.util.AppPermissions
 
 /**
  * 通知提醒（v0.16）：**总闸 + 三类各一个开关**。
@@ -53,29 +58,70 @@ import com.xm.expense.domain.ReminderPlan
 @Composable
 fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showTimePicker by remember { mutableStateOf(false) }
+    var systemAllowed by remember { mutableStateOf(AppPermissions.canPostNotifications(context)) }
+    // 从系统设置返回后要续接的开关：main=总闸，check=每日核对。
+    var pendingEnable by remember { mutableStateOf<String?>(null) }
+
+    fun applyEnabled(target: String) {
+        when (target) {
+            "check" -> {
+                if (!state.notifyEnabled) state.applyNotifyEnabled(true)
+                state.applyNotifyCheck(true)
+                onMessage("每日核对已打开，每天 ${state.reminderLabel()} 生效")
+            }
+            else -> {
+                state.applyNotifyEnabled(true)
+                onMessage("已开启：待核对和每日提醒会按设置推送")
+            }
+        }
+    }
 
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            state.applyNotifyEnabled(true)
-            onMessage("已开启：待核对和每日提醒会按设置推送")
+        systemAllowed = granted || AppPermissions.canPostNotifications(context)
+        val target = pendingEnable
+        if (systemAllowed && target != null) {
+            pendingEnable = null
+            applyEnabled(target)
+        } else if (!granted) {
+            pendingEnable = null
+            onMessage("通知权限被拒绝，提醒发不出来；可点下方按钮进系统设置允许")
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+            systemAllowed = AppPermissions.canPostNotifications(context)
+            val target = pendingEnable
+            if (systemAllowed && target != null) {
+                pendingEnable = null
+                applyEnabled(target)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun requestOrOpenSettings(target: String) {
+        pendingEnable = target
+        val needsRuntimePermission = Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsRuntimePermission) {
+            permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            onMessage("通知权限被拒绝，提醒发不出来；可在系统设置里重新允许")
+            // 运行时权限曾被永久拒绝，或通知总渠道被系统关闭：只能引导到设置页。
+            context.startActivity(AppPermissions.notificationSettingsIntent(context))
+            onMessage("请在系统设置中允许通知，返回后会自动继续开启")
         }
     }
 
     fun turnOn() {
-        val needsPermission = Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
-            permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            state.applyNotifyEnabled(true)
-            onMessage("已开启：待核对和每日提醒会按设置推送")
-        }
+        if (systemAllowed) applyEnabled("main") else requestOrOpenSettings("main")
     }
 
     SettingsGroup(title = "通知提醒") {
@@ -153,11 +199,14 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
             gateOn = state.notifyEnabled,
             accent = Palette.Ink,
             onCheckedChange = { next ->
-                state.applyNotifyCheck(next)
-                onMessage(
-                    if (next) "每日核对已打开，每天 ${state.reminderLabel()} 生效"
-                    else "每日核对已关闭，闹钟一并取消"
-                )
+                when {
+                    !next -> {
+                        state.applyNotifyCheck(false)
+                        onMessage("每日核对已关闭，闹钟一并取消")
+                    }
+                    !systemAllowed -> requestOrOpenSettings("check")
+                    else -> applyEnabled("check")
+                }
             }
         )
 
@@ -186,11 +235,38 @@ fun NotifyPanel(state: AppState, onMessage: (String) -> Unit) {
             )
         }
 
+        Spacer(Modifier.height(10.dp))
+        GhostButton(
+            "发一条通知测试",
+            onClick = {
+                systemAllowed = AppPermissions.canPostNotifications(context)
+                val sent = systemAllowed && state.testCaptureNotification()
+                onMessage(
+                    if (sent) {
+                        "测试通知已发出；这是普通高优先级通知，不代表已获得超级岛权益"
+                    } else {
+                        "通知没发出去：请先允许系统通知，并检查是否关闭了通知渠道"
+                    }
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (!systemAllowed) {
+            Spacer(Modifier.height(8.dp))
+            PrimaryButton(
+                "允许系统通知",
+                onClick = { requestOrOpenSettings(pendingEnable ?: "main") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         DividerLine()
         Text("展示方式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Text(
             "待核对通知使用系统普通高优先级提醒，并提供「查看」和「忽略本笔」。" +
-                "是否进一步显示为小米焦点通知或超级岛，取决于系统版本、应用权益和审核结果；" +
+                "上面的测试按钮只验证普通通知能否到达，不是超级岛能力检测。" +
+                "是否进一步显示为小米焦点通知或超级岛，取决于系统版本、开发者认证、场景审核和白名单；" +
                 "未获得官方能力时不会通过中断小米服务框架网络来强行上岛。",
             style = LabelStyle,
             color = Palette.Muted

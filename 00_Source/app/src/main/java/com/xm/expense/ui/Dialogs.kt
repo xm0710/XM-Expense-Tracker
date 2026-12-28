@@ -29,6 +29,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,9 @@ import com.xm.expense.domain.Period
 import com.xm.expense.domain.PeriodNaming
 import com.xm.expense.domain.Reports
 import com.xm.expense.domain.Tags
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 弹窗外壳：统一粗边框 + 纸底。 */
 @Composable
@@ -111,9 +115,29 @@ fun AddBillDialog(
     onDismiss: () -> Unit,
     draft: BillDraft? = null,
     editing: Bill? = null,
-    onSaved: (String) -> Unit = {}
+    onSaved: (String) -> Unit = {},
+    onCreatePeriod: (() -> Unit)? = null
 ) {
-    val period = state.period ?: return
+    val period = state.period
+    if (period == null) {
+        DialogShell(title = "先建一个账期", onDismiss = onDismiss) {
+            Text(
+                "账期是账单、预算和统计的容器。建好账期后再记这笔，日期和余额才有归属。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.Muted
+            )
+            Spacer(Modifier.height(14.dp))
+            PrimaryButton(
+                "去建账期",
+                onClick = {
+                    onDismiss()
+                    onCreatePeriod?.invoke()
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        return
+    }
     // 改老账单时，日期范围要按它自己所属的账期算，而不是当前账期——
     // 跨账期的历史账单（比如导进去的上月账单）否则一定改不动。
     val scope: Period = remember(editing?.id) {
@@ -209,7 +233,9 @@ fun AddBillDialog(
                 tags = tags,
                 excludedFromPeriod = excluded,
                 excludeReason = excludeReason,
-                accountId = if (isRefund || isIncome) "" else accountId
+                accountId = if (isRefund || isIncome) "" else accountId,
+                type = type,
+                refundOfBillId = if (isRefund) refundOf else ""
             )
         }
         val captureId = draft?.captureId.orEmpty()
@@ -866,25 +892,36 @@ fun ImportDialog(
     var needPassword by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<BillImporter.Result?>(null) }
     var error by remember { mutableStateOf("") }
+    var parsing by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     var countInBudget by remember { mutableStateOf(false) }
     /** 0 元流水：默认丢（保持旧行为），想拿它对账的人可以打开。 */
     var keepZero by remember { mutableStateOf(state.keepZeroImports) }
     // 预览里的可编辑副本：逐笔改分类只改这里，重新解析（改 0 元开关）时整个重置
     var editRows by remember(result) { mutableStateOf(result?.rows ?: emptyList()) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
+    val importScope = rememberCoroutineScope()
 
     fun run() {
+        if (parsing || importing) return
+        parsing = true
         error = ""
-        try {
-            result = state.parseImport(fileName, bytes, password, keepZero)
-            needPassword = false
-        } catch (e: BillImporter.ImportException) {
-            result = null
-            error = e.message ?: "解析失败"
-            if (error.contains("密码")) needPassword = true
-        } catch (e: Exception) {
-            result = null
-            error = "解析失败：${e.message}"
+        importScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { state.parseImport(fileName, bytes, password, keepZero) }
+            }
+            parsing = false
+            outcome.onSuccess {
+                result = it
+                needPassword = false
+            }.onFailure { e ->
+                result = null
+                error = when (e) {
+                    is BillImporter.ImportException -> e.message ?: "解析失败"
+                    else -> "解析失败：${e.message}"
+                }
+                if (error.contains("密码")) needPassword = true
+            }
         }
     }
 
@@ -899,6 +936,10 @@ fun ImportDialog(
         ) {
             Text(fileName, style = LabelStyle, color = Palette.Muted)
 
+            if (parsing) {
+                Text("正在解析账单，请稍候…", style = MaterialTheme.typography.bodyMedium, color = Palette.Base)
+            }
+
             if (needPassword || password.isNotBlank()) {
                 OutlinedTextField(
                     value = password,
@@ -911,7 +952,12 @@ fun ImportDialog(
                     "微信 / 支付宝导出的账单压缩包一般用身份证或手机号后 6 位。",
                     style = LabelStyle, color = Palette.Muted
                 )
-                PrimaryButton("解密并解析", { run() }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton(
+                    if (parsing) "解析中…" else "解密并解析",
+                    { run() },
+                    enabled = !parsing,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             if (error.isNotBlank()) {
@@ -927,7 +973,7 @@ fun ImportDialog(
                             if (keepZero) Palette.Ink else Palette.Card,
                             RoundedCornerShape(2.dp)
                         )
-                        .clickable {
+                        .clickable(enabled = !parsing) {
                             keepZero = !keepZero
                             state.rememberKeepZeroImports(keepZero)
                             run()
@@ -1040,19 +1086,36 @@ fun ImportDialog(
                 }
 
                 PrimaryButton(
-                    "导入 ${editRows.size} 笔",
+                    when {
+                        importing -> "导入中…"
+                        parsing -> "正在解析…"
+                        else -> "导入 ${editRows.size} 笔"
+                    },
                     onClick = {
-                        val err = state.importBills(editRows, countInBudget)
-                        if (err != null) {
-                            error = err
-                        } else {
-                            // 用户在预览里亲手改过的分类，就是教过一次的映射：记下来
-                            editRows.filter { it.manuallySet }.forEach {
-                                state.learnRule(it.note, it.categoryId)
+                        if (importing || parsing) return@PrimaryButton
+                        importing = true
+                        error = ""
+                        val rows = editRows
+                        importScope.launch {
+                            val err = withContext(Dispatchers.IO) {
+                                val importError = state.importBills(rows, countInBudget)
+                                if (importError == null) {
+                                    // 用户在预览里亲手改过的分类，就是教过一次的映射：记下来
+                                    rows.filter { it.manuallySet }.forEach {
+                                        state.learnRule(it.note, it.categoryId)
+                                    }
+                                }
+                                importError
                             }
-                            onDone("已导入 ${editRows.size} 笔")
+                            importing = false
+                            if (err != null) {
+                                error = err
+                            } else {
+                                onDone("已导入 ${rows.size} 笔")
+                            }
                         }
                     },
+                    enabled = !importing && !parsing && editRows.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth()
                 )
             }

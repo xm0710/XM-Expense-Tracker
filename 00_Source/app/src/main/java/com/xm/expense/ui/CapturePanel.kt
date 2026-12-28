@@ -2,7 +2,6 @@ package com.xm.expense.ui
 
 import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,15 +28,11 @@ import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
 /**
- * 自动记账捕获（v0.14 重排）。
+ * 自动记账捕获。
  *
- * 三层信息，按「我现在要做什么」排：
- *  1. 开关 —— 开/关这件事只有一次，放在最上面；
- *  2. 权限状态 —— 「已授予 / 未授予」贴着开关，不给用户猜；
- *  3. 重活 —— 授权入口、清空记录，放在状态下面。
- *
- * 无障碍是可选能力，而且能看到整屏文字，所以单独折叠、默认收起：
- * 不能因为用户开了通知捕获就顺带把它也打开。
+ * v0.33 beta 起把无障碍读支付结果页作为主路径：通知监听只在页面信息不全或
+ * 无障碍尚未读到时提供占位，不能决定无障碍是否工作。无障碍权限面更大，
+ * 因此仍单独授权、单独开关，默认关闭。
  */
 @Composable
 fun CapturePanel(state: AppState, onMessage: (String) -> Unit) {
@@ -46,6 +41,24 @@ fun CapturePanel(state: AppState, onMessage: (String) -> Unit) {
     val granted = state.captureGranted
     val a11yOn = state.a11yGranted && state.prefs.a11yEnabled
     var shizukuGranted by remember { mutableStateOf<Boolean?>(null) }
+    var pendingA11yEnable by remember { mutableStateOf(false) }
+    var pendingNotificationEnable by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.a11yGranted) {
+        if (pendingA11yEnable && state.a11yGranted) {
+            pendingA11yEnable = false
+            state.setA11yEnabled(true)
+            onMessage("无障碍授权成功，已开启读支付结果页")
+        }
+    }
+
+    LaunchedEffect(state.captureGranted) {
+        if (pendingNotificationEnable && state.captureGranted) {
+            pendingNotificationEnable = false
+            state.setCaptureEnabled(true)
+            onMessage("通知使用权授权成功，已开启占位捕获")
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = Shizuku.OnRequestPermissionResultListener { code, result ->
@@ -87,108 +100,62 @@ fun CapturePanel(state: AppState, onMessage: (String) -> Unit) {
         }
     }
 
+    fun openNotificationSettings() {
+        pendingNotificationEnable = true
+        runCatching { context.startActivity(NotificationAccess.settingsIntent()) }
+            .onFailure {
+                pendingNotificationEnable = false
+                onMessage("打不开系统设置，请手动到「通知使用权」里开启")
+            }
+    }
+
     fun toggleCapture(next: Boolean) {
         if (next && !granted) {
-            onMessage("先授予通知使用权，再开捕获")
+            openNotificationSettings()
+            onMessage("请在系统设置中允许通知使用权，返回后会自动开启捕获")
             return
         }
         state.setCaptureEnabled(next)
-        onMessage(if (next) "已开启通知捕获" else "已关闭通知捕获")
+        onMessage(if (next) "已开启通知占位捕获" else "已关闭通知捕获")
     }
 
-    SettingsGroup(title = "自动记账捕获", borderColor = if (granted) Palette.Line else Palette.Flex) {
-        SettingToggleRow(
-            title = "通知捕获",
-            checked = state.prefs.captureEnabled,
-            onCheckedChange = { toggleCapture(it) },
-            desc = if (granted) "通知使用权：已授予" else "通知使用权：未授予"
-        )
-
-        Spacer(Modifier.height(10.dp))
-        if (!granted) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton(
-                    "去授权",
-                    onClick = {
-                        runCatching { context.startActivity(NotificationAccess.settingsIntent()) }
-                            .onFailure { onMessage("打不开系统设置，请手动到「通知使用权」里开启") }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                GhostButton(
-                    "重新检查",
-                    onClick = {
-                        state.refresh()
-                        onMessage(if (state.captureGranted) "权限正常" else "还没授权")
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "也可以在 Shizuku 里一键授权（没装 Shizuku 就用上面的系统设置）。",
-                style = LabelStyle,
-                color = Palette.Muted
-            )
-            Spacer(Modifier.height(4.dp))
-            GhostButton(
-                "用 Shizuku 一键授权",
-                onClick = { grantByShizuku() },
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
-            GhostButton(
-                "重新检查权限",
-                onClick = {
-                    state.refresh()
-                    onMessage(if (state.captureGranted) "权限正常" else "权限被收回了")
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-        GhostButton(
-            "清空捕获记录（${state.captures.size}）",
-            onClick = {
-                state.clearCaptures()
-                onMessage("已清空捕获记录")
-            },
-            enabled = state.captures.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        DividerLine()
-
+    SettingsGroup(title = "自动记账捕获", borderColor = if (granted || a11yOn) Palette.Line else Palette.Flex) {
         FoldSection(
-            title = "无障碍捕获",
-            hint = if (a11yOn) "已开" else "可选"
+            title = "无障碍捕获（主路径）",
+            hint = if (a11yOn) "已开" else "需授权",
+            startOpen = true
         ) {
             Text(
                 when {
                     !state.a11yGranted -> "无障碍服务：未启用"
-                    state.prefs.a11yEnabled -> "无障碍服务：已启用 · 捕获已开"
-                    else -> "无障碍服务：已启用 · 捕获已关"
+                    state.prefs.a11yEnabled -> "无障碍服务：已启用 · 支付结果页读取已开"
+                    else -> "无障碍服务：已启用 · 读取已关"
                 },
                 style = LabelStyle,
                 color = if (a11yOn) Palette.Base else Palette.Muted
             )
             Text(
-                "只在通知捕获失效时用它兜底：直接读微信支付、支付宝、云闪付的支付结果页。\n" +
-                    "范围在系统配置里定死，其他应用的事件不会发过来；只读文字，不点击、不输入，" +
-                    "看到的内容不保存，只留金额、商户和时间。捕获结果同样只进「待确认」。",
+                "开启后，无论通知捕获是否成功，都会直接读取微信、支付宝、云闪付的支付结果页和账单详情。\n" +
+                    "通知只在页面信息不全时作为占位补充；范围在系统配置里定死，其他应用的事件不会发过来。" +
+                    "服务只读文字，不点击、不输入，看到的内容不保存，只留金额、商户和时间，结果同样只进「待确认」。",
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.Muted
             )
             SettingToggleRow(
-                title = "读支付结果页",
+                title = "直接读支付结果页",
                 checked = state.prefs.a11yEnabled,
                 onCheckedChange = { next ->
                     if (next && !state.a11yGranted) {
-                        onMessage("先在系统无障碍里启用 XM记账 的服务")
+                        pendingA11yEnable = true
+                        runCatching { context.startActivity(A11yAccess.settingsIntent()) }
+                            .onFailure {
+                                pendingA11yEnable = false
+                                onMessage("打不开系统设置，请手动到「无障碍」里启用 XM记账")
+                            }
+                        onMessage("请在系统无障碍中启用 XM记账，返回后会自动开启读取")
                     } else {
                         state.setA11yEnabled(next)
-                        onMessage(if (next) "已开启无障碍捕获" else "已关闭无障碍捕获")
+                        onMessage(if (next) "已开启无障碍主路径捕获" else "已关闭无障碍捕获")
                     }
                 }
             )
@@ -196,8 +163,12 @@ fun CapturePanel(state: AppState, onMessage: (String) -> Unit) {
                 PrimaryButton(
                     "去无障碍设置启用",
                     onClick = {
+                        pendingA11yEnable = true
                         runCatching { context.startActivity(A11yAccess.settingsIntent()) }
-                            .onFailure { onMessage("打不开系统设置，请手动到「无障碍」里启用 XM记账") }
+                            .onFailure {
+                                pendingA11yEnable = false
+                                onMessage("打不开系统设置，请手动到「无障碍」里启用 XM记账")
+                            }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -215,9 +186,71 @@ fun CapturePanel(state: AppState, onMessage: (String) -> Unit) {
                 )
             }
         }
+
+        DividerLine()
+
+        FoldSection(
+            title = "通知捕获（占位补充）",
+            hint = if (granted) "已授权" else "未授权"
+        ) {
+            SettingToggleRow(
+                title = "支付通知占位",
+                checked = state.prefs.captureEnabled,
+                onCheckedChange = { toggleCapture(it) },
+                desc = if (granted) "通知使用权：已授予" else "通知使用权：未授予"
+            )
+
+            if (!granted) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        "去授权",
+                        onClick = { openNotificationSettings() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GhostButton(
+                        "重新检查",
+                        onClick = {
+                            state.refresh()
+                            onMessage(if (state.captureGranted) "权限正常" else "还没授权")
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    "也可以在 Shizuku 里一键授权（没装 Shizuku 就用上面的系统设置）。",
+                    style = LabelStyle,
+                    color = Palette.Muted
+                )
+                GhostButton(
+                    "用 Shizuku 一键授权",
+                    onClick = { grantByShizuku() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                GhostButton(
+                    "重新检查权限",
+                    onClick = {
+                        state.refresh()
+                        onMessage(if (state.captureGranted) "权限正常" else "权限被收回了")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        GhostButton(
+            "清空捕获记录（${state.captures.size}）",
+            onClick = {
+                state.clearCaptures()
+                onMessage("已清空捕获记录")
+            },
+            enabled = state.captures.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 
-    // ---------- 通知捕获的边界说明（不进折叠：这是隐私承诺，要一直看得见） ----------
+    // ---------- 隐私边界说明（不进折叠：这是隐私承诺，要一直看得见） ----------
     Spacer(Modifier.height(6.dp))
     Text(
         "只解析微信支付、支付宝、云闪付；只存金额、商户、时间；不联网、不上传。",

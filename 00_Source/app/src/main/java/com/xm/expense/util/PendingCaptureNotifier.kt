@@ -27,6 +27,9 @@ object PendingCaptureNotifier {
     const val CHANNEL = "xm_capture"
     const val NOTIFY_ID = 4302
 
+    /** 设置页手动测试通知使用独立 id，避免覆盖真实待核对卡片。 */
+    private const val TEST_NOTIFY_ID = 4398
+
     /** 旧版每日提醒使用过的 id，升级后顺手撤掉残留通知。 */
     private const val LEGACY_REMINDER_ID = 4202
 
@@ -107,6 +110,26 @@ object PendingCaptureNotifier {
         return post(app, title, body, null)
     }
 
+    /**
+     * 设置页“发测试通知”。
+     *
+     * 这是用户主动点击的诊断动作，因此不检查待核对/每日提醒分开关；
+     * 但仍检查系统通知权限，并使用与正式待核对通知相同的高优先级渠道。
+     * 它不代表小米已经授予焦点通知/超级岛权益。
+     */
+    fun notifyTest(context: Context): Boolean {
+        val app = context.applicationContext
+        if (!canPost(app)) return false
+        return post(
+            context = app,
+            title = "XM记账通知测试",
+            text = "能看到这条，说明待核对通知渠道、通知权限和点击跳转正常。",
+            captureId = null,
+            notifyId = TEST_NOTIFY_ID,
+            cancelLegacy = false
+        )
+    }
+
     fun cancel(context: Context) {
         val app = context.applicationContext
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -143,7 +166,14 @@ object PendingCaptureNotifier {
         }
     }
 
-    private fun post(context: Context, title: String, text: String, captureId: String?): Boolean {
+    private fun post(
+        context: Context,
+        title: String,
+        text: String,
+        captureId: String?,
+        notifyId: Int = NOTIFY_ID,
+        cancelLegacy: Boolean = true
+    ): Boolean {
         return runCatching {
             ensureChannel(context)
             val builder = NotificationCompat.Builder(context, CHANNEL)
@@ -154,7 +184,7 @@ object PendingCaptureNotifier {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setAutoCancel(true)
-                .setContentIntent(openCaptures(context))
+                .setContentIntent(openCaptures(context, notifyId))
 
             if (!captureId.isNullOrBlank()) {
                 builder.addAction(
@@ -167,20 +197,20 @@ object PendingCaptureNotifier {
             }
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(LEGACY_REMINDER_ID)
-            nm.notify(NOTIFY_ID, builder.build())
+            if (cancelLegacy) nm.cancel(LEGACY_REMINDER_ID)
+            nm.notify(notifyId, builder.build())
             true
         }.getOrDefault(false)
     }
 
-    private fun openCaptures(context: Context): PendingIntent {
+    private fun openCaptures(context: Context, requestCode: Int = NOTIFY_ID): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(CheckReminder.EXTRA_OPEN_CAPTURES, true)
         }
         return PendingIntent.getActivity(
             context,
-            NOTIFY_ID,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

@@ -1,5 +1,6 @@
 package com.xm.expense.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,13 +16,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xm.expense.domain.Account
+import com.xm.expense.domain.Dates
 import com.xm.expense.domain.Money
 import com.xm.expense.domain.Period
 
@@ -40,8 +47,11 @@ fun LedgerPage(
     onBack: () -> Unit,
     onNewPeriod: () -> Unit,
     onEditPeriod: () -> Unit = {},
-    onOpenPeriodSummary: () -> Unit
+    onOpenPeriodSummary: () -> Unit,
+    onMessage: (String) -> Unit = {}
 ) {
+    var repaymentAccount by remember { mutableStateOf<Account?>(null) }
+
     Column(modifier = Modifier.fillMaxSize()) {
         TopBar(
             leading = { IconSquare(Icons.Outlined.ArrowBack, "返回", onBack) },
@@ -127,14 +137,20 @@ fun LedgerPage(
                     liabilities.forEachIndexed { i, a ->
                         val debt = state.debtOf(a)
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = debt > 0L) { repaymentAccount = a }
+                                .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    if (debt < 0) "多还了 ${Money.formatYuan(-debt)}"
-                                    else "未结算消费挂在账上，还款后自动结清",
+                                    when {
+                                        debt < 0 -> "多还了 ${Money.formatYuan(-debt)}"
+                                        debt > 0 -> "未结算消费挂在账上，点这里记还款"
+                                        else -> "当前没有待还"
+                                    },
                                     style = LabelStyle,
                                     color = Palette.Muted
                                 )
@@ -144,6 +160,18 @@ fun LedgerPage(
                                 style = MoneySmall,
                                 color = if (debt != 0L) Palette.Flex else Palette.Muted
                             )
+                            if (debt > 0L) {
+                                Spacer(Modifier.padding(start = 8.dp))
+                                Text(
+                                    "还款",
+                                    style = LabelStyle,
+                                    color = Palette.Paper,
+                                    modifier = Modifier
+                                        .clickable { repaymentAccount = a }
+                                        .background(Palette.Ink, Radius.chipShape)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                         if (i != liabilities.lastIndex) {
                             HorizontalDivider(
@@ -209,6 +237,18 @@ fun LedgerPage(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    repaymentAccount?.let { account ->
+        RepaymentDialog(
+            state = state,
+            account = account,
+            onDismiss = { repaymentAccount = null },
+            onDone = { message ->
+                repaymentAccount = null
+                onMessage(message)
+            }
+        )
+    }
 }
 
 /** 账期列表行：点一下切过去，当前那个用粗体 + 标签标出来。 */
@@ -237,14 +277,90 @@ private fun PeriodRow(period: Period, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** 账户一行的只读展示：本轮没有账户编辑页，先不给假按钮。 */
 @Composable
-fun AccountRow(account: Account, debt: Long) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(account.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Text(Money.formatYuan(debt), style = MoneySmall)
+private fun RepaymentDialog(
+    state: AppState,
+    account: Account,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    val debt = state.debtOf(account)
+    var amount by remember {
+        mutableStateOf(if (debt > 0L) Money.toPlain(debt) else "")
+    }
+    var date by remember { mutableStateOf(Dates.today()) }
+    var note by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    val pendingCount = state.pendingBillsOf(account.id).size
+    val validDate = Dates.isValid(date)
+    val preview = if (validDate) state.willSettleOf(account.id, date) else null
+
+    DialogShell(title = "记一笔${account.name}还款", onDismiss = onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "当前待还 ${Money.formatYuan(debt)}；未结算消费 $pendingCount 笔。" +
+                    "还款只结清挂账，不会再记一次支出。",
+                style = LabelStyle,
+                color = Palette.Muted
+            )
+
+            OutlinedTextField(
+                value = amount,
+                onValueChange = { amount = it; error = "" },
+                label = { Text("还款金额（元）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = date,
+                onValueChange = { date = it; error = "" },
+                label = { Text("还款日期 yyyy-MM-dd") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text("备注（可选）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (preview != null && preview.first > 0) {
+                Text(
+                    "按还款日期的结清顺序，预计勾销 ${preview.first} 笔、" +
+                        Money.formatYuan(preview.second) + " 挂账消费。",
+                    style = LabelStyle,
+                    color = Palette.Base
+                )
+            }
+            if (error.isNotBlank()) {
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = Palette.Red)
+            }
+
+            PrimaryButton(
+                "确认还款",
+                onClick = {
+                    val cents = Money.parseYuan(amount)
+                    if (cents == null || cents <= 0L) {
+                        error = "金额格式不对，最多两位小数且必须大于 0"
+                        return@PrimaryButton
+                    }
+                    val err = state.recordRepayment(
+                        accountId = account.id,
+                        date = date,
+                        amountCents = cents,
+                        note = note.trim()
+                    )
+                    if (err != null) {
+                        error = err
+                    } else {
+                        onDone("已记录 ${account.name} 还款 ${Money.formatYuan(cents)}")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }

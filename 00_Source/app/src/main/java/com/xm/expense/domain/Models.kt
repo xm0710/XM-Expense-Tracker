@@ -303,6 +303,9 @@ object ExcludeReasons {
  */
 object Tags {
 
+    /** 导入低置信账单的系统保留标签；用户显式保存编辑后自动移除。 */
+    const val REVIEW = "待核对"
+
     /** 单个标签最长字符数。再长就不是标签，是备注了。 */
     const val MAX_LEN = 12
 

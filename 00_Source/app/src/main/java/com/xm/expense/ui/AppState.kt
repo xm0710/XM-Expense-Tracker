@@ -34,9 +34,15 @@ import com.xm.expense.domain.SettleStatus
 import com.xm.expense.domain.Tags
 import com.xm.expense.ui.widget.DailyWidgetProvider
 import com.xm.expense.util.A11yAccess
+import com.xm.expense.util.CaptureChangeBus
 import com.xm.expense.util.CheckReminder
 import com.xm.expense.util.NotificationAccess
 import com.xm.expense.util.PendingCaptureNotifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * 界面状态持有者。
@@ -47,6 +53,7 @@ import com.xm.expense.util.PendingCaptureNotifier
 class AppState(context: Context) {
 
     private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val repo = Repo.get(appContext)
     val prefs = Prefs(appContext)
 
@@ -188,6 +195,9 @@ class AppState(context: Context) {
         ThemeState.restore(prefs.appTheme, prefs.widgetTheme)
         categories = runCatching { repo.categories() }.getOrDefault(emptyList())
         refresh()
+        scope.launch {
+            CaptureChangeBus.changes.collectLatest { refresh() }
+        }
     }
 
     // ---------------- 主题（v0.27） ----------------
@@ -625,87 +635,75 @@ class AppState(context: Context) {
         /** 不计入本账期。null = 不动（这批流水和「别碰」是两件事）。 */
         excludedFromPeriod: Boolean? = null,
         excludeReason: String? = null,
-        /** 付款账户；null = 不动。改它会让挂账/现金的结算状态跟着重判。 */
-        accountId: String? = null
+        /**
+         * 付款账户；null = 不动，空串 = 显式清空。
+         * 收入/退款不使用付款账户，切换类型时会一并清空。
+         */
+        accountId: String? = null,
+        /** 目标账单类型；null = 保持原类型。编辑弹窗允许在支出/收入/退款间切换。 */
+        type: BillType? = null,
+        /** 退款关联原账单；null = 不动，空串 = 解除关联。切出退款时会清空。 */
+        refundOfBillId: String? = null
     ): String? {
         val old = allBills.firstOrNull { it.id == id } ?: return "这笔账单已经不在了"
         if (amountCents <= 0L) return "金额必须大于 0"
         if (!Dates.isValid(date)) return "日期格式不对，应为 yyyy-MM-dd"
-        val isIncome = old.type == BillType.INCOME
 
-        // 收入：跟着日期换账期，不涉及余额
-        if (isIncome) {
-            val host = periodCovering(date) ?: period ?: return "先创建一个账期"
-            repo.updateBill(
-                old.copy(
-                    periodId = host.id,
-                    date = date,
-                    amountCents = amountCents,
-                    categoryId = categoryId,
-                    needType = NeedType.NEED,
-                    pool = Pool.BASE,
-                    note = note,
-                    tags = Tags.normalize(tags),
-                    periodMismatch = false
-                )
-            )
-            refresh()
-            return null
-        }
-
-        // 退款：一律冲减余额，不再挂池；原单仅作溯源展示。
-        if (old.type == BillType.REFUND) {
-            val host = periods.firstOrNull { it.id == old.periodId }
+        val targetType = type ?: old.type
+        val host = if (targetType == BillType.INCOME) {
+            periodCovering(date) ?: period ?: return "先创建一个账期"
+        } else {
+            periods.firstOrNull { it.id == old.periodId }
                 ?: return "找不到这笔账单所属的账期"
-            if (date < host.startDate || date > host.endDate) {
-                return "日期必须落在账期内（${host.startDate} ~ ${host.endDate}）"
-            }
-            repo.updateBill(
-                old.copy(
-                    date = date,
-                    amountCents = amountCents,
-                    categoryId = categoryId,
-                    needType = NeedType.FLEX,
-                    excludedFromPeriod = excludedFromPeriod ?: old.excludedFromPeriod,
-                    excludeReason = excludeReason ?: old.excludeReason,
-                    tags = Tags.normalize(tags),
-                    note = note
-                )
-            )
-            refresh()
-            return null
         }
-
-        val host = periods.firstOrNull { it.id == old.periodId } ?: return "找不到这笔账单所属的账期"
-        if (date < host.startDate || date > host.endDate) {
+        if (targetType != BillType.INCOME && (date < host.startDate || date > host.endDate)) {
             return "日期必须落在账期内（${host.startDate} ~ ${host.endDate}）"
         }
 
         val newExcluded = excludedFromPeriod ?: old.excludedFromPeriod
         val newReason = excludeReason ?: old.excludeReason
-        val newAccount = accountId ?: old.accountId
-
+        val requestedAccount = accountId ?: old.accountId
+        // 收入和退款不挂负债账户；从支出切过来时不能把旧 accountId/结算状态一起带过来。
+        val newAccount = if (targetType == BillType.EXPENSE) requestedAccount else ""
         val isLiability = accounts.any { it.id == newAccount && it.kind == AccountKind.LIABILITY }
+        val newNeedType = when (targetType) {
+            BillType.INCOME -> NeedType.NEED
+            BillType.REFUND -> NeedType.FLEX
+            BillType.EXPENSE -> needType
+        }
+        val newRefundOfBillId = when (targetType) {
+            BillType.REFUND -> refundOfBillId ?: old.refundOfBillId
+            else -> ""
+        }
+        val reviewedTags = Tags.list(tags)
+            .filterNot { it == Tags.REVIEW }
+            .joinToString(",")
+
         repo.updateBill(
             old.copy(
+                periodId = host.id,
                 date = date,
                 amountCents = amountCents,
                 categoryId = categoryId,
-                needType = needType,
+                type = targetType,
+                needType = newNeedType,
                 pool = Pool.BASE,
                 note = note,
-                tags = Tags.normalize(tags),
+                tags = reviewedTags,
                 excludedFromPeriod = newExcluded,
                 excludeReason = newReason,
                 accountId = newAccount,
                 settleStatus = when {
+                    targetType != BillType.EXPENSE -> SettleStatus.SETTLED
                     newAccount != old.accountId && isLiability -> SettleStatus.PENDING
                     newAccount != old.accountId -> SettleStatus.SETTLED
                     else -> old.settleStatus
-                }
+                },
+                refundOfBillId = newRefundOfBillId,
+                periodMismatch = false
             )
         )
-        if (old.imported && old.categoryId != categoryId) {
+        if (old.imported && targetType == BillType.EXPENSE && old.categoryId != categoryId) {
             learnRule(note.ifBlank { old.note }, categoryId)
         }
         refresh()
@@ -863,8 +861,12 @@ class AppState(context: Context) {
         refresh()
     }
 
-    /** 设置页「现在提醒一次」：验证通知权限与渠道是否通。 */
+    /** 设置页「现在提醒一次」：验证每日提醒渠道与通知权限。 */
     fun remindNow(): Boolean = CheckReminder.notifyNow(appContext, pendingCaptures.size)
+
+    /** 设置页「发测试通知」：主动验证当前待核对高优先级通知渠道。 */
+    fun testCaptureNotification(): Boolean =
+        PendingCaptureNotifier.notifyTest(appContext)
 
     /**
      * 设置页「岛自检」：用生产同一条路径发一张样本岛卡片。
@@ -1101,10 +1103,7 @@ class AppState(context: Context) {
      *   导入的是历史事实，不该把本期余额瞬间扣穿。
      * @return 失败原因；null = 成功
      */
-    /** 核对标记：导入时谁也没认出来的账单挂这个标签，等用户逐笔定案。 */
-    private val verifyTag = "待核对"
-
-    private fun hasVerifyTag(tags: String): Boolean = Tags.list(tags).contains(verifyTag)
+    private fun hasVerifyTag(tags: String): Boolean = Tags.list(tags).contains(Tags.REVIEW)
 
     /**
      * 导入入库（v0.10）。
@@ -1130,8 +1129,10 @@ class AppState(context: Context) {
             val hit = learned.firstOrNull { r.note.contains(it.keyword) }
             val categoryId = hit?.categoryId ?: r.categoryId
             val needType = hit?.needType ?: r.needType
-            val lowConfidence = r.confidence == BillImporter.Confidence.LOW && hit == null
-            val baseTags = if (lowConfidence) verifyTag else ""
+            val lowConfidence = r.confidence == BillImporter.Confidence.LOW &&
+                hit == null &&
+                !r.manuallySet
+            val baseTags = if (lowConfidence) Tags.REVIEW else ""
             Bill(
                 id = "b-${java.util.UUID.randomUUID()}",
                 periodId = host.id,

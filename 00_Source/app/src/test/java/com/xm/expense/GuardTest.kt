@@ -94,6 +94,12 @@ class GuardTest {
         assertFalse("设置页不再提供依赖掐网的岛自检", panel.contains("岛自检"))
         assertFalse("设置页不再申请私有提升通知权限", panel.contains("PERMISSION_PROMOTED"))
         assertTrue("设置页必须说明系统焦点/超级岛能力取决于官方权益", panel.contains("小米焦点通知或超级岛"))
+        assertTrue("必须提供普通通知测试入口，替代旧岛自检", panel.contains("发一条通知测试"))
+
+        val notifier = src("util/PendingCaptureNotifier.kt")
+        assertTrue("测试通知必须独立发送方法", notifier.contains("fun notifyTest("))
+        assertTrue("测试通知不能覆盖真实待核对卡片", notifier.contains("TEST_NOTIFY_ID"))
+        assertTrue("AppState 必须把测试入口接到通知器", src("ui/AppState.kt").contains("testCaptureNotification()"))
     }
 
     // ---------------- 权限边界 ----------------
@@ -1427,6 +1433,22 @@ class GuardTest {
         assertTrue(
             "Capture 必须能从标题判断来源",
             src("domain/Models.kt").contains("val fromScreen: Boolean")
+        )
+
+        val a11yService = src("service/PaymentAccessibilityService.kt")
+        assertTrue(
+            "通知占位与读屏合并后必须刷新仍在栏上的待核对通知",
+            a11yService.contains("PendingCaptureNotifier.syncAfterDataChange")
+        )
+        val capturePanel = src("ui/CapturePanel.kt")
+        assertTrue("设置页必须把无障碍标为主路径", capturePanel.contains("无障碍捕获（主路径）"))
+        assertTrue(
+            "设置页必须说明通知成功与否都不阻塞读屏",
+            capturePanel.contains("无论通知捕获是否成功")
+        )
+        assertFalse(
+            "不许再把无障碍写成只有通知失效时才使用的兜底",
+            capturePanel.contains("只在通知捕获失效时用它兜底")
         )
     }
 

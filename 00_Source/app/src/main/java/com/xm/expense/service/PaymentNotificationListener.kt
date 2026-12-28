@@ -9,6 +9,7 @@ import com.xm.expense.domain.Capture
 import com.xm.expense.domain.CaptureStatus
 import com.xm.expense.domain.Dates
 import com.xm.expense.domain.NotificationParser
+import com.xm.expense.util.CaptureChangeBus
 import com.xm.expense.util.CaptureNotify
 import java.util.concurrent.Executors
 
@@ -86,6 +87,7 @@ class PaymentNotificationListener : NotificationListenerService() {
                         repo.captures(CaptureStatus.PENDING).size
                     }.getOrDefault(1)
                     CaptureNotify.notifyCaptured(applicationContext, capture, pending)
+                    CaptureChangeBus.notifyChanged()
                 }
             }
         }

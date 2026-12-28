@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.xm.expense.data.Repo
 import com.xm.expense.domain.CaptureStatus
+import com.xm.expense.util.CaptureChangeBus
 import com.xm.expense.util.PendingCaptureNotifier
 
 /**
@@ -25,6 +26,7 @@ class CaptureActionReceiver : BroadcastReceiver() {
                 val app = context.applicationContext
                 Repo.get(app).updateCaptureStatus(captureId, CaptureStatus.IGNORED)
                 PendingCaptureNotifier.syncAfterDataChange(app)
+                CaptureChangeBus.notifyChanged()
             } finally {
                 pendingResult.finish()
             }

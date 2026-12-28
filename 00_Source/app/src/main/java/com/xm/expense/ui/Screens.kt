@@ -173,7 +173,8 @@ fun HomeScreen(
     onOpenReport: () -> Unit,
     onOpenCaptures: () -> Unit,
     onEditBill: (Bill) -> Unit,
-    onEditMealFloor: () -> Unit = {}
+    onEditMealFloor: () -> Unit = {},
+    onOpenLedger: () -> Unit = {}
 ) {
     val period = state.period
     val snap = state.snapshot
@@ -404,10 +405,12 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "明细与还款入口在侧边栏 → 我的账本 → 账户与待还。",
+                            "还款不会重复记支出，只会结清此前已经占用预算的挂账。",
                             style = LabelStyle,
                             color = Palette.Muted
                         )
+                        Spacer(Modifier.height(10.dp))
+                        PrimaryButton("去还款", onOpenLedger, modifier = Modifier.fillMaxWidth())
                     }
                 }
 
